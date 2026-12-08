@@ -1,0 +1,282 @@
+# Implementation Status and Requirement Tracker
+
+Persistent tracker required by the Master Development Instruction §15. Every requirement from
+`BetaZen_SIP_Controller_Master_Blueprint_v2.md` has an ID, so code, tests and commits can refer to it.
+
+**Statuses:** NOT STARTED · IN PROGRESS · IMPLEMENTED (code exists) · TESTED (automated tests pass) ·
+VERIFIED (tested against the real acceptance criteria on a real server/provider) · BLOCKED (needs an
+external input that is listed).
+
+A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
+third party can provide.
+
+Last updated: 2026-12-09 (Phase 1 complete; Phase 2 security core tested: 49 automated tests passing).
+
+## Phase summary
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Audit, architecture, requirement matrix, tracker | IMPLEMENTED |
+| 2 | Foundation, database, security architecture | IN PROGRESS |
+| 3 | Frontend and backend core | NOT STARTED |
+| 4 | Online installer and server management | NOT STARTED |
+| 5 | DNS, SSL, networking, VPN, hardware wizard | NOT STARTED |
+| 6 | SIP infrastructure, operator management | NOT STARTED |
+| 7 | Call control, DID, channels, recording, conference | NOT STARTED |
+| 8 | API gateway, application integration, webhooks | NOT STARTED |
+| 9 | WebRTC and mobile incoming calls | NOT STARTED |
+| 10 | IVR, AI calling, voice translation | NOT STARTED |
+| 11 | Bizenly, WAapi, official Meta | NOT STARTED |
+| 12 | Monitoring, billing, backup, recovery | NOT STARTED |
+| 13 | Security hardening, testing, performance | NOT STARTED |
+| 14 | Documentation, production readiness | NOT STARTED |
+
+## Requirement matrix
+
+### FND — Foundation
+
+| ID | Requirement (§) | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| FND-01 | Monorepo layout per §9/§42 | 2 | IN PROGRESS | `package.json`, `apps/*`, `packages/*` | — | — | — |
+| FND-02 | Phase 1 audit + architecture decisions | 1 | IMPLEMENTED | `docs/ARCHITECTURE.md` | n/a | n/a | — |
+| FND-03 | Requirement tracker (this file) | 1 | IMPLEMENTED | `docs/IMPLEMENTATION_STATUS.md` | n/a | n/a | — |
+| FND-04 | `.env.example` without secrets (§25) | 2 | NOT STARTED | | | | — |
+| FND-05 | Pinned versions + lockfile (§5) | 2 | IMPLEMENTED | `package-lock.json` | — | — | — |
+| FND-06 | Structured logging with secret redaction + rotation (§5, §23) | 2 | NOT STARTED | | | | — |
+| FND-07 | CI: lint, typecheck, unit/integration tests | 2 | NOT STARTED | | | | GitHub Actions on `BetaZen-InfoTech/sip-server` |
+| FND-08 | `nodeId=primary-node` everywhere (§27) | 2 | NOT STARTED | | | | — |
+
+### DB — Database (§21, §40)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| DB-01 | Migration runner (forward-only, checksummed, transactional, locked) | 2 | TESTED | `apps/api/src/database/migrator.ts`, `db.ts` | `test/database/migrator.spec.ts` (6) | immutable checksums | — |
+| DB-02 | Security/owner tables: owner_account, admin_sessions, otp_challenges, audit_logs, secrets_metadata, server_settings | 2 | TESTED | `database/migrations/0001_security_foundation.sql` | migrator + auth specs | singleton owner, append-only audit | — |
+| DB-03 | Setup/ops tables §40 (setup_steps, privileged_jobs, job_events, generated_artifacts, config versions/drift, diagnostic_runs, release_manifests, runbook_versions, recovery_checks) | 2–5 | NOT STARTED | | | | — |
+| DB-04 | Network/hardware tables §40 (hardware_devices/ports, cable_links, network_interfaces, ip_allocations, vlan_profiles, route_plans, vpn_peers, dns_zones/records, certificate_deployments) | 5 | NOT STARTED | | | | — |
+| DB-05 | Telephony tables §21 (operators, trunks, did_numbers, did_assignments, channel_pools/reservations, sip_endpoints) | 6 | NOT STARTED | | | | — |
+| DB-06 | Call tables §21 (call_sessions, call_legs, call_events, bridges, conferences, participants, recordings, recording_tracks, consent_records) | 7 | NOT STARTED | | | | — |
+| DB-07 | App/tenant tables §21 (applications, api_clients, api_scopes, tenants, voice_accounts, tenant_mappings, meta_accounts, webhook_endpoints, event_outbox, webhook_deliveries, devices) | 8 | NOT STARTED | | | | — |
+| DB-08 | AI tables §21 (ivr_flows/versions, ai_providers, ai_agents, ai_sessions, translation_sessions, transcripts, segments, summaries) | 10 | NOT STARTED | | | | — |
+| DB-09 | Billing tables §21 (rate_cards, usage_records, usage_ledger) with decimal money, idempotent ledger | 12 | NOT STARTED | | | | No fabricated provider rates |
+| DB-10 | `docs/DATABASE_SCHEMA.md` generated/maintained | 2+ | NOT STARTED | | | | — |
+
+### SEC — Security (§22, Instruction §11)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| SEC-01 | Single owner account, no public registration | 2 | TESTED | `0001` singleton constraint; `owner-auth.service.ts` | migrator + auth specs | reviewed | — |
+| SEC-02 | Argon2id password hashing, strength policy | 2 | TESTED | `src/security/password.ts` | `primitives.spec.ts` | Argon2id m=64MiB t=3 | — |
+| SEC-03 | Email OTP: CSPRNG, keyed hash, single use, 3 min, 5 attempts, 60 s resend cooldown | 2 | TESTED | `owner-auth.service.ts` (OTP logic) | `owner-auth.spec.ts` | HMAC-hashed, 3 min, 5 attempts, 60 s cooldown | SMTP credentials (owner) |
+| SEC-04 | TOTP enrollment + verification (RFC 6238), replay protection | 2 | TESTED | `src/security/totp.ts` | RFC 6238 vectors + replay | replay-protected | — |
+| SEC-05 | WebAuthn security key as second factor | 13 | NOT STARTED | | | | Requires TLS hostname |
+| SEC-06 | Offline recovery codes; no email-only reset | 2 | TESTED | `owner-auth.service.ts` | `owner-auth.spec.ts` | HMAC-hashed, single use | — |
+| SEC-07 | Sessions: hashed opaque token, HttpOnly/Secure/SameSite, 15 min idle / 8 h max, rotation, revocation | 2 | TESTED | `owner-auth.service.ts` | idle/absolute/rotation/revoke | hashed tokens | — |
+| SEC-08 | CSRF protection + CSP + security headers | 3 | NOT STARTED | | | | — |
+| SEC-09 | Step-up re-auth (recent MFA) for critical actions | 3 | IN PROGRESS | `owner-auth.service.ts` (step-up) | service tested | controller guard pending (Phase 3) | — |
+| SEC-10 | Admin VPN-only (Nginx vhost + firewall) | 5 | NOT STARTED | | | | — |
+| SEC-11 | Encrypted secret store (AES-256-GCM, master key, key versions, rotation) | 2 | TESTED | `src/security/secret-vault.ts` | tamper, row-swap, key rotation | AES-256-GCM + AAD | — |
+| SEC-12 | Append-only audit log of owner + agent actions | 2 | TESTED | `src/security/audit-log.ts` | chain + tamper detection | hash chain + trigger | — |
+| SEC-13 | Login brute-force protection + rate limiting | 2 | TESTED | `src/security/login-throttle.ts` | `storage.spec.ts` + auth | per-IP + global | — |
+| SEC-14 | Security alerts by email (new login, failed MFA, config change) | 3 | NOT STARTED | | | | SMTP |
+| SEC-15 | SSH hardening workflow: key-only, root login off after verified alternate access | 4 | NOT STARTED | | | | Owner SSH public key |
+| SEC-16 | SIP fraud protection: destination allowlist, CPS/concurrency/spend limits, emergency outbound kill switch | 7 | NOT STARTED | | | | — |
+| SEC-17 | Recording access control, consent, retention | 7 | NOT STARTED | | | | Owner retention policy |
+| SEC-18 | Encrypted backups | 12 | NOT STARTED | | | | Off-site storage target |
+| SEC-19 | Security test suite: CSRF, SSRF, injection, traversal, secret leakage, replay, privilege escalation (§41.15) | 13 | NOT STARTED | | | | — |
+| SEC-20 | Private ports never public: 5432, 6379, 8088, 5038, agent socket (binding + firewall + diagnostic check) | 4 | NOT STARTED | | | | — |
+
+### AGT — Privileged system agent (§37)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| AGT-01 | Agent process as non-root user on Unix socket, authenticated caller | 3 | NOT STARTED | `apps/system-agent` | | | — |
+| AGT-02 | Typed operation allowlist (discover_network, render_pjsip, validate_config, reload_asterisk, apply_vpn, issue_certificate, backup_database, rotate_secret, update_service, rollback_config …) | 3+ | NOT STARTED | | | | — |
+| AGT-03 | No shell: argument arrays, fixed executable paths, timeouts, output limits, atomic writes, symlink/path-traversal protection | 3 | NOT STARTED | | | | — |
+| AGT-04 | Root-owned helper scripts reached via sudoers allowlist | 4 | NOT STARTED | `provisioning/agent-helpers` | | | — |
+| AGT-05 | Durable job queue + live redacted progress (SSE + polling fallback) | 3 | NOT STARTED | | | | — |
+
+### INS — Installer, release, updates (§8, §36)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| INS-01 | Preflight: OS/arch/root/disk/RAM/CPU/time/network/public IP; **detect existing services, ports, containers, cPanel and refuse on conflict** | 4 | NOT STARTED | `install.sh` | | | — |
+| INS-02 | Deployment lock, install journal, timestamped backups of touched configs | 4 | NOT STARTED | | | | — |
+| INS-03 | Pinned packages; Asterisk 22 LTS source build with checksum + module verification | 4 | NOT STARTED | | | | — |
+| INS-04 | PostgreSQL + Redis on loopback, generated secrets, least-privilege DB roles, migrations | 4 | NOT STARTED | | | | — |
+| INS-05 | App bundle deploy, systemd units, Nginx, health checks | 4 | NOT STARTED | | | | — |
+| INS-06 | Staged firewall that preserves SSH; never flush existing rules blindly | 4 | NOT STARTED | | | | — |
+| INS-07 | Owner bootstrap: one-time local-console enrollment token, no default password | 4 | IN PROGRESS | `owner-auth.service.ts` (console tokens) | service tested | CLI command pending (Phase 4) | — |
+| INS-08 | Flags: `--version --check --resume --dry-run --upgrade --rollback --repair`, noninteractive config file | 4 | NOT STARTED | | | | — |
+| INS-09 | Uninstall with explicit confirmation; preserves data by default | 4 | NOT STARTED | | | | — |
+| INS-10 | `/var/log/betazen-sip/install.log` root-only, secrets redacted | 4 | NOT STARTED | | | | — |
+| INS-11 | Signed release pipeline (manifest, hashes, detached GPG signature, pinned key fingerprint) | 4 | NOT STARTED | | | | Release hosting URL; signing key held by owner |
+| INS-12 | Update Center: signed manifest, backup, drain calls, migrate, health check, rollback | 12 | NOT STARTED | | | | — |
+| INS-13 | Installer tested twice on clean VPS, interrupted resume, upgrade, rollback (§25.1) | 4 | NOT STARTED | | | | Clean test VPS (available, owner-provided) |
+
+### UI — Admin frontend (§10, §29, §38, Instruction §12)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| UI-01 | App shell: React + Vite + TS + Tailwind, responsive, accessible, owner-only routing | 3 | NOT STARTED | `apps/admin-web` | | | — |
+| UI-02 | Login → email OTP → TOTP flow; enrollment flow from bootstrap token | 3 | NOT STARTED | | | | — |
+| UI-03 | Shared table (search, filters, pagination), forms with validation, confirmation dialogs, status badges, empty/error/loading states | 3 | NOT STARTED | | | | — |
+| UI-04 | Dashboard: real host + telephony metrics only (no mock data) | 3 | NOT STARTED | | | | — |
+| UI-05 | Setup Center (§30 state machine, readiness report export) | 3–5 | NOT STARTED | | | | — |
+| UI-06 | Server / Server Discovery pages | 4 | NOT STARTED | | | | — |
+| UI-07 | SSH/root page (key fingerprints, rotation, access logs) | 4 | NOT STARTED | | | | — |
+| UI-08 | Software / Update Center | 12 | NOT STARTED | | | | — |
+| UI-09 | Network Planner, Network & VPN, VPN Manager | 5 | NOT STARTED | | | | — |
+| UI-10 | Hardware Connection Center + MikroTik Manager | 5 | NOT STARTED | | | | — |
+| UI-11 | DNS Center + SSL Center | 5 | NOT STARTED | | | | — |
+| UI-12 | Firewall page (preview, staged apply, timed rollback) | 5 | NOT STARTED | | | | — |
+| UI-13 | Configuration Center (structured editor, diff, history, apply, rollback) | 5–6 | NOT STARTED | | | | — |
+| UI-14 | Command Center (approved jobs, live redacted output) | 3 | NOT STARTED | | | | — |
+| UI-15 | Downloads Center (artifacts, checksums, expiry) | 5 | NOT STARTED | | | | — |
+| UI-16 | Operators, SIP trunks, DID inventory, Channels, SIP endpoints, Routing | 6 | NOT STARTED | | | | — |
+| UI-17 | Live calls, Conferences, Recordings, CDR/CEL | 7 | NOT STARTED | | | | — |
+| UI-18 | IVR, AI providers, AI agents, Translation | 10 | NOT STARTED | | | | — |
+| UI-19 | Applications, Integration Center, Webhooks, Push, API explorer | 8–9 | NOT STARTED | | | | — |
+| UI-20 | Meta Calling, WebRTC pages | 9–11 | NOT STARTED | | | | — |
+| UI-21 | Billing, Email & OTP, Security, Backup, Recovery, Audit & logs, Diagnostics | 3–12 | NOT STARTED | | | | — |
+| UI-22 | Help & Runbooks: rendered, searchable, sanitized, contextual links | 3+ | NOT STARTED | `docs/runbooks` | | | — |
+
+### SET / NET / HW / MTK / VPN / DNS / SSL / CFG — Infrastructure (§6, §7, §30–§35, §37)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| SET-01 | Wizard state machine, 14 steps, resumable, evidence per step, independent pending modules | 3–5 | NOT STARTED | | | | — |
+| NET-01 | Discovery via typed agent ops (`ip -j address/route/rule`, sockets, WireGuard state) | 4 | NOT STARTED | | | | — |
+| NET-02 | Distinguish interface IP / provider public IP / NAT egress / advertised SIP+media / VPN / operator IPs | 5 | NOT STARTED | | | | — |
+| NET-03 | CIDR planner: overlap detection (VPS, office, operator, Docker, VPN), transactional allocation, unique constraints | 5 | NOT STARTED | | | | — |
+| NET-04 | Never touch default route, SSH interface, cloud-init; preview + timed rollback | 5 | NOT STARTED | | | | — |
+| NET-05 | Overlapping carrier networks → block activation unless VRF/namespace plan | 5 | NOT STARTED | | | | Operator CIDRs |
+| HW-01 | Device inventory, port map, cable links, printable port-label sheet + wiring diagram | 5 | NOT STARTED | | | | Physical cabling by owner |
+| HW-02 | Per-operator handoff wizard; carrier-supplied fields marked, never invented | 5 | NOT STARTED | | | | Operator handoff sheets |
+| MTK-01 | RouterOS v7 `.rsc` generator from typed fields: CRS326 VLANs, CCR2004 VLAN/routing, WireGuard peer, firewall, rollback | 5 | NOT STARTED | `provisioning/templates/routeros` | | | Exact models + RouterOS version |
+| MTK-02 | SwOS detection → manual instructions only | 5 | NOT STARTED | | | | — |
+| MTK-03 | Optional RouterOS API-SSL management over management VPN only | 5 | NOT STARTED | | | | Dedicated router credentials |
+| VPN-01 | Owner management VPN + office carrier VPN profiles | 5 | NOT STARTED | | | | — |
+| VPN-02 | Key handling: server keys local, peer-local private keys preferred, secret-bearing downloads once with step-up | 5 | NOT STARTED | | | | — |
+| VPN-03 | Diagnostics: handshake age, bytes, route lookup, SIP OPTIONS, RTP test; revoke/rotate peer | 5 | NOT STARTED | | | | CCR2004 on site |
+| DNS-01 | Generate the 8 DNS-only A records; AAAA only with verified IPv6 | 5 | NOT STARTED | | | | Domain ownership confirmation |
+| DNS-02 | Verify authoritative + recursive answers, detect proxy/stale/missing | 5 | NOT STARTED | | | | — |
+| DNS-03 | Manual mode + Cloudflare API adapter + optional PowerDNS adapter (scoped tokens) | 5 | NOT STARTED | | | | DNS provider token |
+| SSL-01 | ACME issuance (DNS-01 preferred), SAN check, deploy to Nginx/Asterisk/coturn, safe reload | 5 | NOT STARTED | | | | DNS records live |
+| SSL-02 | Renewal scheduler, expiry alerts, real TLS handshake tests per service | 5 | NOT STARTED | | | | — |
+| CFG-01 | Versioned templates for all 15 Asterisk config files (§12) | 6 | NOT STARTED | `telephony/asterisk/templates` | | | — |
+| CFG-02 | Validate → diff → atomic replace → reload → health check → rollback on failure | 5–6 | NOT STARTED | | | | — |
+| CFG-03 | Drift detection and import of unmanaged files | 6 | NOT STARTED | | | | — |
+
+### SIP / CALL — Telephony (§11–§14)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| SIP-01 | Operator profiles Jio/Airtel/Vi/BSNL/Meta/generic | 6 | NOT STARTED | `packages/provider-adapters` | | | Operator handoff data |
+| SIP-02 | Trunk management: peer, transport, auth, codecs, RTP, qualify/health, inbound/outbound rules | 6 | NOT STARTED | | | | — |
+| SIP-03 | DID inventory: import, assign, release, ownership, caller ID restrictions, E.164 normalization | 6 | NOT STARTED | | | | Real DID ranges |
+| SIP-04 | Channel pools, CPS, atomic reservations, reconciliation after restart | 6 | NOT STARTED | | | | — |
+| SIP-05 | SIP endpoint credentials: generate, rotate, revoke, registration status | 6 | NOT STARTED | | | | — |
+| SIP-06 | Routing: DID mapping, time rules, fallback, permitted destinations; unknown DIDs rejected | 6 | NOT STARTED | | | | — |
+| SIP-07 | ARI call runtime (`apps/call-runtime`), Stasis app, state machine §13 | 6–7 | NOT STARTED | | | | — |
+| SIP-08 | CDR + CEL + runtime events to reconstruct legs | 6 | NOT STARTED | | | | — |
+| SIP-09 | One authorized test trunk: inbound/outbound two-way audio (§25.2) | 6 | BLOCKED | | | | Operator trunk or test SIP provider |
+| SIP-10 | Optional Kamailio/RTPengine gateway profile | 6 | NOT STARTED | `telephony/kamailio` | | | Only if required |
+| CALL-01 | Originate/answer/reject/cancel/hangup | 7 | NOT STARTED | | | | — |
+| CALL-02 | Hold/resume, mute/unmute, DTMF, play/TTS | 7 | NOT STARTED | | | | — |
+| CALL-03 | Blind/attended transfer, park/retrieve, queue, ring group | 7 | NOT STARTED | | | | — |
+| CALL-04 | Merge/split, conference + participant controls | 7 | NOT STARTED | | | | — |
+| CALL-05 | Recording start/pause/stop; mixed + per-direction tracks; encrypted at rest; scoped playback URLs; disk watermarks | 7 | NOT STARTED | | | | — |
+| CALL-06 | Listen/whisper/barge with consent policy | 7 | NOT STARTED | | | | — |
+| CALL-07 | Caller ID: no arbitrary spoofing | 7 | NOT STARTED | | | | — |
+
+### AI — IVR, AI agents, translation (§15)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| AI-01 | Versioned IVR graph with validation (timeouts, retries, loop limits, fallback), pinned version per call | 10 | NOT STARTED | | | | — |
+| AI-02 | Multilingual prompts, language selection/detection | 10 | NOT STARTED | | | | — |
+| AI-03 | Media path: ARI External Media → Python adapter → STT → LLM/tools → TTS | 10 | NOT STARTED | `apps/ai-media` | | | AI provider keys |
+| AI-04 | Provider adapters (OpenAI, Gemini, Azure, Google, Deepgram, ElevenLabs …) with capability checks, fallback, budgets | 10 | NOT STARTED | | | | AI provider keys |
+| AI-05 | Barge-in, VAD, jitter, resampling, latency monitoring | 10 | NOT STARTED | | | | — |
+| AI-06 | Human-to-human bidirectional translation with isolated directional audio | 10 | NOT STARTED | | | | AI provider keys |
+| AI-07 | AI→human handover, mid-call mode switching | 10 | NOT STARTED | | | | — |
+| AI-08 | Transcription, summaries marked as AI-generated | 10 | NOT STARTED | | | | — |
+
+### APP / API / HOOK / RTC — Applications (§16, §18–§20, §39)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| APP-01 | Application registration, OAuth2 client credentials, scopes, rotation, revocation | 8 | NOT STARTED | | | | — |
+| APP-02 | Tenant identity from authenticated mapping only; Bizenly agency/workstation/voice-account enforcement | 8 | NOT STARTED | | | | Bizenly API contract |
+| APP-03 | Quotas, rate limits, app-specific usage/billing | 8 | NOT STARTED | | | | — |
+| API-01 | `/v1` public REST per §19 with OpenAPI 3.1 generated from code | 8 | NOT STARTED | | | | — |
+| API-02 | `/admin/v1` owner API per §40 on separate listener | 3+ | NOT STARTED | | | | — |
+| API-03 | Idempotency keys, error envelope, request IDs, pagination | 3 | NOT STARTED | | | | — |
+| API-04 | SDK + examples (TS, Flutter) generated from the contract | 8 | NOT STARTED | `packages/contracts` | | | — |
+| HOOK-01 | Event envelope + HMAC-SHA256 signing, replay window, key rotation | 8 | NOT STARTED | | | | — |
+| HOOK-02 | Transactional outbox, BullMQ delivery, backoff, DLQ, manual replay | 8 | NOT STARTED | | | | — |
+| HOOK-03 | SSRF protection on every delivery (DNS + IP checks, no unsafe redirects) | 8 | NOT STARTED | | | | — |
+| HOOK-04 | Authenticated, scoped WebSocket events with resume cursor | 8 | NOT STARTED | | | | — |
+| RTC-01 | WebRTC: WSS signaling, ICE/STUN/TURN (coturn, bounded relay range), DTLS-SRTP | 9 | NOT STARTED | `telephony/coturn` | | | TLS hostnames |
+| RTC-02 | Incoming call lifecycle §18: one session, atomic first-answer claim, cancellation, timeouts, fallback | 9 | NOT STARTED | | | | — |
+| RTC-03 | Device registration, token rotation, logout revocation; no secrets in push payloads | 9 | NOT STARTED | | | | — |
+| RTC-04 | Flutter FCM/CallStyle + APNs PushKit/CallKit integration guide + sample | 9 | NOT STARTED | | | | Mobile push credentials (app-owned) |
+
+### META / INT — Integrations (§17, §39)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| META-01 | Official Meta Calling adapter with states pending/verified/configured/tested/active/error | 11 | NOT STARTED | | | | Eligible WABA, phone number ID, Meta access |
+| META-02 | Separate official Meta Calling from QR (whatsapp-web.js) sessions | 11 | NOT STARTED | | | | — |
+| META-03 | SIP TLS/SRTP per verified current Meta docs | 11 | BLOCKED | | | | Must verify current Meta Calling docs + account |
+| INT-01 | Bizenly integration guide + SDK usage | 11 | NOT STARTED | | | | Bizenly webhook contract |
+| INT-02 | WAapi integration guide + SDK usage | 11 | NOT STARTED | | | | WAapi contract |
+
+### OPS / BIL — Operations and billing (§21, §23, §24)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| OPS-01 | Metrics (Prometheus): host, Asterisk, SIP codes, RTP quality, AI, queues, TLS expiry, backup age | 12 | NOT STARTED | | | | — |
+| OPS-02 | Email alerts | 12 | NOT STARTED | | | | SMTP |
+| OPS-03 | Encrypted off-site backups, restore drills, RPO/RTO | 12 | NOT STARTED | | | | Off-site storage |
+| OPS-04 | Diagnostics Center: network, SIP, media, API, DNS, cert, storage, security tests | 5–12 | NOT STARTED | | | | — |
+| OPS-05 | Recovery Center: restore, network rollback, owner recovery | 12 | NOT STARTED | | | | — |
+| OPS-06 | Load test with SIPp; enforce measured limits (§41.14) | 13 | NOT STARTED | `tests/load` | | | Test trunk |
+| BIL-01 | Rate cards, usage records, idempotent ledger per leg, decimal money, reconciliation | 12 | NOT STARTED | | | | Real rate cards |
+| CMP-01 | Compliance controls: recording/AI disclosure, opt-out, retention, deletion | 12 | NOT STARTED | | | | Legal/provider review (owner) |
+
+### DOC — Documentation (Instruction §13, §38)
+
+| ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
+|---|---|---|---|---|---|---|---|
+| DOC-01 | 25 required documents (README … CHANGELOG) | 1–14 | IN PROGRESS | `docs/` | n/a | | — |
+| DOC-02 | Runbooks in `docs/runbooks/` for every wizard (purpose, prerequisites, where it runs, expected output, errors, rollback) | 3–14 | NOT STARTED | | | | — |
+| DOC-03 | Feature-to-test traceability matrix | 13 | NOT STARTED | | | | — |
+
+## Release-blocking acceptance scenarios (§41)
+
+| # | Scenario | Status |
+|---|---|---|
+| 1 | Fresh VPS verified bootstrap + secure enrollment, no manual file edits | NOT STARTED |
+| 2 | IP planner: real interfaces, overlap rejection, SSH preserved | NOT STARTED |
+| 3 | Hardware wizard files for confirmed MikroTik models | NOT STARTED |
+| 4 | Router import verified by observed connectivity | NOT STARTED |
+| 5 | VPN peer download/import/handshake/revoke | NOT STARTED |
+| 6 | DNS wizard detection + ACME issue/renew/reload | NOT STARTED |
+| 7 | Config apply: validate, preview, audit, rollback | NOT STARTED |
+| 8 | Untrusted app cannot reach admin/other tenants/agent/ARI/AMI/root | NOT STARTED |
+| 9 | Email OTP + MFA on new login; step-up for critical changes | NOT STARTED |
+| 10 | Real inbound/outbound call with two-way audio; webhook retry no duplicate; first-answer race | BLOCKED (test trunk) |
+| 11 | Recording, conference, IVR, AI, translation integration tests | NOT STARTED |
+| 12 | Installer upgrade + restore on disposable environment; unsigned rejected | NOT STARTED |
+| 13 | In-product runbooks cover every supported operation | NOT STARTED |
+| 14 | Single-server load test with measured limits | BLOCKED (test trunk) |
+| 15 | Security review: CSRF, SSRF, injection, traversal, leakage, replay, fraud, escalation | NOT STARTED |
+
+## Owner inputs still required (§26)
+
+Owner SSH public key · confirmed domain + DNS provider access · SMTP sender/credentials · owner email ·
+operator handoff sheets + written VPN approval · Meta eligible account · AI provider keys · Bizenly/WAapi
+API + webhook contracts · mobile push credentials · recording consent/retention policy · approved
+capacity and budget · release hosting location + signing key custody.

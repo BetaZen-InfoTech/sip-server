@@ -1,0 +1,19 @@
+{
+  "name": "betazen-sip-controller",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BetaZen SIP Controller - private single-server SIP infrastructure control plane",
+  "license": "UNLICENSED",
+  "workspaces": [
+    "apps/api"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present"
+  }
+}

@@ -1,0 +1,81 @@
+# BetaZen SIP Controller: Architecture
+
+Source of truth: `BetaZen_SIP_Controller_Master_Blueprint_v2.md` (sections 29–43 override earlier wording).
+This document records the architecture as built, the decisions taken where the blueprint is ambiguous or
+self-contradictory, and the security boundaries. Status of each requirement lives in
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+
+## 1. Phase 1 audit of the existing project (2026-12-09)
+
+| Item found | Assessment | Action |
+|---|---|---|
+| `BetaZen_SIP_Controller_Master_Blueprint_v2.md` | Authoritative spec, 43 sections. | Kept. Read in full. |
+| `install-asterisk.sh` | Earlier one-shot prototype. Installs Ubuntu's Asterisk **20.6** (blueprint requires 22 LTS), binds SIP to `0.0.0.0:5060`, opens 5060/udp to the world, runs an unconditional `apt upgrade` and enables ufw **without detecting existing workloads**. When it was run on a shared server it restarted that server's Docker stack and blocked its WebRTC ports. | Kept unchanged as a historical prototype, but **not used**. It is superseded by `install.sh` (Phase 4), whose preflight must detect existing services, ports and containers and refuse to continue on a conflict (blueprint §8 stage 1, §36). |
+| Source code, migrations, tests | None. | Project initialized from scratch. |
+
+Security issues inherited: none in code. The prototype script's behavior is recorded above so the installer does not repeat it.
+
+## 2. Target environment
+
+- One Ubuntu 24.04 LTS server (current test server: 8 vCPU, 31 GB RAM, 400 GB disk, IPv4 + IPv6, KVM).
+- The blueprint's production target is 16 vCPU / 64 GB. Capacity limits are enforced from measurement (§4, §41.14), not advertised.
+- No Kubernetes, no second SIP node, no cluster dependencies. `nodeId = primary-node` everywhere for forward compatibility (§27).
+
+## 3. Process layout on the server
+
+```text
+                 ┌────────────────────── Nginx (TLS) ──────────────────────┐
+ internet ──443──┤ sip-api / rtc / sip-events  → 127.0.0.1:3000 (public API)│
+ VPN only ──443──┤ sip-admin                   → 127.0.0.1:3001 (admin API) │
+                 └──────────────────────────────────────────────────────────┘
+   apps/api (NestJS, user betazen-api)
+     ├─ PublicAppModule  :3000  /v1/*        (application clients, scoped tokens)
+     └─ AdminAppModule   :3001  /admin/v1/*  (single owner, MFA sessions)
+          │ durable job (privileged_jobs table)
+          ▼
+   apps/system-agent (Node, user betazen-agent)  ← Unix socket /run/betazen-sip/agent.sock
+          │ typed allowlisted operations only
+          ▼ sudo → fixed root-owned helper scripts (provisioning/agent-helpers/*.sh)
+   Asterisk 22 (systemd) · WireGuard · nftables/ufw · certbot · coturn · PostgreSQL · Redis
+
+   apps/call-runtime (ARI state machine, loopback ARI 8088)
+   apps/ai-media (Python FastAPI, 127.0.0.1:8000)
+```
+
+### Why two HTTP listeners in one API process
+
+The admin API and the public application API are separate Nest application roots, each with its own
+port and module tree. Admin controllers are **not mounted** on the public listener at all, so a routing
+or guard mistake cannot expose `/admin/v1` to application clients (§19, §40, acceptance §41.8). Nginx
+proxies only `sip-admin` to `:3001`, and that vhost is restricted to the management VPN.
+
+## 4. Decisions
+
+| ID | Decision | Reason |
+|---|---|---|
+| ADR-01 | Monorepo with **npm workspaces**. | pnpm is not installed on the build host. npm needs no extra bootstrap, which matters for the installer. |
+| ADR-02 | Frontend lives in `apps/admin-web/src/features/<feature>`. | §9 says `apps/admin-web` but §42 says `web-admin/src/features`. Both are satisfied by keeping §9's app path and §42's feature folders. |
+| ADR-03 | **Asterisk 22 LTS built from the official source tarball**, pinned version + checksum. | Ubuntu 24.04 ships Asterisk 20.6 (verified on a real 24.04 host). §5 says "do not assume Ubuntu default Asterisk package is version 22". |
+| ADR-04 | Plain SQL migrations in `database/migrations` + a small runner. The `pg` driver is used in production. Tests use **PGlite**, a real PostgreSQL engine compiled to WASM. | Migrations stay readable and reviewable. Tests run real PostgreSQL SQL without a local server (none is installed on the build host). |
+| ADR-05 | API tests use Jest + ts-jest. Frontend tests use Vitest. | NestJS DI depends on `emitDecoratorMetadata`, which esbuild-based runners do not emit. |
+| ADR-06 | Privileged agent runs as **non-root** `betazen-agent`. Root actions go through `sudo` to a fixed allowlist of root-owned helper scripts with validated arguments. | §22: "Do not run Node/Python as root"; "minimal sudo/systemd privileges". |
+| ADR-07 | Owner sessions are opaque random tokens in HttpOnly + Secure + SameSite=Strict cookies, stored only as SHA-256 hashes. 15-minute idle timeout, 8-hour absolute limit. CSRF uses a synchronizer token. | §22. Revocation is immediate, and a database leak does not leak usable sessions. |
+| ADR-08 | MFA = email OTP **and** TOTP on every new login. WebAuthn is added as an alternative second factor in Phase 13. | §22: "email OTP every new admin login plus independent TOTP or WebAuthn". TOTP is delivered first because it has no browser/domain prerequisites during bootstrap. |
+| ADR-09 | Secrets are encrypted with AES-256-GCM using a 32-byte master key at `/etc/betazen-sip/master.key` (0400). Each secret row stores key version, nonce, ciphertext and tag. Metadata and values are in separate tables. | §22, §40: "Secret values stored separately encrypted". Key version enables rotation. |
+| ADR-10 | Kamailio and RTPengine are **not installed by default**. Templates are kept under `telephony/kamailio` and `telephony/rtpengine` for the optional gateway profile. | §5: optional, "only when needed". |
+| ADR-11 | Desired configuration (`config_versions`) and observed runtime state (`configuration_drift`, `diagnostic_runs`) are stored separately. | §37, §40. |
+| ADR-12 | Every privileged change is a durable `privileged_jobs` row. The agent re-validates operation, parameters and revision independently of the API. | §37: the agent must not trust the API blindly. |
+
+## 5. Security boundaries (summary)
+
+1. **Internet → public API**: scoped OAuth2 client-credential tokens. Tenant identity is derived from the authenticated client mapping, never from the request body (§16).
+2. **VPN → admin API**: single owner, Argon2id password, email OTP + TOTP, step-up re-auth for critical actions.
+3. **Admin API → agent**: Unix socket with filesystem permissions. Each job is signed with an HMAC shared only between API and agent. Typed operations, no shell.
+4. **Agent → root**: sudoers allowlist of exact helper paths. Helpers re-validate their arguments.
+5. **Never public**: PostgreSQL 5432, Redis 6379, ARI 8088, AMI 5038, agent socket. These are enforced by binding addresses **and** firewall, and checked by the diagnostics center.
+
+Details: [SECURITY.md](SECURITY.md).
+
+## 6. Data
+
+PostgreSQL is the system of record (billing, CDR, audit, jobs, outbox). Redis holds only ephemeral state (rate limits, BullMQ queues, live call cache). All timestamps are stored in UTC. Schema: [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).

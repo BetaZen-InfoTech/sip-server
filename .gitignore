@@ -1,0 +1,24 @@
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# Local runtime/test state — never commit
+.data/
+*.pem
+*.key
+!**/fixtures/**/*.pem
+master.key
+release-signing*.gpg
