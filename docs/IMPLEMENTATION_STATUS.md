@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-09 (Phase 1 complete; Phase 2 security core tested: 49 automated tests passing).
+Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastructure layer installed and verified on the clean test server).
 
 ## Phase summary
 
@@ -19,7 +19,7 @@ Last updated: 2026-12-09 (Phase 1 complete; Phase 2 security core tested: 49 aut
 | 1 | Audit, architecture, requirement matrix, tracker | IMPLEMENTED |
 | 2 | Foundation, database, security architecture | IN PROGRESS |
 | 3 | Frontend and backend core | NOT STARTED |
-| 4 | Online installer and server management | NOT STARTED |
+| 4 | Online installer and server management | IN PROGRESS (infrastructure installer v0.1 tested on real server) |
 | 5 | DNS, SSL, networking, VPN, hardware wizard | NOT STARTED |
 | 6 | SIP infrastructure, operator management | NOT STARTED |
 | 7 | Call control, DID, channels, recording, conference | NOT STARTED |
@@ -84,7 +84,7 @@ Last updated: 2026-12-09 (Phase 1 complete; Phase 2 security core tested: 49 aut
 | SEC-17 | Recording access control, consent, retention | 7 | NOT STARTED | | | | Owner retention policy |
 | SEC-18 | Encrypted backups | 12 | NOT STARTED | | | | Off-site storage target |
 | SEC-19 | Security test suite: CSRF, SSRF, injection, traversal, secret leakage, replay, privilege escalation (§41.15) | 13 | NOT STARTED | | | | — |
-| SEC-20 | Private ports never public: 5432, 6379, 8088, 5038, agent socket (binding + firewall + diagnostic check) | 4 | NOT STARTED | | | | — |
+| SEC-20 | Private ports never public: 5432, 6379, 8088, 5038, agent socket (binding + firewall + diagnostic check) | 4 | TESTED | `install.sh` health() | loopback binding check + external port scan | 5432/6379/8088/5038/5060 not public | Re-check after app bundle (API ports) |
 
 ### AGT — Privileged system agent (§37)
 
@@ -100,19 +100,19 @@ Last updated: 2026-12-09 (Phase 1 complete; Phase 2 security core tested: 49 aut
 
 | ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
-| INS-01 | Preflight: OS/arch/root/disk/RAM/CPU/time/network/public IP; **detect existing services, ports, containers, cPanel and refuse on conflict** | 4 | NOT STARTED | `install.sh` | | | — |
-| INS-02 | Deployment lock, install journal, timestamped backups of touched configs | 4 | NOT STARTED | | | | — |
-| INS-03 | Pinned packages; Asterisk 22 LTS source build with checksum + module verification | 4 | NOT STARTED | | | | — |
-| INS-04 | PostgreSQL + Redis on loopback, generated secrets, least-privilege DB roles, migrations | 4 | NOT STARTED | | | | — |
+| INS-01 | Preflight: OS/arch/root/disk/RAM/CPU/time/network/public IP; **detect existing services, ports, containers, cPanel and refuse on conflict** | 4 | TESTED | `install.sh` preflight | clean path on real Ubuntu 24.04 server | refuses existing workloads | Conflict-refusal path not yet exercised on a busy server |
+| INS-02 | Deployment lock, install journal, timestamped backups of touched configs | 4 | TESTED | `install.sh` (flock, journal, stage markers, config backups) | interrupted/re-run on real server | — | — |
+| INS-03 | Pinned packages; Asterisk 22 LTS source build with checksum + module verification | 4 | TESTED | `install.sh` s60 (Asterisk 22.12.0, pinned SHA-256) | built + modules verified on real server | checksum pinned | GPG signature check: Asterisk release key fingerprint to be confirmed |
+| INS-04 | PostgreSQL + Redis on loopback, generated secrets, least-privilege DB roles, migrations | 4 | IN PROGRESS | `install.sh` s40/s50 | logins verified on real server | loopback, generated secrets, least-privilege role | Migrations run once the app bundle ships |
 | INS-05 | App bundle deploy, systemd units, Nginx, health checks | 4 | NOT STARTED | | | | — |
-| INS-06 | Staged firewall that preserves SSH; never flush existing rules blindly | 4 | NOT STARTED | | | | — |
+| INS-06 | Staged firewall that preserves SSH; never flush existing rules blindly | 4 | TESTED | `install.sh` s15 (ufw) | external scan: only 22/tcp open | SSH allowed before enable | — |
 | INS-07 | Owner bootstrap: one-time local-console enrollment token, no default password | 4 | IN PROGRESS | `owner-auth.service.ts` (console tokens) | service tested | CLI command pending (Phase 4) | — |
-| INS-08 | Flags: `--version --check --resume --dry-run --upgrade --rollback --repair`, noninteractive config file | 4 | NOT STARTED | | | | — |
+| INS-08 | Flags: `--version --check --resume --dry-run --upgrade --rollback --repair`, noninteractive config file | 4 | IN PROGRESS | `install.sh` (`--check --dry-run --version`) | check/dry-run on real server | — | --upgrade/--rollback/--repair pending |
 | INS-09 | Uninstall with explicit confirmation; preserves data by default | 4 | NOT STARTED | | | | — |
-| INS-10 | `/var/log/betazen-sip/install.log` root-only, secrets redacted | 4 | NOT STARTED | | | | — |
+| INS-10 | `/var/log/betazen-sip/install.log` root-only, secrets redacted | 4 | TESTED | `install.sh` logging | generated secrets absent from install.log | root-only 0600 | — |
 | INS-11 | Signed release pipeline (manifest, hashes, detached GPG signature, pinned key fingerprint) | 4 | NOT STARTED | | | | Release hosting URL; signing key held by owner |
 | INS-12 | Update Center: signed manifest, backup, drain calls, migrate, health check, rollback | 12 | NOT STARTED | | | | — |
-| INS-13 | Installer tested twice on clean VPS, interrupted resume, upgrade, rollback (§25.1) | 4 | NOT STARTED | | | | Clean test VPS (available, owner-provided) |
+| INS-13 | Installer tested twice on clean VPS, interrupted resume, upgrade, rollback (§25.1) | 4 | IN PROGRESS | `install.sh` | 1 clean install + 1 re-run on real server | — | Second clean install, upgrade, rollback |
 
 ### UI — Admin frontend (§10, §29, §38, Instruction §12)
 
