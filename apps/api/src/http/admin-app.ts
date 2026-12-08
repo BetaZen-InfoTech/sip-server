@@ -1,0 +1,84 @@
+import { type DynamicModule, Module, type INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
+import cookieParser from 'cookie-parser';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import type { AppContext } from '../app-context';
+import { AdminController, HealthController } from './admin.controller';
+import { AuthController } from './auth.controller';
+import {
+  ApiError,
+  ApiExceptionFilter,
+  RateLimiter,
+  jsonOnlyMiddleware,
+  requestIdMiddleware,
+  securityHeadersMiddleware,
+  type AppRequest,
+} from './http-support';
+import { OwnerSessionGuard } from './owner-session.guard';
+import { APP_CONTEXT } from './tokens';
+
+export const ADMIN_PREFIX = 'admin/v1';
+
+@Module({})
+class AdminModule {
+  static forContext(ctx: AppContext): DynamicModule {
+    return {
+      module: AdminModule,
+      controllers: [HealthController, AuthController, AdminController],
+      providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
+    };
+  }
+}
+
+export interface AdminAppOptions {
+  /** Per-IP budget for unauthenticated auth endpoints (requests per minute). */
+  authRatePerMinute?: number;
+  /** Per-IP budget for everything else (requests per minute). */
+  generalRatePerMinute?: number;
+  logger?: false | ('error' | 'warn' | 'log')[];
+}
+
+/** Express-level errors (before Nest routing) use the same envelope as the exception filter. */
+function expressErrorHandler(filter: ApiExceptionFilter) {
+  return (err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    filter.catch(err, {
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res, getNext: () => _next }),
+    } as never);
+  };
+}
+
+/** Builds the owner admin API (/admin/v1). Used by main.ts and by the HTTP tests. */
+export async function createAdminApp(ctx: AppContext, opts: AdminAppOptions = {}): Promise<INestApplication> {
+  const server = express();
+  server.disable('x-powered-by');
+  // Only Nginx on loopback is trusted to set X-Forwarded-For.
+  server.set('trust proxy', 'loopback');
+  const filter = new ApiExceptionFilter();
+  const authLimiter = new RateLimiter(opts.authRatePerMinute ?? 30, 60_000);
+  const generalLimiter = new RateLimiter(opts.generalRatePerMinute ?? 600, 60_000);
+
+  server.use(requestIdMiddleware as express.RequestHandler);
+  server.use(securityHeadersMiddleware);
+  server.use(`/${ADMIN_PREFIX}`, generalLimiter.middleware('all'));
+  for (const p of ['auth/login', 'auth/possession', 'auth/second-factor', 'auth/resend', 'enrollment/begin', 'enrollment/complete', 'auth/step-up/start']) {
+    server.use(`/${ADMIN_PREFIX}/${p}`, authLimiter.middleware('auth'));
+  }
+  server.use(jsonOnlyMiddleware);
+  server.use(express.json({ limit: '32kb', strict: true, type: 'application/json' }));
+  server.use(cookieParser());
+  server.use(expressErrorHandler(filter));
+
+  const app = await NestFactory.create<NestExpressApplication>(AdminModule.forContext(ctx), new ExpressAdapter(server), {
+    bodyParser: false,
+    logger: opts.logger ?? ['error', 'warn'],
+  });
+  app.setGlobalPrefix(ADMIN_PREFIX);
+  app.useGlobalFilters(filter);
+  app.enableShutdownHooks();
+  await app.init();
+  // Anything Nest did not route: JSON 404 instead of Express' HTML page.
+  server.use((req: AppRequest, res: Response, next: NextFunction) => next(new ApiError(404, 'not_found', 'not found')));
+  server.use(expressErrorHandler(filter));
+  return app;
+}

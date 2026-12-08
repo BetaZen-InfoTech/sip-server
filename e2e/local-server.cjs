@@ -1,0 +1,79 @@
+/**
+ * LOCAL TEST HARNESS ONLY (never deployed). Emulates the production layout on one origin:
+ *   - static admin-web build with the same security headers/CSP as the Nginx site
+ *   - the real admin API (apps/api/dist) on an embedded PGlite database
+ *   - a loopback-only "console" port that issues console tokens, standing in for the
+ *     root-only `betazen-sip enroll-token|login-token` CLI on the server
+ *
+ * Usage: node e2e/local-server.cjs   (after building apps/api and apps/admin-web)
+ */
+require('reflect-metadata');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const express = require(require.resolve('express', { paths: [path.join(__dirname, '..', 'apps', 'api')] }));
+const api = path.join(__dirname, '..', 'apps', 'api', 'dist');
+const { loadConfig } = require(path.join(api, 'config'));
+const { createAppContext } = require(path.join(api, 'app-context'));
+const { migrate } = require(path.join(api, 'database', 'migrator'));
+const { createAdminApp } = require(path.join(api, 'http', 'admin-app'));
+
+const PORT = Number(process.env.E2E_PORT ?? 4173);
+const CONSOLE_PORT = Number(process.env.E2E_CONSOLE_PORT ?? 4199);
+// Must match deploy/nginx/betazen-admin.conf.
+const CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
+  "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+async function main() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'betazen-e2e-'));
+  const config = loadConfig({
+    NODE_ENV: 'development',
+    BETAZEN_DEV_PGLITE_DIR: dataDir,
+    BETAZEN_MASTER_KEY_FILE: path.join(dataDir, 'no-master.key'),
+    BETAZEN_RUNTIME_ENV_FILE: path.join(dataDir, 'no-runtime.env'),
+    BETAZEN_TLS_CERT_FILE: path.join(dataDir, 'no-server.crt'),
+    BETAZEN_MIGRATIONS_DIR: path.join(__dirname, '..', 'database', 'migrations'),
+    COOKIE_SECURE: process.env.E2E_COOKIE_SECURE ?? 'true',
+  });
+  const ctx = await createAppContext(config);
+  await migrate(ctx.db, config.BETAZEN_MIGRATIONS_DIR);
+  const admin = await createAdminApp(ctx, { logger: ['error', 'warn'] });
+
+  const web = express();
+  web.disable('x-powered-by');
+  const dist = path.join(__dirname, '..', 'apps', 'admin-web', 'dist');
+  const headers = (res) => {
+    res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+  };
+  web.use((req, res, next) => (req.path.startsWith('/admin/v1') ? next() : (headers(res), next())));
+  web.use(express.static(dist, { index: 'index.html' }));
+  web.get(/^\/(?!admin\/v1).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  web.use(admin.getHttpAdapter().getInstance());
+  web.listen(PORT, '127.0.0.1', () => console.log(`e2e web+api on http://127.0.0.1:${PORT}`));
+
+  const consoleApp = express();
+  consoleApp.post('/token/:purpose', async (req, res) => {
+    try {
+      const purpose = req.params.purpose === 'enrollment' ? 'enrollment' : 'console_login';
+      res.json(await ctx.auth.issueConsoleToken(purpose));
+    } catch (e) {
+      res.status(409).json({ error: e.message });
+    }
+  });
+  consoleApp.post('/owner/reset', async (_req, res) => res.json({ removed: await ctx.auth.resetOwner() }));
+  // Simulates the passage of time past the 5-minute step-up window for open sessions.
+  consoleApp.post('/sessions/age-mfa', async (_req, res) => {
+    const r = await ctx.db.query("UPDATE admin_sessions SET mfa_verified_at = now() - interval '10 minutes' WHERE revoked_at IS NULL");
+    res.json({ updated: r.rowCount });
+  });
+  consoleApp.listen(CONSOLE_PORT, '127.0.0.1', () => console.log(`e2e console on http://127.0.0.1:${CONSOLE_PORT}`));
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

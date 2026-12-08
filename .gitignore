@@ -22,3 +22,6 @@ __pycache__/
 !**/fixtures/**/*.pem
 master.key
 release-signing*.gpg
+dist-release/
+test-results/
+playwright-report/

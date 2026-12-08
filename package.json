@@ -1,11 +1,12 @@
 {
   "name": "betazen-sip-controller",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "BetaZen SIP Controller - private single-server SIP infrastructure control plane",
   "license": "UNLICENSED",
   "workspaces": [
-    "apps/api"
+    "apps/api",
+    "apps/admin-web"
   ],
   "engines": {
     "node": ">=22.12"

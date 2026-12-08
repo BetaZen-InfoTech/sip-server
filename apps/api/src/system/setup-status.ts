@@ -1,0 +1,119 @@
+import type { AppContext } from '../app-context';
+import { ariStatus, serviceStates, sshHardening, tlsCertInfo } from './system-info';
+
+/**
+ * Setup Center checklist (UI-04). Every item is derived from evidence the API can observe right
+ * now; nothing is marked done from a stored flag alone.
+ */
+export type SetupItemStatus = 'done' | 'action_required' | 'warning' | 'not_available';
+
+export interface SetupItem {
+  id: string;
+  group: 'security' | 'platform' | 'telephony' | 'integrations';
+  title: string;
+  status: SetupItemStatus;
+  evidence: string;
+  /** What the owner should do next (shown when not done). */
+  action?: string;
+}
+
+export async function setupStatus(ctx: AppContext, ownerId: string): Promise<SetupItem[]> {
+  const items: SetupItem[] = [];
+  const owner = await ctx.db.query<{ totp_enrolled_at: Date | null }>('SELECT totp_enrolled_at FROM owner_account WHERE id = $1', [ownerId]);
+  const recovery = await ctx.auth.remainingRecoveryCodes(ownerId);
+  const emailOtp = await ctx.auth.isEmailOtpActive();
+
+  items.push({
+    id: 'owner.mfa',
+    group: 'security',
+    title: 'Owner account with authenticator (TOTP)',
+    status: owner.rows[0]?.totp_enrolled_at ? 'done' : 'action_required',
+    evidence: owner.rows[0]?.totp_enrolled_at ? `enrolled ${new Date(owner.rows[0].totp_enrolled_at).toISOString()}` : 'no authenticator enrolled',
+  });
+  items.push({
+    id: 'owner.recovery_codes',
+    group: 'security',
+    title: 'Offline recovery codes',
+    status: recovery >= 3 ? 'done' : 'warning',
+    evidence: `${recovery} unused recovery codes`,
+    action: recovery >= 3 ? undefined : 'Regenerate recovery codes and store them offline.',
+  });
+  items.push({
+    id: 'smtp.email_otp',
+    group: 'security',
+    title: 'Email OTP (SMTP) for login',
+    status: emailOtp ? 'done' : 'action_required',
+    evidence: emailOtp ? 'email OTP active' : 'SMTP not configured; sign-in uses a one-time console token instead',
+    action: emailOtp ? undefined : 'Provide SMTP details (host, port, user, sender) so email OTP can replace the console token.',
+  });
+
+  const tls = tlsCertInfo(ctx.config.BETAZEN_TLS_CERT_FILE, ctx.now());
+  items.push({
+    id: 'tls.certificate',
+    group: 'security',
+    title: 'Trusted HTTPS certificate',
+    status: !tls.present || tls.error ? 'action_required' : tls.selfSigned ? 'warning' : (tls.daysLeft ?? 0) < 14 ? 'warning' : 'done',
+    evidence: !tls.present
+      ? 'no certificate file found'
+      : tls.error
+        ? tls.error
+        : `${tls.selfSigned ? 'self-signed' : `issued by ${tls.issuer}`}, expires in ${tls.daysLeft} days`,
+    action: tls.selfSigned ? 'Point a domain at this server; a trusted certificate is issued once DNS is verified.' : undefined,
+  });
+
+  const ssh = sshHardening();
+  const sshDone = ssh.readable && ssh.passwordAuthentication === 'no' && ssh.permitRootLogin !== 'yes';
+  items.push({
+    id: 'ssh.hardening',
+    group: 'security',
+    title: 'SSH: key-only login',
+    status: !ssh.readable ? 'not_available' : sshDone ? 'done' : ssh.unreadableFiles ? 'warning' : 'action_required',
+    evidence: !ssh.readable
+      ? 'sshd configuration not readable on this host'
+      : ssh.unreadableFiles
+        ? `cannot be verified: ${ssh.unreadableFiles.join(', ')} is readable by root only and may allow password login`
+        : `PasswordAuthentication ${ssh.passwordAuthentication}, PermitRootLogin ${ssh.permitRootLogin}`,
+    action: sshDone ? undefined : 'Add your SSH public key, then disable password login.',
+  });
+
+  const audit = await ctx.audit.verifyChain();
+  items.push({
+    id: 'audit.chain',
+    group: 'security',
+    title: 'Tamper-evident audit log',
+    status: audit.ok ? 'done' : 'action_required',
+    evidence: audit.ok ? `${audit.checked} entries, hash chain intact` : `chain broken at entry ${audit.brokenAtId}`,
+  });
+
+  const services = await serviceStates();
+  const down = Object.entries(services).filter(([, s]) => s !== 'active');
+  items.push({
+    id: 'platform.services',
+    group: 'platform',
+    title: 'Core services running',
+    status: down.length === 0 ? 'done' : down.every(([, s]) => s === 'unknown') ? 'not_available' : 'action_required',
+    evidence: Object.entries(services)
+      .map(([n, s]) => `${n}: ${s}`)
+      .join(', '),
+  });
+
+  const ari = await ariStatus(ctx.config.BETAZEN_RUNTIME_ENV_FILE);
+  items.push({
+    id: 'telephony.asterisk',
+    group: 'telephony',
+    title: 'Asterisk call engine (ARI)',
+    status: ari.reachable ? 'done' : 'action_required',
+    evidence: ari.reachable ? `Asterisk ${ari.version ?? ''} reachable, ${ari.activeChannels ?? 0} active channels` : (ari.error ?? 'unreachable'),
+  });
+
+  // Later phases: reported honestly as not yet available in this release.
+  for (const [id, group, title] of [
+    ['telephony.trunks', 'telephony', 'Operator SIP trunks (Jio / Airtel / Vi)'],
+    ['telephony.vpn', 'telephony', 'MikroTik / WireGuard site link'],
+    ['integrations.whatsapp', 'integrations', 'WhatsApp Business calling (Meta)'],
+    ['integrations.ai', 'integrations', 'AI voice agent'],
+  ] as const) {
+    items.push({ id, group, title, status: 'not_available', evidence: 'arrives in a later release of the controller' });
+  }
+  return items;
+}

@@ -1,0 +1,286 @@
+import { expect, test, type Page } from '@playwright/test';
+import { execSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+
+/**
+ * End-to-end owner journey in a real browser: enrollment → dashboard → sign-out → MFA sign-in →
+ * recovery-code sign-in → step-up → session management → audit integrity. Fails on any console
+ * error or CSP violation.
+ */
+
+const REMOTE = !!process.env.E2E_BASE_URL;
+const CONSOLE = `http://127.0.0.1:${process.env.E2E_CONSOLE_PORT ?? 4199}`;
+const EMAIL = process.env.E2E_EMAIL ?? 'owner.e2e@betazeninfotech.com';
+const PASSWORD = process.env.E2E_PASSWORD ?? `E2e-${Date.now()}-Long-Passphrase!`;
+
+// ------------------------------------------------------------------ helpers
+
+function base32Decode(s: string): Buffer {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of s.replace(/[\s=]/g, '').toUpperCase()) {
+    value = (value << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function totp(secret: string, step: number): string {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const h = createHmac('sha1', base32Decode(secret)).update(msg).digest();
+  const o = h[h.length - 1]! & 0xf;
+  return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
+let lastStep = 0;
+/** A code for a 30 s step that has not been used yet (the server rejects replays). */
+async function freshTotp(secret: string): Promise<string> {
+  for (;;) {
+    const step = Math.floor(Date.now() / 30_000);
+    if (step > lastStep) {
+      lastStep = step;
+      return totp(secret, step);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function consoleToken(purpose: 'enrollment' | 'console_login'): Promise<string> {
+  if (REMOTE) {
+    const cmd = process.env.E2E_TOKEN_CMD!.replace('{cmd}', purpose === 'enrollment' ? 'enroll-token' : 'login-token');
+    const out = execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const m = /^\s{2}(\S{20,})\s*$/m.exec(out);
+    if (!m) throw new Error('could not parse the console token output');
+    return m[1]!;
+  }
+  const r = await fetch(`${CONSOLE}/token/${purpose}`, { method: 'POST' });
+  if (!r.ok) throw new Error(`console token: ${r.status} ${await r.text()}`);
+  return ((await r.json()) as { token: string }).token;
+}
+
+const SHOTS = process.env.E2E_SCREENSHOTS;
+async function snap(page: Page, name: string) {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
+}
+
+function watchConsole(page: Page): string[] {
+  const problems: string[] = [];
+  page.on('console', (m) => {
+    // 401/403/4xx responses the UI handles on purpose are logged by Chrome as resource errors; ignore those.
+    if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) problems.push(m.text());
+  });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  return problems;
+}
+
+async function signIn(page: Page, secret: string, second: { recoveryCode?: string } = {}) {
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await page.getByLabel('Email').fill(EMAIL);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('heading', { name: "Verify it's you" })).toBeVisible();
+  await page.getByLabel('Console code').fill(await consoleToken('console_login'));
+  await page.getByRole('button', { name: 'Verify' }).click();
+  if (second.recoveryCode) {
+    await page.getByRole('button', { name: /Use a recovery code/ }).click();
+    await page.getByLabel('Recovery code').fill(second.recoveryCode);
+  } else {
+    await page.getByLabel('Authenticator app code').fill(await freshTotp(secret));
+  }
+  await page.getByRole('button', { name: 'Verify' }).click();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+}
+
+// ------------------------------------------------------------------ the journey
+
+test.describe.serial('owner admin panel', () => {
+  let secret = '';
+  let recoveryCodes: string[] = [];
+
+  test('first visit enrolls the owner with QR + TOTP and shows recovery codes once', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Set up this controller' })).toBeVisible();
+    await snap(page, '01-enroll-token');
+
+    // A wrong token is refused with a clear message.
+    await page.getByLabel('Enrollment token').fill('definitely-not-a-valid-token');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('alert')).toContainText(/invalid, used or expired/i);
+
+    await page.getByLabel('Enrollment token').fill(await consoleToken('enrollment'));
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: 'Create the owner account' })).toBeVisible();
+    await expect(page.getByTestId('totp-qr').locator('svg')).toBeVisible();
+    await page.getByText("Can't scan? Enter the key manually").click();
+    secret = ((await page.getByTestId('totp-secret').textContent()) ?? '').replace(/\s/g, '');
+    expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+    await snap(page, '02-enroll-account');
+
+    await page.getByLabel('Owner email').fill(EMAIL);
+    // Too short → blocked by the browser before anything is sent.
+    await page.getByLabel('Password', { exact: true }).fill('short');
+    expect(await page.getByLabel('Password', { exact: true }).evaluate((el: HTMLInputElement) => el.validity.tooShort || !el.checkValidity())).toBe(true);
+    // Long but weak → the server's policy check answers, nothing is created.
+    await page.getByLabel('Password', { exact: true }).fill('aaaaaaaaaaaaaaaa');
+    await page.getByLabel('Confirm password').fill('aaaaaaaaaaaaaaaa');
+    await page.getByLabel('6-digit code from the authenticator app').fill(await freshTotp(secret));
+    await page.getByRole('button', { name: 'Create owner account' }).click();
+    await expect(page.getByRole('alert')).toContainText('Password does not meet the policy: use more distinct characters');
+    // Mismatched confirmation is caught in the browser.
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+    await page.getByLabel('Confirm password').fill(`${PASSWORD}x`);
+    await page.getByLabel('6-digit code from the authenticator app').fill('123456'); // cleared after the failed attempt
+    await page.getByRole('button', { name: 'Create owner account' }).click();
+    await expect(page.getByRole('alert')).toContainText('do not match');
+
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+    await page.getByLabel('Confirm password').fill(PASSWORD);
+    await page.getByLabel('6-digit code from the authenticator app').fill(await freshTotp(secret));
+    await page.getByRole('button', { name: 'Create owner account' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible();
+    recoveryCodes = (await page.getByTestId('recovery-codes').locator('li').allTextContents()).map((s) => s.trim());
+    expect(recoveryCodes).toHaveLength(10);
+    await snap(page, '03-recovery-codes');
+    const proceed = page.getByRole('button', { name: 'Continue to the dashboard' });
+    await expect(proceed).toBeDisabled();
+    await page.getByLabel('I stored these codes somewhere safe and offline.').check();
+    await proceed.click();
+
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    await expect(page.getByTestId('owner-email')).toHaveText(EMAIL);
+    await expect(page.getByText('CPU load (1 / 5 / 15 min)')).toBeVisible();
+    await snap(page, '04-overview');
+
+    // The session cookie is HttpOnly: page scripts cannot read it.
+    const visible = await page.evaluate(() => document.cookie);
+    expect(visible).not.toMatch(/bz_session/);
+    const cookies = await page.context().cookies();
+    const session = cookies.find((c) => /bz_session$/.test(c.name))!;
+    expect(session.httpOnly).toBe(true);
+    expect(session.sameSite).toBe('Strict');
+    expect(problems).toEqual([]);
+  });
+
+  test('pages render live data: setup center, sessions, audit integrity', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await page.getByRole('link', { name: 'Setup Center' }).click();
+    await expect(page.getByRole('heading', { name: 'Setup Center' })).toBeVisible();
+    await expect(page.getByTestId('setup-owner.mfa')).toContainText('Done');
+    await expect(page.getByTestId('setup-smtp.email_otp')).toContainText('Action required');
+    await expect(page.getByTestId('setup-telephony.trunks')).toContainText('Not available yet');
+    await snap(page, '05-setup');
+
+    await page.getByRole('link', { name: 'Sessions' }).click();
+    await expect(page.getByTestId('session-row').first()).toBeVisible();
+    await expect(page.getByText('This browser')).toBeVisible();
+    await snap(page, '06-sessions');
+
+    await page.getByRole('link', { name: 'Audit log' }).click();
+    await expect(page.getByTestId('audit-row').first()).toBeVisible();
+    await page.getByLabel('Action filter').fill('auth.owner');
+    // Append-only log: earlier enrollments/resets stay visible, newest first.
+    await expect(page.getByTestId('audit-row').first()).toContainText('auth.owner.enrolled');
+    await expect(async () => {
+      const actions = await page.getByTestId('audit-row').locator('td:nth-child(3)').allTextContents();
+      expect(actions.length).toBeGreaterThan(0);
+      expect(actions.every((a) => a.startsWith('auth.owner'))).toBe(true);
+    }).toPass();
+    await page.getByLabel('Action filter').fill('');
+    await page.getByLabel('Result filter').selectOption('denied');
+    await expect(page.getByText('No entries match.')).toBeVisible();
+    await page.getByLabel('Result filter').selectOption('');
+    await page.getByRole('button', { name: 'Verify integrity' }).click();
+    await expect(page.getByTestId('chain-result')).toContainText('Hash chain intact');
+    await snap(page, '07-audit');
+
+    // Deep link survives a reload.
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('wrong password is rejected generically; recovery code sign-in works once', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await page.getByLabel('Email').fill(EMAIL);
+    await page.getByLabel('Password').fill('this-is-the-wrong-password');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.');
+
+    await signIn(page, secret, { recoveryCode: recoveryCodes[0] });
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+
+    // The same recovery code cannot be used twice.
+    await page.getByLabel('Email').fill(EMAIL);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('Console code').fill(await consoleToken('console_login'));
+    await page.getByRole('button', { name: 'Verify' }).click();
+    await page.getByRole('button', { name: /Use a recovery code/ }).click();
+    await page.getByLabel('Recovery code').fill(recoveryCodes[0]!);
+    await page.getByRole('button', { name: 'Verify' }).click();
+    await expect(page.getByRole('alert')).toContainText('Code is not valid');
+    expect(problems).toEqual([]);
+  });
+
+  test('sensitive action asks for step-up verification, then succeeds', async ({ page }) => {
+    test.skip(REMOTE, 'needs the local harness to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await fetch(`${CONSOLE}/sessions/age-mfa`, { method: 'POST' });
+
+    await page.getByRole('link', { name: 'Security' }).click();
+    await page.getByRole('button', { name: 'Generate new recovery codes' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: "Confirm it's you" })).toBeVisible();
+    await dialog.getByLabel('Console code').fill(await consoleToken('console_login'));
+    await dialog.getByRole('button', { name: 'Verify' }).click();
+    await dialog.getByLabel('Authenticator app code').fill(await freshTotp(secret));
+    await dialog.getByRole('button', { name: 'Verify' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId('recovery-codes').locator('li')).toHaveCount(10);
+
+    // Session was rotated on step-up, and the panel keeps working.
+    await page.getByRole('link', { name: 'Overview' }).click();
+    await expect(page.getByText('CPU load (1 / 5 / 15 min)')).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('signing out another session ends it; a revoked session returns to sign-in', async ({ browser }) => {
+    const a = await browser.newContext({ ignoreHTTPSErrors: REMOTE });
+    const b = await browser.newContext({ ignoreHTTPSErrors: REMOTE });
+    const pa = await a.newPage();
+    const pb = await b.newPage();
+    const problemsA = watchConsole(pa);
+    const problemsB = watchConsole(pb);
+    await pa.goto('/');
+    await signIn(pa, secret);
+    await pb.goto('/');
+    await signIn(pb, secret);
+
+    await pa.getByRole('link', { name: 'Sessions' }).click();
+    await pa.getByRole('button', { name: 'Sign out all other sessions' }).click();
+    await expect(pa.getByText(/other sessions? signed out/)).toBeVisible();
+
+    await pb.getByRole('link', { name: 'Setup Center' }).click();
+    await expect(pb.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    await expect(pb.getByText('Your session ended. Please sign in again.')).toBeVisible();
+    await a.close();
+    await b.close();
+    expect([...problemsA, ...problemsB]).toEqual([]);
+  });
+});

@@ -101,6 +101,24 @@ describe('OwnerAuthService', () => {
 
       await expectAuthError(auth.beginEnrollment(token), 'owner_exists');
       await expectAuthError(auth.issueConsoleToken('enrollment'), 'owner_exists');
+
+      // Enrollment proved all factors, so it opens the first session directly.
+      expect(await auth.validateSession(done.session.sessionToken)).toMatchObject({ email: EMAIL });
+    });
+
+    it('owner reset (local console) removes the owner, sessions, TOTP and recovery codes so a new owner can enroll', async () => {
+      const done = await enroll();
+      expect(await auth.resetOwner()).toBe(true);
+      expect(await auth.validateSession(done.session.sessionToken)).toBeNull();
+      for (const table of ['owner_account', 'admin_sessions', 'recovery_codes']) {
+        expect((await db.query(`SELECT 1 FROM ${table}`)).rows).toHaveLength(0);
+      }
+      expect((await db.query("SELECT 1 FROM secrets_metadata WHERE name LIKE '%totp%'")).rows).toHaveLength(0);
+      const reset = await db.query<{ action: string }>("SELECT action FROM audit_logs WHERE action = 'auth.owner.reset'");
+      expect(reset.rows).toHaveLength(1);
+      expect((await audit.verifyChain()).ok).toBe(true);
+      expect(await auth.resetOwner()).toBe(false);
+      await enroll(); // a new owner can enroll again
     });
 
     it('rejects expired and superseded enrollment tokens', async () => {
@@ -231,7 +249,8 @@ describe('OwnerAuthService', () => {
       expect(await auth.validateSession(s.sessionToken)).not.toBeNull();
       advance(15 * 60_000 + 1);
       expect(await auth.validateSession(s.sessionToken)).toBeNull();
-      const row = await db.query<{ revoke_reason: string }>('SELECT revoke_reason FROM admin_sessions');
+      // (enrollment also opens a session, so select the one under test)
+      const row = await db.query<{ revoke_reason: string }>('SELECT revoke_reason FROM admin_sessions WHERE id = $1', [s.sessionId]);
       expect(row.rows[0]!.revoke_reason).toBe('idle_timeout');
     });
 

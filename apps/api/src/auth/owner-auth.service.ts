@@ -249,7 +249,7 @@ export class OwnerAuthService {
   async completeEnrollment(
     input: { token: string; email: string; password: string; totpCode: string },
     meta: RequestMeta = {},
-  ): Promise<{ ownerId: string; recoveryCodes: string[] }> {
+  ): Promise<{ ownerId: string; recoveryCodes: string[]; session: IssuedSession }> {
     const email = input.email.trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw new AuthError('invalid_email');
     const problems = checkPasswordPolicy(input.password, email);
@@ -280,7 +280,14 @@ export class OwnerAuthService {
         { actorType: 'owner', actorId: ownerId, action: 'auth.owner.enrolled', result: 'success', ip: meta.ip, requestId: meta.requestId },
         tx,
       );
-      return { ownerId, recoveryCodes };
+      // Enrollment already proved all three factors (console token = possession, password,
+      // TOTP), so the first session is issued directly.
+      const session = await this.createSession(tx, ownerId, meta, this.now(), this.later(AUTH_POLICY.sessionAbsoluteMs));
+      await this.audit.append(
+        { actorType: 'owner', actorId: ownerId, action: 'auth.login.completed', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'admin_session', targetId: session.sessionId, details: { via: 'enrollment' } },
+        tx,
+      );
+      return { ownerId, recoveryCodes, session };
     });
   }
 
@@ -695,6 +702,33 @@ export class OwnerAuthService {
   /** Starts re-authentication for a critical action on an existing session. */
   async startStepUp(session: SessionInfo, meta: RequestMeta = {}) {
     return this.createChallenge(session.ownerId, session.email, 'step_up', session.sessionId, meta);
+  }
+
+  /**
+   * LOCAL CONSOLE ONLY (CLI `owner reset --confirm`): removes the owner account, its sessions,
+   * TOTP secret and recovery codes so a new owner can enroll. The audit log is kept.
+   */
+  async resetOwner(): Promise<boolean> {
+    const removed = await this.db.transaction(async (tx) => {
+      const owner = await this.getOwner(tx, true);
+      if (!owner) return false;
+      await tx.query('DELETE FROM owner_account WHERE id = $1', [owner.id]);
+      if (owner.totp_secret_id) await tx.query('DELETE FROM secrets_metadata WHERE id = $1', [owner.totp_secret_id]);
+      await tx.query("DELETE FROM secrets_metadata WHERE name LIKE 'enrollment.totp.%'");
+      await tx.query('UPDATE console_tokens SET expires_at = $1 WHERE used_at IS NULL AND expires_at > $1', [this.now()]);
+      await tx.query('DELETE FROM login_throttle');
+      await this.audit.append(
+        { actorType: 'system', actorId: 'local-console', action: 'auth.owner.reset', result: 'success', targetType: 'owner_account', targetId: owner.id },
+        tx,
+      );
+      return true;
+    });
+    return removed;
+  }
+
+  async remainingRecoveryCodes(ownerId: string): Promise<number> {
+    const r = await this.db.query<{ n: string }>('SELECT count(*) AS n FROM recovery_codes WHERE owner_id = $1 AND used_at IS NULL', [ownerId]);
+    return Number(r.rows[0]?.n ?? 0);
   }
 
   /** Replaces all recovery codes (requires a fresh step-up in the controller layer). */

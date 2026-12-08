@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastructure layer installed and verified on the clean test server).
+Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) with MFA; installer deploys the application; browser E2E passing locally and on the real server).
 
 ## Phase summary
 
@@ -18,8 +18,8 @@ Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastru
 |---|---|---|
 | 1 | Audit, architecture, requirement matrix, tracker | IMPLEMENTED |
 | 2 | Foundation, database, security architecture | IN PROGRESS |
-| 3 | Frontend and backend core | NOT STARTED |
-| 4 | Online installer and server management | IN PROGRESS (infrastructure installer v0.1 tested on real server) |
+| 3 | Frontend and backend core | IN PROGRESS (admin API + panel: auth, overview, setup center, sessions, audit verified on real server) |
+| 4 | Online installer and server management | IN PROGRESS (installer 0.2.0 deploys infrastructure + application; verified on real server) |
 | 5 | DNS, SSL, networking, VPN, hardware wizard | NOT STARTED |
 | 6 | SIP infrastructure, operator management | NOT STARTED |
 | 7 | Call control, DID, channels, recording, conference | NOT STARTED |
@@ -37,7 +37,7 @@ Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastru
 
 | ID | Requirement (§) | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
-| FND-01 | Monorepo layout per §9/§42 | 2 | IN PROGRESS | `package.json`, `apps/*`, `packages/*` | — | — | — |
+| FND-01 | Monorepo layout per §9/§42 | 2 | IN PROGRESS | `package.json` workspaces `apps/api`, `apps/admin-web`; `e2e/`, `scripts/` | — | — | `packages/*`, `apps/agent` pending |
 | FND-02 | Phase 1 audit + architecture decisions | 1 | IMPLEMENTED | `docs/ARCHITECTURE.md` | n/a | n/a | — |
 | FND-03 | Requirement tracker (this file) | 1 | IMPLEMENTED | `docs/IMPLEMENTATION_STATUS.md` | n/a | n/a | — |
 | FND-04 | `.env.example` without secrets (§25) | 2 | NOT STARTED | | | | — |
@@ -71,20 +71,20 @@ Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastru
 | SEC-04 | TOTP enrollment + verification (RFC 6238), replay protection | 2 | TESTED | `src/security/totp.ts` | RFC 6238 vectors + replay | replay-protected | — |
 | SEC-05 | WebAuthn security key as second factor | 13 | NOT STARTED | | | | Requires TLS hostname |
 | SEC-06 | Offline recovery codes; no email-only reset | 2 | TESTED | `owner-auth.service.ts` | `owner-auth.spec.ts` | HMAC-hashed, single use | — |
-| SEC-07 | Sessions: hashed opaque token, HttpOnly/Secure/SameSite, 15 min idle / 8 h max, rotation, revocation | 2 | TESTED | `owner-auth.service.ts` | idle/absolute/rotation/revoke | hashed tokens | — |
-| SEC-08 | CSRF protection + CSP + security headers | 3 | NOT STARTED | | | | — |
-| SEC-09 | Step-up re-auth (recent MFA) for critical actions | 3 | IN PROGRESS | `owner-auth.service.ts` (step-up) | service tested | controller guard pending (Phase 3) | — |
-| SEC-10 | Admin VPN-only (Nginx vhost + firewall) | 5 | NOT STARTED | | | | — |
+| SEC-07 | Sessions: hashed opaque token, HttpOnly/Secure/SameSite, 15 min idle / 8 h max, rotation, revocation | 2 | VERIFIED | `owner-auth.service.ts`, `auth.controller.ts` (`__Host-` cookies) | service + HTTP + browser (HttpOnly/SameSite=Strict asserted) | background polling does not extend idle time | — |
+| SEC-08 | CSRF protection + CSP + security headers | 3 | VERIFIED | `owner-session.guard.ts` (CSRF token), `http-support.ts` (JSON-only mutations, headers), Nginx CSP snippet | HTTP tests (missing/wrong token → 403, form post → 415) + browser run under the production CSP with zero violations + external header check on the server | CSRF token hash per session; SameSite=Strict; JSON-only | — |
+| SEC-09 | Step-up re-auth (recent MFA) for critical actions | 3 | TESTED | `@RequireStepUp` guard, `StepUp.tsx` dialog; session rotated on step-up | HTTP + local browser test | 5 min window | Remote browser test needs a way to age the session (covered locally) |
+| SEC-10 | Admin VPN-only (Nginx vhost + firewall) | 5 | BLOCKED | — | — | **Owner decision ADR-13:** admin panel open on HTTPS (server IP) + MFA until the VPN exists | Revisit when the management VPN is set up |
 | SEC-11 | Encrypted secret store (AES-256-GCM, master key, key versions, rotation) | 2 | TESTED | `src/security/secret-vault.ts` | tamper, row-swap, key rotation | AES-256-GCM + AAD | — |
 | SEC-12 | Append-only audit log of owner + agent actions | 2 | TESTED | `src/security/audit-log.ts` | chain + tamper detection | hash chain + trigger | — |
-| SEC-13 | Login brute-force protection + rate limiting | 2 | TESTED | `src/security/login-throttle.ts` | `storage.spec.ts` + auth | per-IP + global | — |
+| SEC-13 | Login brute-force protection + rate limiting | 2 | VERIFIED | `login-throttle.ts`, API `RateLimiter`, Nginx `limit_req` | storage + HTTP (lock after 10 failures, 429 + Retry-After) + browser | per-IP + global + per-endpoint | — |
 | SEC-14 | Security alerts by email (new login, failed MFA, config change) | 3 | NOT STARTED | | | | SMTP |
 | SEC-15 | SSH hardening workflow: key-only, root login off after verified alternate access | 4 | NOT STARTED | | | | Owner SSH public key |
 | SEC-16 | SIP fraud protection: destination allowlist, CPS/concurrency/spend limits, emergency outbound kill switch | 7 | NOT STARTED | | | | — |
 | SEC-17 | Recording access control, consent, retention | 7 | NOT STARTED | | | | Owner retention policy |
 | SEC-18 | Encrypted backups | 12 | NOT STARTED | | | | Off-site storage target |
 | SEC-19 | Security test suite: CSRF, SSRF, injection, traversal, secret leakage, replay, privilege escalation (§41.15) | 13 | NOT STARTED | | | | — |
-| SEC-20 | Private ports never public: 5432, 6379, 8088, 5038, agent socket (binding + firewall + diagnostic check) | 4 | TESTED | `install.sh` health() | loopback binding check + external port scan | 5432/6379/8088/5038/5060 not public | Re-check after app bundle (API ports) |
+| SEC-20 | Private ports never public: 5432, 6379, 8088, 5038, agent socket (binding + firewall + diagnostic check) | 4 | VERIFIED | `install.sh` health() incl. API port 3001 | loopback binding check + external scan after app deploy: only 22/80/443 reachable | 3001/5432/6379/8088/5060/5038 closed externally | — |
 
 ### AGT — Privileged system agent (§37)
 
@@ -103,26 +103,26 @@ Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastru
 | INS-01 | Preflight: OS/arch/root/disk/RAM/CPU/time/network/public IP; **detect existing services, ports, containers, cPanel and refuse on conflict** | 4 | TESTED | `install.sh` preflight | clean path on real Ubuntu 24.04 server | refuses existing workloads | Conflict-refusal path not yet exercised on a busy server |
 | INS-02 | Deployment lock, install journal, timestamped backups of touched configs | 4 | TESTED | `install.sh` (flock, journal, stage markers, config backups) | interrupted/re-run on real server | — | — |
 | INS-03 | Pinned packages; Asterisk 22 LTS source build with checksum + module verification | 4 | TESTED | `install.sh` s60 (Asterisk 22.12.0, pinned SHA-256) | built + modules verified on real server | checksum pinned | GPG signature check: Asterisk release key fingerprint to be confirmed |
-| INS-04 | PostgreSQL + Redis on loopback, generated secrets, least-privilege DB roles, migrations | 4 | IN PROGRESS | `install.sh` s40/s50 | logins verified on real server | loopback, generated secrets, least-privilege role | Migrations run once the app bundle ships |
-| INS-05 | App bundle deploy, systemd units, Nginx, health checks | 4 | NOT STARTED | | | | — |
+| INS-04 | PostgreSQL + Redis on loopback, generated secrets, least-privilege DB roles, migrations | 4 | VERIFIED | `install.sh` s40/s50/s110 (migrations before traffic switch) | logins + migrations on real server | loopback, generated secrets, least-privilege role | — |
+| INS-05 | App bundle deploy, systemd units, Nginx, health checks | 4 | VERIFIED | `install.sh` s100 (Node 24.23.0, pinned SHA-256), s110 (release dir, `npm ci --omit=dev --ignore-scripts`, atomic `current` switch, auto-rollback on failed health), s120 (self-signed cert for the IP), s130 (Nginx HTTPS + 80→443); `scripts/build-release.sh` (MANIFEST of SHA-256 per file) | 3 deploys + browser E2E on the real server | hardened unit (`systemd-analyze security` 3.0 OK); manifest verified in preflight | — |
 | INS-06 | Staged firewall that preserves SSH; never flush existing rules blindly | 4 | TESTED | `install.sh` s15 (ufw) | external scan: only 22/tcp open | SSH allowed before enable | — |
-| INS-07 | Owner bootstrap: one-time local-console enrollment token, no default password | 4 | IN PROGRESS | `owner-auth.service.ts` (console tokens) | service tested | CLI command pending (Phase 4) | — |
+| INS-07 | Owner bootstrap: one-time local-console enrollment token, no default password | 4 | VERIFIED | `betazen-sip enroll-token` / `login-token` / `owner reset --confirm` (root wrapper drops to `betazen-api`) | browser enrollment on the real server via console token | tokens shown on the console only, never over HTTP | — |
 | INS-08 | Flags: `--version --check --resume --dry-run --upgrade --rollback --repair`, noninteractive config file | 4 | IN PROGRESS | `install.sh` (`--check --dry-run --version`) | check/dry-run on real server | — | --upgrade/--rollback/--repair pending |
 | INS-09 | Uninstall with explicit confirmation; preserves data by default | 4 | NOT STARTED | | | | — |
 | INS-10 | `/var/log/betazen-sip/install.log` root-only, secrets redacted | 4 | TESTED | `install.sh` logging | generated secrets absent from install.log | root-only 0600 | — |
 | INS-11 | Signed release pipeline (manifest, hashes, detached GPG signature, pinned key fingerprint) | 4 | NOT STARTED | | | | Release hosting URL; signing key held by owner |
 | INS-12 | Update Center: signed manifest, backup, drain calls, migrate, health check, rollback | 12 | NOT STARTED | | | | — |
-| INS-13 | Installer tested twice on clean VPS, interrupted resume, upgrade, rollback (§25.1) | 4 | IN PROGRESS | `install.sh` | 1 clean install + 1 re-run on real server | — | Second clean install, upgrade, rollback |
+| INS-13 | Installer tested twice on clean VPS, interrupted resume, upgrade, rollback (§25.1) | 4 | IN PROGRESS | `install.sh` | 1 clean install + re-runs + 3 in-place app upgrades on real server | — | Second clean install, failed-upgrade rollback drill |
 
 ### UI — Admin frontend (§10, §29, §38, Instruction §12)
 
 | ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
-| UI-01 | App shell: React + Vite + TS + Tailwind, responsive, accessible, owner-only routing | 3 | NOT STARTED | `apps/admin-web` | | | — |
-| UI-02 | Login → email OTP → TOTP flow; enrollment flow from bootstrap token | 3 | NOT STARTED | | | | — |
+| UI-01 | App shell: React + Vite + TS + Tailwind, responsive, accessible, owner-only routing | 3 | TESTED | `apps/admin-web` | browser E2E (local + real server) | strict CSP, no inline script | — |
+| UI-02 | Login → email OTP → TOTP flow; enrollment flow from bootstrap token | 3 | VERIFIED | `auth/Enrollment.tsx` (local QR), `auth/Login.tsx`, `auth/ChallengeSteps.tsx` | browser E2E on the real server: enrollment, console-code + TOTP login, recovery-code login, reuse refused | — | Email OTP path activates with SMTP |
 | UI-03 | Shared table (search, filters, pagination), forms with validation, confirmation dialogs, status badges, empty/error/loading states | 3 | NOT STARTED | | | | — |
-| UI-04 | Dashboard: real host + telephony metrics only (no mock data) | 3 | NOT STARTED | | | | — |
-| UI-05 | Setup Center (§30 state machine, readiness report export) | 3–5 | NOT STARTED | | | | — |
+| UI-04 | Dashboard: real host + telephony metrics only (no mock data) | 3 | VERIFIED | `pages/Overview.tsx`, `system-info.ts` (os, /proc/meminfo, statfs, systemctl, ARI) | browser E2E on the real server | unknown values shown as unknown | Telephony metrics grow with trunks/calls |
+| UI-05 | Setup Center (§30 state machine, readiness report export) | 3–5 | IN PROGRESS | `pages/Setup.tsx`, `setup-status.ts` (evidence-based checks) | HTTP + browser E2E | never marks done without evidence | State machine + report export pending |
 | UI-06 | Server / Server Discovery pages | 4 | NOT STARTED | | | | — |
 | UI-07 | SSH/root page (key fingerprints, rotation, access logs) | 4 | NOT STARTED | | | | — |
 | UI-08 | Software / Update Center | 12 | NOT STARTED | | | | — |
@@ -138,7 +138,7 @@ Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastru
 | UI-18 | IVR, AI providers, AI agents, Translation | 10 | NOT STARTED | | | | — |
 | UI-19 | Applications, Integration Center, Webhooks, Push, API explorer | 8–9 | NOT STARTED | | | | — |
 | UI-20 | Meta Calling, WebRTC pages | 9–11 | NOT STARTED | | | | — |
-| UI-21 | Billing, Email & OTP, Security, Backup, Recovery, Audit & logs, Diagnostics | 3–12 | NOT STARTED | | | | — |
+| UI-21 | Billing, Email & OTP, Security, Backup, Recovery, Audit & logs, Diagnostics | 3–12 | IN PROGRESS | `pages/Security.tsx` (recovery codes), `pages/Audit.tsx` (filters, integrity check), `pages/Sessions.tsx` | browser E2E | — | Billing, Email, Backup, Diagnostics pending |
 | UI-22 | Help & Runbooks: rendered, searchable, sanitized, contextual links | 3+ | NOT STARTED | `docs/runbooks` | | | — |
 
 ### SET / NET / HW / MTK / VPN / DNS / SSL / CFG — Infrastructure (§6, §7, §30–§35, §37)
@@ -211,8 +211,8 @@ Last updated: 2026-12-09 (Phase 2 security core tested; installer v0.1 infrastru
 | APP-02 | Tenant identity from authenticated mapping only; Bizenly agency/workstation/voice-account enforcement | 8 | NOT STARTED | | | | Bizenly API contract |
 | APP-03 | Quotas, rate limits, app-specific usage/billing | 8 | NOT STARTED | | | | — |
 | API-01 | `/v1` public REST per §19 with OpenAPI 3.1 generated from code | 8 | NOT STARTED | | | | — |
-| API-02 | `/admin/v1` owner API per §40 on separate listener | 3+ | NOT STARTED | | | | — |
-| API-03 | Idempotency keys, error envelope, request IDs, pagination | 3 | NOT STARTED | | | | — |
+| API-02 | `/admin/v1` owner API per §40 on separate listener | 3+ | IN PROGRESS | `src/http/*` on 127.0.0.1:3001 behind Nginx | `test/http/admin-api.spec.ts` (15) | session + CSRF + step-up guards | More endpoints per phase |
+| API-03 | Idempotency keys, error envelope, request IDs, pagination | 3 | IN PROGRESS | `http-support.ts` (error envelope, X-Request-Id), audit pagination | HTTP tests | internal errors never sent to clients | Idempotency keys arrive with `/v1` |
 | API-04 | SDK + examples (TS, Flutter) generated from the contract | 8 | NOT STARTED | `packages/contracts` | | | — |
 | HOOK-01 | Event envelope + HMAC-SHA256 signing, replay window, key rotation | 8 | NOT STARTED | | | | — |
 | HOOK-02 | Transactional outbox, BullMQ delivery, backoff, DLQ, manual replay | 8 | NOT STARTED | | | | — |
