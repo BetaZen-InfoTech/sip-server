@@ -1,6 +1,6 @@
 # Installation
 
-> **Installer v0.4.0** installs the infrastructure layer plus the controller application: Node.js runtime,
+> **Installer v0.4.1** installs the infrastructure layer plus the controller application: Node.js runtime,
 > MongoDB (local) or a connection to your MongoDB (remote), owner admin API, public `/v1` API, the privileged
 > agent and the admin panel, which is served over HTTPS on the server IP (and on `sip-admin.<your-domain>`
 > once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)). Signed online distribution
@@ -36,13 +36,13 @@ match the manifest. Production dependencies are installed on the server from the
 ## 3. Run (VPS SSH shell, as root)
 
 ```bash
-scp dist-release/betazen-sip-0.4.0.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.4.1.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.4.0.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.4.0.tar.gz
-sudo bash betazen-sip-0.4.0/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.4.0/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.4.0/install.sh
+sha256sum betazen-sip-0.4.1.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.4.1.tar.gz
+sudo bash betazen-sip-0.4.1/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.4.1/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.4.1/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
 
@@ -61,7 +61,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.4.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.4.1/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 
@@ -102,7 +102,7 @@ bundle the same way upgrades the application.
 Later sign-ins need the password, a **console code** and the authenticator code. Get the console code with
 `betazen-sip login-token` (valid 10 minutes). The email OTP replaces the console code once SMTP is set up.
 
-Local console commands (root): `betazen-sip status | enroll-token | login-token | verify-audit |
+Local console commands (root): `betazen-sip status | enroll-token | login-token | verify-audit | self-test |
 owner reset --confirm`, and for maintenance `db-check | migrate | db-provision-user`. The wrapper runs as the
 unprivileged `betazen-api` user; maintenance commands receive the schema-owner connection through a file
 descriptor opened by root.
@@ -124,7 +124,7 @@ descriptor opened by root.
 | `s85_wireguard` | Server key pair only (interfaces and peers come from the VPN wizard) |
 | `s90_fail2ban` | SSH jail: 5 failures in 10 minutes → 1 hour ban |
 | `s100_node_runtime` | Node.js **24.23.0** from nodejs.org, pinned SHA-256, in `/opt/betazen-sip/runtime` |
-| `s110_app_release` *(every run)* | New immutable release in `/opt/betazen-sip/releases/<version>-<digest>`. Then: production dependencies from the lockfile; MongoDB check (version, replica set), schema migrations and the service role/user from the new release; one-time import of v0.2 PostgreSQL data; atomic switch of `/opt/betazen-sip/current`; hardened `betazen-api.service` (admin API on 127.0.0.1:3001, public API on 127.0.0.1:3000). If the new release fails its health check, the previous release is restored. The newest 3 releases are kept. |
+| `s110_app_release` *(every run)* | New immutable release in `/opt/betazen-sip/releases/<version>-<digest>`. Then: production dependencies from the lockfile; MongoDB check (version, replica set), schema migrations and the service role/user from the new release; one-time import of v0.2 PostgreSQL data; atomic switch of `/opt/betazen-sip/current`; hardened `betazen-api.service` (admin API on 127.0.0.1:3001, public API on 127.0.0.1:3000). Then `betazen-sip self-test` runs as a transient unit with exactly the `[Service]` sandbox settings of `betazen-api` and reads every data source the admin panel uses (database, host facts, service states, certificates, domains and public IP, jobs, applications, setup status, audit chain). If the new release fails its health check or the self-test, the previous release is restored. The newest 3 releases are kept. |
 | `s115_agent` *(every run)* | `betazen-agent.service` (non-root) on `/run/betazen-sip/agent.sock` (0660, group `betazen-api`); root helper `/usr/lib/betazen-sip/helpers/bz-helper`; `/etc/sudoers.d/betazen-agent` allowing only that helper (checked with `visudo -c`); certbot renewal hook that reloads Nginx; `certbot.timer` enabled. |
 | `s120_tls_selfsigned` *(every run)* | Self-signed ECDSA certificate for the server's IP addresses (397 days, renewed 30 days before expiry). A certificate from a real CA is never replaced. |
 | `s130_admin_site` *(every run)* | Nginx: HTTPS admin panel as the default site; 80 → 443 except the ACME challenge path (`/var/www/betazen-acme`); `/v1` proxied to the public API; CSP and security headers; rate limits on the auth endpoints; `/admin/v1` proxied to loopback. ufw opens 80/443 (owner decision ADR-13). A failing `nginx -t` restores the previous files. |

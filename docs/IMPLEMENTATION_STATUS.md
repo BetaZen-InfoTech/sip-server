@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt through the privileged agent, applications with OAuth client credentials, signed webhooks, `/v1` basics, integration guides; deployed and checked on the real server).
+Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt through the privileged agent, applications with OAuth client credentials, signed webhooks, `/v1` basics, integration guides; deployed and checked on the real server. v0.4.1: fixes found by running the full browser suite inside the real service sandbox: Domains page 500, blank panel on job logs; installer self-test in the sandbox).
 
 ## Phase summary
 

@@ -13,8 +13,19 @@ All notable changes to this project. Dates are UTC.
     (OpenDNS); a failed detection is retried after 30 s instead of being cached for 10 minutes;
   - the `betazen-api` unit allows `AF_NETLINK` (read-only interface listing; the service has no
     capabilities, so it cannot change anything).
+- **The whole panel went blank as soon as a job log was shown** (certificate activation, Jobs page).
+  The log's auto-scroll effect returned the value of `scrollIntoView()`, which current Chrome returns
+  as a Promise; React called it as the effect's cleanup ("l is not a function") and unmounted the app.
+- "Stop serving hostnames" was only shown while the admin hostname's DNS still verified, so after a
+  DNS change the owner could not switch the hostnames off. It is now always shown when hostnames are active.
+- The installer summary told an already enrolled owner to run `enroll-token`; it now points to
+  `login-token` when an owner exists.
 
 ### Added
+- **Check certificates on the server** button (Domains & SSL): runs the read-only certificate inventory
+  through the privileged agent; the job log shows what certbot holds.
+- `scripts/e2e-server.sh`: throw-away copy of the installed release on a real server for the full
+  browser suite (same sandbox and Nginx snippets, own database and users; removed with `down`).
 - `betazen-sip self-test`: reads every data source the admin panel uses (database, host facts,
   service states, certificates, domains and public IP, TLS state, jobs, applications, setup status,
   audit chain) and exits 2 if any check fails.
@@ -28,6 +39,11 @@ All notable changes to this project. Dates are UTC.
   test also runs a real DNS check, downloads the BIND zone and reloads. With `E2E_DISPOSABLE=1` and
   `E2E_AGE_MFA_CMD` the full suite (including the data-creating tests) runs against a throw-away
   instance on the real server, inside the real sandbox.
+- E2E: the certificate inventory job and the Jobs page log are exercised; opt-in
+  (`E2E_TLS_BASE_DOMAIN`) real flow through the panel: DNS check → Let's Encrypt staging certificate →
+  served and TLS-checked → removed.
+- Results on the real server (0.4.1): API 124 tests passed; installer self-test 13/13 in the
+  service sandbox; browser suite 8/8 against the throw-away instance, including the staging certificate.
 
 ## [0.4.0] - 2026-12-09
 

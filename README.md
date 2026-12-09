@@ -4,7 +4,7 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.4.0, early development.** Done so far:
+> **Status: v0.4.1, early development.** Done so far:
 >
 > - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
@@ -59,3 +59,9 @@ npm run build
 npx playwright install chromium
 npx playwright test -c e2e/playwright.config.ts   # browser tests against a local same-origin harness
 ```
+
+The same browser suite also runs in full against a **throw-away copy of the installed release on a real
+server** (same systemd sandbox, same Nginx snippets, its own database and users; the owner's data is never
+touched). See the header of `scripts/e2e-server.sh`: `up`, run Playwright through an SSH tunnel with
+`E2E_DISPOSABLE=1`, then `down`. With `E2E_TLS_BASE_DOMAIN=<a-b-c-d>.sslip.io` it also issues and removes a
+Let's Encrypt **staging** certificate through the panel.
