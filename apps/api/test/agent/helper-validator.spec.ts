@@ -87,6 +87,64 @@ d('bz-helper content validators', () => {
     expect(run('validate_dialplan', content).ok).toBe(false);
   });
 
+  it('accepts the controlled-mode (Stasis) output, with and without trunks and endpoints', () => {
+    for (const input of [{ ...base(), callRuntime: 'controlled' as const }, { ...base(), endpoints: [], trunks: [], callRuntime: 'controlled' as const }]) {
+      const r = renderAsterisk(input);
+      expect(run('validate_dialplan', r.dialplan)).toEqual({ ok: true, why: '' });
+    }
+    expect(renderAsterisk({ ...base(), callRuntime: 'controlled' }).dialplan).toContain('Stasis(bz-calls,out,jio-main,${BZ_DEST})');
+  });
+
+  const EP = ' same => n,Stasis(bz-calls,ep,alice)';
+  const IF = ' same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?direct)';
+  it.each([
+    ['another app name', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,Stasis(other-app,ep,alice)'],
+    ['extra argument after ep', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,Stasis(bz-calls,ep,alice,extra)'],
+    ['extra argument after out', '[bz-out-t1]\nexten => s,1,Stasis(bz-calls,out,t1,${BZ_DEST},x)'],
+    ['no arguments', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls)'],
+    ['empty ep user', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,)'],
+    ['SHELL in args', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,${SHELL(id)})'],
+    ['SHELL in out args', '[bz-out-t1]\nexten => s,1,Stasis(bz-calls,out,t1,${SHELL(id)})'],
+    ['out with a literal destination', '[bz-out-t1]\nexten => s,1,Stasis(bz-calls,out,t1,+919999999999)'],
+    ['out with another variable', '[bz-out-t1]\nexten => s,1,Stasis(bz-calls,out,t1,${EXTEN})'],
+    ['out inside bz-internal', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,out,t1,${BZ_DEST})'],
+    ['out inside bz-in-*', '[bz-in-t1]\nexten => 1,1,Stasis(bz-calls,out,t1,${BZ_DEST})'],
+    ['out inside bz-ep-*', '[bz-ep-alice]\nexten => 1,1,Stasis(bz-calls,out,t1,${BZ_DEST})'],
+    ["out inside another trunk's context", '[bz-out-t2]\nexten => s,1,Stasis(bz-calls,out,t1,${BZ_DEST})'],
+    ['out trunk name is a prefix of the context', '[bz-out-t10]\nexten => s,1,Stasis(bz-calls,out,t1,${BZ_DEST})'],
+    ['ep inside bz-out-*', '[bz-out-t1]\nexten => s,1,Stasis(bz-calls,ep,alice)'],
+    ['ep inside bz-ep-*', '[bz-ep-alice]\nexten => 1,1,Stasis(bz-calls,ep,alice)'],
+    ['ep inside bz-limit', '[bz-limit]\nexten => s,1,Stasis(bz-calls,ep,alice)'],
+    ['ep with a variable', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,${EXTEN})'],
+    ['ep with a variable inside a name', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,ali${X}ce)'],
+    ['ep with a comma list', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,alice,bob)'],
+    ['ep name too short', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,al)'],
+    ['stray space after the comma', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls, ep,alice)'],
+    ['stray space before the comma', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls ,ep,alice)'],
+    ['stray space inside the parentheses', '[bz-internal]\nexten => 1001,1,Stasis( bz-calls,ep,alice)'],
+    ['trailing space after Stasis', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,ep,alice) '],
+    ['upper-case app name', '[bz-internal]\nexten => 1001,1,Stasis(BZ-CALLS,ep,alice)'],
+    ['unknown mode', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,leg,alice)'],
+    ['lower-case stasis application', '[bz-internal]\nexten => 1001,1,stasis(bz-calls,ep,alice)'],
+    ['GotoIf to another label', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?reject)'],
+    ['GotoIf to a label of another context', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?direct,x)'],
+    ['GotoIf with a different status', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${STASISSTATUS}" = "SUCCESS"]?direct)'],
+    ['GotoIf with extra spaces', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${STASISSTATUS}"  = "FAILED"]?direct)'],
+    ['GotoIf with an else branch', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?direct:evil)'],
+    ['GotoIf comparing another variable', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${EXTEN}" = "FAILED"]?direct)'],
+    ['GotoIf with a function in the test', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,GotoIf($["${FILE(/etc/passwd)}" = "FAILED"]?direct)'],
+    ['a label name that is not lowercase', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n(Direct),Hangup()'],
+  ])('rejects hostile Stasis dialplan: %s', (_n, content) => {
+    expect(run('validate_dialplan', content).ok).toBe(false);
+  });
+
+  it('accepts the minimal valid Stasis building blocks (so the hostile cases above fail for the right reason)', () => {
+    const ok = (c: string) => run('validate_dialplan', c).ok;
+    expect(ok(['[bz-internal]', 'exten => 1001,1,NoOp(x)', EP, IF, ' same => n(direct),Hangup()'].join('\n'))).toBe(true);
+    expect(ok(['[bz-in-t1]', 'exten => 1,1,NoOp(x)', EP].join('\n'))).toBe(true);
+    expect(ok('[bz-out-t1]\nexten => s,1,Stasis(bz-calls,out,t1,${BZ_DEST})')).toBe(true);
+  });
+
   it('names that merely contain a dangerous word are fine (usernames, trunk names, labels)', () => {
     const input = base();
     input.endpoints[1]!.username = 'odbc';

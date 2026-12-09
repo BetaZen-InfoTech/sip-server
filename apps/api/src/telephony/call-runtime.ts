@@ -1,0 +1,1450 @@
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { isDuplicateKey, type Store } from '../database/mongo';
+import type { RequestMeta } from '../jobs/job.service';
+import type { AuditLog } from '../security/audit-log';
+import { AriClient, AriError, loadAriConfig, seg, type AriChannel, type AriEvent, type AriSocket } from './ari-client';
+import {
+  ARI_APP,
+  CallError,
+  CallSettingsInput,
+  DEFAULT_LIMITS,
+  FINAL_STATES,
+  MAX_LEGS_PER_BRIDGE,
+  MAX_LEGS_PER_SESSION,
+  SETTING_APPLIED_RUNTIME_MODE,
+  SETTING_ARI_STARTUP,
+  SETTING_LIMITS,
+  SETTING_OUTBOUND_BLOCKED,
+  SETTING_RUNTIME_MODE,
+  cleanEventData,
+  isFinal,
+  isInternalDestination,
+  isLive,
+  reasonFromCause,
+  transition,
+  type ActiveCallsResponse,
+  type CallEventDoc,
+  type CallEventName,
+  type CallLegDoc,
+  type CallSessionDoc,
+  type CallState,
+  type EndReason,
+  type RuntimeStatusView,
+  type UncontrolledChannelView,
+  sessionView,
+} from './call-model';
+import type { RecordingService } from './recording.service';
+import type { DidDoc, EndpointDoc, TrunkDoc } from './sip.service';
+import { E164_RE, formatNumber } from './sip-model';
+
+const MAX_QUEUE = 10_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
+const TRUNK_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
+const OUT_CHANNEL_RE = /^PJSIP\/([a-z0-9][a-z0-9_.-]{2,31})-[0-9a-f]{8}$/;
+const INBOUND_CTX_RE = /^bz-in-([a-z0-9][a-z0-9-]{1,30})$/;
+
+interface SettingDoc {
+  _id: string;
+  value: unknown;
+  updated_at: Date;
+  updated_by: string;
+}
+
+export interface CallRuntimeOptions {
+  nodeId?: string;
+  healthIntervalMs?: number;
+  backoffInitialMs?: number;
+  backoffMaxMs?: number;
+  replacedBackoffMs?: number;
+  /** Channels newer than this are not treated as orphans during reconciliation (calls being set up). */
+  orphanMinAgeMs?: number;
+  log?: (level: 'info' | 'warn' | 'error', msg: string) => void;
+}
+
+interface Transfer {
+  newLeg: string;
+  oldLeg: string;
+}
+
+export interface RuntimeCallEvent {
+  sessionId: string;
+  type: string;
+  legId: string | null;
+  data: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * The call runtime (SIP-07): a Stasis application that owns each call from the moment Asterisk's
+ * dialplan hands it over. It bridges the caller to the callee itself, which is what makes hold,
+ * mute, transfer, merge, recording and live control possible.
+ *
+ * Rules that keep it safe:
+ *  - external dial strings are rebuilt from the database, never taken from a channel (toll fraud);
+ *  - events and commands for one call run strictly in order on that call's promise chain, and no
+ *    step ever waits for an event, so nothing can deadlock;
+ *  - the database holds the truth: after a restart the sessions are reconciled with Asterisk;
+ *  - anything that cannot be confirmed by ARI is reported as failed, never as success.
+ */
+export class CallRuntime extends EventEmitter {
+  private ariClient: AriClient | null = null;
+  private socket: AriSocket | null = null;
+  private connected = false;
+  private connectedSince: Date | null = null;
+  private lastError: string | null = null;
+  private startupTime: string | null = null;
+  private stopped = true;
+  private backoffMs: number;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private healthTimer: NodeJS.Timeout | null = null;
+  private healthFailures = 0;
+  private connectGeneration = 0;
+
+  private readonly sessions = new Map<string, CallSessionDoc>();
+  private readonly chan = new Map<string, string>();
+  private readonly chains = new Map<string, Promise<unknown>>();
+  private readonly seqs = new Map<string, number>();
+  private readonly starting = new Set<string>();
+  private readonly newSid = new Map<string, string>();
+  private readonly hints = new Map<string, EndReason>();
+  private readonly transfers = new Map<string, Transfer>();
+  private readonly cps = new Map<string, number[]>();
+  /** Calls admitted but not yet in `sessions` (slot reserved synchronously so limits cannot be overshot). */
+  private readonly reserved = new Map<string, string | null>();
+  /** Channels and bridges of finished calls that Asterisk could not be told to drop (ARI was away). */
+  private readonly leftovers = { channels: new Map<string, number | undefined>(), bridges: new Set<string>() };
+  private readonly dtmfSeen = new Map<string, number>();
+  private pending = 0;
+  private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
+
+  constructor(
+    private readonly store: Store,
+    private readonly audit: AuditLog,
+    private readonly recordings: RecordingService,
+    private readonly now: () => Date,
+    private readonly runtimeEnvFile: string,
+    opts: CallRuntimeOptions = {},
+  ) {
+    super();
+    this.o = {
+      nodeId: opts.nodeId ?? 'primary-node',
+      healthIntervalMs: opts.healthIntervalMs ?? 15_000,
+      backoffInitialMs: opts.backoffInitialMs ?? 1000,
+      backoffMaxMs: opts.backoffMaxMs ?? 30_000,
+      replacedBackoffMs: opts.replacedBackoffMs ?? 60_000,
+      orphanMinAgeMs: opts.orphanMinAgeMs ?? 3000,
+      log: opts.log ?? (() => undefined),
+    };
+    this.backoffMs = this.o.backoffInitialMs;
+  }
+
+  // ------------------------------------------------------------------------ collections and settings
+
+  private sessionsCol() {
+    return this.store.col<CallSessionDoc>('call_sessions');
+  }
+  private eventsCol() {
+    return this.store.col<CallEventDoc>('call_events');
+  }
+  private settingsCol() {
+    return this.store.col<SettingDoc>('server_settings');
+  }
+
+  private async setting<T>(id: string, fallback: T): Promise<T> {
+    const doc = await this.settingsCol().findOne({ _id: id });
+    return doc ? (doc.value as T) : fallback;
+  }
+  private async putSetting(id: string, value: unknown, actorId: string) {
+    await this.settingsCol().updateOne({ _id: id }, { $set: { value, updated_at: this.now(), updated_by: actorId } }, { upsert: true });
+  }
+
+  async settings(): Promise<{ runtimeMode: 'controlled' | 'direct'; outboundBlocked: boolean; cpsPerTrunk: number; maxActiveCalls: number }> {
+    const [mode, blocked, limits] = await Promise.all([
+      this.setting<string>(SETTING_RUNTIME_MODE, 'controlled'),
+      this.setting<boolean>(SETTING_OUTBOUND_BLOCKED, false),
+      this.setting<{ cpsPerTrunk?: number; maxActiveCalls?: number }>(SETTING_LIMITS, DEFAULT_LIMITS),
+    ]);
+    return {
+      runtimeMode: mode === 'direct' ? 'direct' : 'controlled',
+      outboundBlocked: blocked === true,
+      cpsPerTrunk: limits.cpsPerTrunk ?? DEFAULT_LIMITS.cpsPerTrunk,
+      maxActiveCalls: limits.maxActiveCalls ?? DEFAULT_LIMITS.maxActiveCalls,
+    };
+  }
+
+  async updateSettings(raw: unknown, actorId: string, meta: RequestMeta = {}) {
+    const input = CallSettingsInput.parse(raw);
+    const before = await this.settings();
+    if (input.runtimeMode) await this.putSetting(SETTING_RUNTIME_MODE, input.runtimeMode, actorId);
+    if (input.cpsPerTrunk !== undefined || input.maxActiveCalls !== undefined) {
+      await this.putSetting(SETTING_LIMITS, { cpsPerTrunk: input.cpsPerTrunk ?? before.cpsPerTrunk, maxActiveCalls: input.maxActiveCalls ?? before.maxActiveCalls }, actorId);
+    }
+    const after = await this.settings();
+    await this.audit.append({
+      actorType: 'owner',
+      actorId,
+      action: 'calls.settings.updated',
+      targetType: 'setting',
+      targetId: 'calls',
+      result: 'success',
+      ip: meta.ip,
+      requestId: meta.requestId,
+      details: { before, after },
+    });
+    return after;
+  }
+
+  /** The outbound kill switch. Blocking is immediate: the runtime reads it on every outbound call. */
+  async setOutboundBlocked(blocked: boolean, actorId: string, meta: RequestMeta = {}) {
+    await this.putSetting(SETTING_OUTBOUND_BLOCKED, blocked, actorId);
+    await this.audit.append({
+      actorType: 'owner',
+      actorId,
+      action: blocked ? 'calls.outbound.blocked' : 'calls.outbound.unblocked',
+      targetType: 'setting',
+      targetId: SETTING_OUTBOUND_BLOCKED,
+      result: 'success',
+      ip: meta.ip,
+      requestId: meta.requestId,
+    });
+    return this.settings();
+  }
+
+  // ------------------------------------------------------------------------ lifecycle
+
+  /** Current ARI client (null while disconnected). The recording service and the controller use it. */
+  ari(): AriClient | null {
+    return this.connected ? this.ariClient : null;
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    void this.connect();
+    this.healthTimer = setInterval(() => void this.health(), this.o.healthIntervalMs);
+    this.healthTimer.unref();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.connectGeneration++;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.healthTimer) clearInterval(this.healthTimer);
+    this.reconnectTimer = this.healthTimer = null;
+    this.socket?.close();
+    this.socket = null;
+    this.connected = false;
+    this.ariClient = null;
+    await Promise.allSettled([...this.chains.values()]);
+  }
+
+  /** Tests: waits until the runtime reports connected (reconciliation finished). */
+  async waitConnected(timeoutMs = 5000): Promise<void> {
+    const end = Date.now() + timeoutMs;
+    while (!this.connected) {
+      if (Date.now() > end) throw new Error(`call runtime did not connect: ${this.lastError ?? 'timeout'}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  /** Tests: waits until all queued per-call work has finished. */
+  async idle(): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+      await Promise.allSettled([...this.chains.values()]);
+      if (this.pending === 0) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+
+  private scheduleReconnect(delay = this.backoffMs): void {
+    if (this.stopped || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connect();
+    }, delay);
+    this.reconnectTimer.unref();
+    this.backoffMs = Math.min(this.o.backoffMaxMs, this.backoffMs * 2);
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped) return;
+    const gen = ++this.connectGeneration;
+    const cfg = loadAriConfig(this.runtimeEnvFile);
+    if (!cfg.ok) {
+      this.lastError = cfg.error;
+      this.scheduleReconnect();
+      return;
+    }
+    const ari = new AriClient(cfg.config);
+    let info: Awaited<ReturnType<AriClient['info']>>;
+    try {
+      info = await ari.info();
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : 'ARI unreachable';
+      this.scheduleReconnect();
+      return;
+    }
+    if (gen !== this.connectGeneration || this.stopped) return;
+    const startup = info.status?.startup_time ?? null;
+    // The last startup time lives in the database too: an API restart must not hide an Asterisk restart.
+    const previous = this.startupTime ?? (await this.setting<string | null>(SETTING_ARI_STARTUP, null).catch(() => null));
+    if (gen !== this.connectGeneration || this.stopped) return;
+    const restarted = previous !== null && startup !== null && startup !== previous;
+    this.startupTime = startup;
+    this.socket?.close();
+    let current: AriSocket | null = null;
+    current = ari.connectSocket(ARI_APP, {
+      onOpen: () => {
+        if (gen !== this.connectGeneration) return;
+        this.ariClient = ari;
+        void this.reconcile(ari, restarted).then(
+          () => {
+            if (gen !== this.connectGeneration) return;
+            this.connected = true;
+            this.connectedSince = this.now();
+            this.lastError = null;
+            this.healthFailures = 0;
+            this.backoffMs = this.o.backoffInitialMs;
+            this.recordings.resetPromptCache();
+            if (startup) void this.putSetting(SETTING_ARI_STARTUP, startup, 'system').catch(() => undefined);
+          },
+          (err) => {
+            this.lastError = `reconciliation failed: ${err instanceof Error ? err.message : String(err)}`;
+            this.o.log('error', this.lastError);
+            this.dropConnection(gen);
+            this.scheduleReconnect();
+          },
+        );
+      },
+      onEvent: (ev) => {
+        if (gen !== this.connectGeneration) return;
+        if (ev.type === 'ApplicationReplaced') {
+          this.lastError = 'another process registered the same Stasis application (ApplicationReplaced); retrying in 60 s';
+          this.dropConnection(gen);
+          this.scheduleReconnect(this.o.replacedBackoffMs);
+          return;
+        }
+        this.dispatch(ev);
+      },
+      onClose: (reason) => {
+        if (gen !== this.connectGeneration || this.stopped) return;
+        this.lastError = `ARI event stream lost: ${reason}`;
+        this.dropConnection(gen);
+        this.scheduleReconnect();
+      },
+    });
+    this.socket = current;
+  }
+
+  private dropConnection(gen: number): void {
+    if (gen !== this.connectGeneration) return;
+    this.connectGeneration++;
+    this.connected = false;
+    this.connectedSince = null;
+    this.ariClient = null;
+    this.socket?.close();
+    this.socket = null;
+  }
+
+  private forceReconnect(reason: string): void {
+    this.lastError = reason;
+    this.dropConnection(this.connectGeneration);
+    this.scheduleReconnect(this.o.backoffInitialMs);
+  }
+
+  private async health(): Promise<void> {
+    const ari = this.ariClient;
+    if (!this.connected || !ari) return;
+    try {
+      const info = await ari.info();
+      this.healthFailures = 0;
+      const startup = info.status?.startup_time ?? null;
+      if (startup && this.startupTime && startup !== this.startupTime) this.forceReconnect('Asterisk restarted');
+    } catch {
+      if (++this.healthFailures >= 2) this.forceReconnect('ARI health check failed twice');
+    }
+  }
+
+  // ------------------------------------------------------------------------ reconciliation
+
+  private async reconcile(ari: AriClient, restarted: boolean): Promise<void> {
+    const [channels, bridges] = await Promise.all([ari.channels(), ari.bridges()]);
+    const liveCh = new Set(channels.map((c) => c.id));
+    const liveBr = new Set(bridges.map((b) => b.id));
+    const docs = await this.sessionsCol()
+      .find({ state: { $nin: [...FINAL_STATES] } })
+      .toArray();
+    const eventSources: string[] = [];
+    await this.flushLeftovers(ari, liveCh, liveBr);
+    for (const d of docs) {
+      await this.enqueue(d._id, async () => {
+        const doc = this.sessions.get(d._id) ?? d;
+        for (const l of doc.legs) {
+          if (l.state !== 'gone' && !liveCh.has(l.channel_id)) {
+            l.state = 'gone';
+            l.left_at = this.now();
+          }
+        }
+        const alive = doc.legs.filter((l) => l.state !== 'gone');
+        // A leg replaced by a transfer keeps its role in the history but is not a party to the call any more.
+        const primaryGone = doc.legs.some((l) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred');
+        const bridgeGone = doc.bridge_id !== null && !liveBr.has(doc.bridge_id) && isLive(doc.state);
+        // Never got a bridge (the process died while setting the call up): nobody can be connected, so end it.
+        const neverBridged = doc.bridge_id === null;
+        if (alive.length === 0 || primaryGone || bridgeGone || neverBridged) {
+          this.sessions.set(doc._id, doc);
+          await this.finalize(doc._id, restarted ? 'asterisk_restart' : 'runtime_lost', null, null, ari);
+          return;
+        }
+        this.sessions.set(doc._id, doc);
+        for (const l of alive) {
+          this.chan.set(l.channel_id, doc._id);
+          eventSources.push(`channel:${l.channel_id}`);
+        }
+        if (doc.bridge_id) eventSources.push(`bridge:${doc.bridge_id}`);
+        if (doc.hold_bridge_id && liveBr.has(doc.hold_bridge_id)) eventSources.push(`bridge:${doc.hold_bridge_id}`);
+        await this.persist(doc);
+        // The callee answered while the runtime was away: bridge it now instead of leaving the call ringing.
+        if (!doc.answered_at) {
+          for (const l of alive) {
+            const live = channels.find((c) => c.id === l.channel_id);
+            if (l.role === 'callee' && live?.state === 'Up') await this.onLegState(doc._id, live);
+          }
+        }
+      });
+    }
+    // Bridges of calls that are over (or unknown) are destroyed: they would hold their channels forever.
+    for (const b of bridges) {
+      const m = /^bz-([0-9a-f-]{36})(?:-hold)?$/.exec(b.id);
+      if (!m || this.sessions.has(m[1]!)) continue;
+      const row = await this.sessionsCol().findOne({ _id: m[1]! });
+      if (!row || isFinal(row.state)) await ari.request('DELETE', `/bridges/${seg(b.id)}`).catch((e) => this.o.log('warn', `orphan bridge ${b.id}: ${String(e)}`));
+    }
+    await this.recordings.closeOrphans().catch((e) => this.o.log('warn', `closing open recordings: ${String(e)}`));
+    // Sessions held in memory that the database no longer lists as live are dropped.
+    if (eventSources.length) {
+      await ari.request('POST', `/applications/${seg(ARI_APP)}/subscription`, { eventSource: eventSources.join(',') }).catch((e) => this.o.log('warn', `subscription failed: ${String(e)}`));
+    }
+    // Channels stuck in our Stasis application without a call: give them back or drop them.
+    const t = this.now().getTime();
+    for (const c of channels) {
+      if (this.chan.has(c.id) || this.starting.has(c.id)) continue;
+      const data = c.dialplan?.app_data ?? '';
+      if (c.dialplan?.app_name !== 'Stasis' || !data.startsWith(`${ARI_APP},`)) continue;
+      const created = c.creationtime ? Date.parse(c.creationtime) : 0;
+      if (t - created < this.o.orphanMinAgeMs) continue;
+      const kind = data.split(',')[1];
+      try {
+        if (kind === 'ep') await ari.request('POST', `/channels/${seg(c.id)}/continue`, { label: 'direct' });
+        else await ari.hangup(c.id, kind === 'out' ? 34 : 16);
+      } catch (err) {
+        this.o.log('warn', `orphan channel ${c.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /** Retries the hang-ups and bridge deletions that failed when a call ended without a working ARI link. */
+  private async flushLeftovers(ari: AriClient, liveCh: Set<string>, liveBr: Set<string>): Promise<void> {
+    for (const [id, cause] of [...this.leftovers.channels]) {
+      if (liveCh.has(id)) await ari.hangup(id, cause).catch((e) => this.o.log('warn', `leftover channel ${id}: ${String(e)}`));
+      this.leftovers.channels.delete(id);
+    }
+    for (const id of [...this.leftovers.bridges]) {
+      if (liveBr.has(id)) await ari.request('DELETE', `/bridges/${seg(id)}`).catch((e) => this.o.log('warn', `leftover bridge ${id}: ${String(e)}`));
+      this.leftovers.bridges.delete(id);
+    }
+  }
+
+  // ------------------------------------------------------------------------ serialization
+
+  private enqueue<T>(sid: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.chains.get(sid) ?? Promise.resolve();
+    const run = prev.then(fn, fn) as Promise<T>;
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.chains.set(sid, tail);
+    void tail.then(() => {
+      if (this.chains.get(sid) === tail) this.chains.delete(sid);
+    });
+    return run;
+  }
+
+  private dispatch(ev: AriEvent): void {
+    const ch = ev.channel as AriChannel | undefined;
+    let sid: string | null = null;
+    switch (ev.type) {
+      case 'StasisStart': {
+        const args = Array.isArray(ev.args) ? (ev.args as unknown[]).filter((a): a is string => typeof a === 'string') : [];
+        if (!ch?.id) return;
+        if (args[0] === 'leg') {
+          sid = args[1] && UUID_RE.test(args[1]) ? args[1] : null;
+        } else if (args[0] === 'ep' || args[0] === 'out') {
+          // The same channel entering twice is one call.
+          if (this.chan.has(ch.id) || this.starting.has(ch.id)) return;
+          this.starting.add(ch.id);
+          sid = randomUUID();
+          this.newSid.set(ch.id, sid);
+        }
+        break;
+      }
+      case 'ChannelStateChange':
+      case 'ChannelDestroyed':
+      case 'ChannelDtmfReceived':
+        sid = ch?.id ? (this.chan.get(ch.id) ?? null) : null;
+        break;
+      case 'RecordingFinished':
+      case 'RecordingFailed': {
+        const name = (ev.recording as { name?: string } | undefined)?.name ?? '';
+        const m = /^bz-([0-9a-f-]{36})-[0-9]{1,2}$/.exec(name);
+        sid = m ? m[1]! : null;
+        break;
+      }
+      default:
+        return;
+    }
+    if (!sid) return;
+    // Digits are the one event a remote party can produce at will: drop them first when the queue fills.
+    if (ev.type === 'ChannelDtmfReceived' && this.pending >= MAX_QUEUE / 2) return;
+    if (this.pending >= MAX_QUEUE) {
+      this.forceReconnect('event queue overflow');
+      return;
+    }
+    this.pending++;
+    const target = sid;
+    void this.enqueue(target, () => this.handle(ev, target))
+      .catch((err) => this.o.log('error', `event ${ev.type} for ${target}: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => this.pending--);
+  }
+
+  private async handle(ev: AriEvent, sid: string): Promise<void> {
+    const ch = ev.channel as AriChannel | undefined;
+    switch (ev.type) {
+      case 'StasisStart': {
+        const args = (ev.args as string[]) ?? [];
+        if (args[0] === 'leg') await this.onLegStart(sid, ch!);
+        else await this.onCallStart(sid, ch!, args);
+        break;
+      }
+      case 'ChannelStateChange':
+        await this.onLegState(sid, ch!);
+        break;
+      case 'ChannelDestroyed':
+        await this.onLegGone(sid, ch!.id, typeof ev.cause === 'number' ? ev.cause : null, typeof ev.cause_txt === 'string' ? ev.cause_txt : null);
+        break;
+      case 'ChannelDtmfReceived': {
+        const doc = this.sessions.get(sid);
+        // Digits are never stored (they can be PINs), and at most 50 per call are even noted: a caller
+        // can send them endlessly.
+        const seen = (this.dtmfSeen.get(sid) ?? 0) + 1;
+        this.dtmfSeen.set(sid, seen);
+        if (doc && seen <= 50) await this.logEvent(doc, 'dtmf', ch!.id, {});
+        break;
+      }
+      case 'RecordingFinished':
+      case 'RecordingFailed': {
+        const rec = ev.recording as { name?: string; state?: string } | undefined;
+        if (rec?.name) {
+          await this.recordings.onFinished(rec.name, ev.type === 'RecordingFailed' ? 'failed' : (rec.state ?? 'done'));
+          const doc = await this.sessionsCol().findOne({ _id: sid });
+          if (doc) await this.logEvent(doc, 'recording_finished', null, { name: rec.name });
+        }
+        break;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------ persistence helpers
+
+  private async persist(doc: CallSessionDoc): Promise<void> {
+    doc.version++;
+    await this.sessionsCol().replaceOne({ _id: doc._id }, doc);
+  }
+
+  private async logEvent(doc: CallSessionDoc, type: string, legId: string | null, data: Record<string, unknown> = {}): Promise<void> {
+    let seq = this.seqs.get(doc._id);
+    if (seq === undefined) {
+      const last = await this.eventsCol().findOne({ session_id: doc._id }, { sort: { seq: -1 } });
+      seq = last?.seq ?? 0;
+    }
+    seq++;
+    this.seqs.set(doc._id, seq);
+    const clean = cleanEventData(data);
+    try {
+      await this.eventsCol().insertOne({ _id: randomUUID(), session_id: doc._id, seq, type, leg_id: legId, at: this.now(), data: clean });
+    } catch (err) {
+      if (!isDuplicateKey(err)) this.o.log('warn', `event log failed: ${String(err)}`);
+    }
+    const out: RuntimeCallEvent = { sessionId: doc._id, type, legId, data: clean };
+    this.emit('call.event', out);
+  }
+
+  private applyEvent(doc: CallSessionDoc, name: CallEventName): void {
+    const next = transition(doc.state, name);
+    if (next === null) throw new CallError('call_state_changed', `the call is ${doc.state}; "${name}" is not possible now`);
+    doc.state = next;
+  }
+
+  private tryEvent(doc: CallSessionDoc, name: CallEventName): boolean {
+    const next = transition(doc.state, name);
+    if (next === null) return false;
+    doc.state = next;
+    return true;
+  }
+
+  // ------------------------------------------------------------------------ call start
+
+  private mkLeg(id: string, role: CallLegDoc['role'], kind: CallLegDoc['kind'], x: { endpoint?: string | null; trunk?: string | null; number?: string | null }, state: CallLegDoc['state']): CallLegDoc {
+    return {
+      channel_id: id,
+      role,
+      kind,
+      endpoint: x.endpoint ?? null,
+      trunk: x.trunk ?? null,
+      number: x.number ?? null,
+      state,
+      muted: false,
+      held: false,
+      joined_at: null,
+      left_at: null,
+      cause: null,
+      cause_txt: null,
+    };
+  }
+
+  private async onCallStart(sid: string, ch: AriChannel, args: string[]): Promise<void> {
+    try {
+      const ari = this.ariClient;
+      if (!ari) {
+        await this.finalRefusal(sid, ch, args, 'runtime_lost', 34);
+        return;
+      }
+      if (args[0] === 'ep') await this.startEndpointCall(sid, ch, args, ari);
+      else await this.startOutboundCall(sid, ch, args, ari);
+    } finally {
+      this.starting.delete(ch.id);
+      this.newSid.delete(ch.id);
+    }
+  }
+
+  private baseDoc(sid: string, ch: AriChannel, direction: CallSessionDoc['direction'], x: Partial<CallSessionDoc>): CallSessionDoc {
+    const callerLeg = this.mkLeg(ch.id, 'caller', direction === 'outbound' ? 'endpoint' : direction === 'inbound' ? 'trunk' : 'endpoint', { number: ch.caller?.number ?? null }, 'up');
+    return {
+      _id: sid,
+      state: 'created',
+      controlled: true,
+      direction,
+      a_channel_id: ch.id,
+      from: ch.caller?.number ?? '',
+      to: '',
+      did: null,
+      trunk_name: null,
+      endpoint_usernames: [],
+      caller_id_presented: null,
+      sip_call_id: null,
+      bridge_id: null,
+      hold_bridge_id: null,
+      merged_into: null,
+      legs: [callerLeg],
+      created_at: this.now(),
+      ringing_at: null,
+      answered_at: null,
+      ended_at: null,
+      talk_seconds: null,
+      end_reason: null,
+      hangup_cause: null,
+      hangup_text: null,
+      version: 0,
+      node_id: this.o.nodeId,
+      ...x,
+    };
+  }
+
+  /** The call is refused before it starts: it is recorded as failed (history, audit) and the caller is hung up. */
+  private async finalRefusal(sid: string, ch: AriChannel, args: string[], reason: EndReason, cause: number, extra: Partial<CallSessionDoc> = {}, why?: string): Promise<void> {
+    const direction = args[0] === 'out' ? 'outbound' : INBOUND_CTX_RE.test(ch.dialplan?.context ?? '') ? 'inbound' : 'internal';
+    const doc = this.baseDoc(sid, ch, direction, extra);
+    doc.state = 'failed';
+    doc.ended_at = this.now();
+    doc.end_reason = reason;
+    doc.hangup_cause = cause;
+    doc.hangup_text = why ?? reason;
+    doc.legs[0]!.state = 'gone';
+    doc.legs[0]!.left_at = doc.ended_at;
+    doc.legs[0]!.cause = cause;
+    try {
+      await this.sessionsCol().insertOne(doc);
+    } catch (err) {
+      if (isDuplicateKey(err)) return;
+      throw err;
+    }
+    await this.logEvent(doc, 'refused', ch.id, { reason, why: why ?? null });
+    if (direction === 'outbound') {
+      await this.audit.append({
+        actorType: 'system',
+        action: 'calls.outbound.refused',
+        targetType: 'call',
+        targetId: sid,
+        result: 'denied',
+        details: { reason, trunk: extra.trunk_name ?? args[1] ?? null, endpoint: extra.endpoint_usernames?.[0] ?? null, destinationPrefix: (args[2] ?? '').slice(0, 5) },
+      });
+    }
+    await this.ariClient?.hangup(ch.id, cause).catch(() => undefined);
+  }
+
+  private async cpsAllowed(trunk: string, limit: number): Promise<boolean> {
+    const t = this.now().getTime();
+    const list = (this.cps.get(trunk) ?? []).filter((x) => t - x < 1000);
+    if (list.length >= limit) {
+      this.cps.set(trunk, list);
+      return false;
+    }
+    list.push(t);
+    this.cps.set(trunk, list);
+    return true;
+  }
+
+  private activeOnTrunk(trunk: string): number {
+    let n = 0;
+    for (const s of this.sessions.values()) if (s.trunk_name === trunk && !isFinal(s.state)) n++;
+    for (const [sid, t] of this.reserved) if (t === trunk && !this.sessions.has(sid)) n++;
+    return n;
+  }
+  private activeTotal(): number {
+    let n = this.sessions.size;
+    for (const sid of this.reserved.keys()) if (!this.sessions.has(sid)) n++;
+    return n;
+  }
+
+  private async startEndpointCall(sid: string, ch: AriChannel, args: string[], ari: AriClient): Promise<void> {
+    const username = args[1] ?? '';
+    const ctx = ch.dialplan?.context ?? '';
+    const inbound = INBOUND_CTX_RE.exec(ctx);
+    const settings = await this.settings();
+    const extra: Partial<CallSessionDoc> = { trunk_name: inbound?.[1] ?? null, did: inbound ? (ch.dialplan?.exten ?? null) : null, endpoint_usernames: [username] };
+    if (!USERNAME_RE.test(username)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid endpoint argument');
+    const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username, enabled: true });
+    if (!ep) return this.finalRefusal(sid, ch, args, 'failed', 1, extra, 'the endpoint does not exist or is disabled');
+    const trunkMax = inbound ? await this.trunkMax(inbound[1]!) : 0;
+    // Check and reserve with no await in between: two simultaneous calls cannot both take the last slot.
+    if (this.activeTotal() >= settings.maxActiveCalls || (inbound && this.activeOnTrunk(inbound[1]!) >= trunkMax)) {
+      return this.finalRefusal(sid, ch, args, 'capacity', 34, { ...extra, to: ep.extension });
+    }
+    this.reserved.set(sid, inbound ? inbound[1]! : null);
+    try {
+      const doc = this.baseDoc(sid, ch, inbound ? 'inbound' : 'internal', { ...extra, to: ep.extension });
+      await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined });
+    } finally {
+      this.reserved.delete(sid);
+    }
+  }
+
+  private async trunkMax(name: string): Promise<number> {
+    const t = await this.store.col<TrunkDoc>('sip_trunks').findOne({ name });
+    return t?.max_channels ?? Number.MAX_SAFE_INTEGER;
+  }
+
+  private async startOutboundCall(sid: string, ch: AriChannel, args: string[], ari: AriClient): Promise<void> {
+    const trunkName = args[1] ?? '';
+    const dest = args[2] ?? '';
+    const caller = ch.caller?.number ?? '';
+    const m = OUT_CHANNEL_RE.exec(ch.name ?? '');
+    const extra: Partial<CallSessionDoc> = { trunk_name: TRUNK_RE.test(trunkName) ? trunkName : null, endpoint_usernames: m ? [m[1]!] : [], to: dest.slice(0, 32) };
+    const refuse = (reason: EndReason, cause: number, why: string) => this.finalRefusal(sid, ch, args, reason, cause, extra, why);
+
+    const settings = await this.settings();
+    if (settings.outboundBlocked) return refuse('kill_switch', 21, 'outbound calling is blocked');
+    if (!m) return refuse('failed', 21, 'the calling endpoint cannot be identified');
+    if (!TRUNK_RE.test(trunkName) || !E164_RE.test(dest)) return refuse('failed', 21, 'invalid destination');
+    const [ep, trunk] = await Promise.all([
+      this.store.col<EndpointDoc>('sip_endpoints').findOne({ username: m[1]!, enabled: true }),
+      this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunkName, enabled: true }),
+    ]);
+    if (!ep || !trunk) return refuse('failed', 21, 'endpoint or trunk is not available');
+    if (ep.outbound_trunk_id !== trunk._id || !ep.outbound_did) return refuse('failed', 21, 'the endpoint may not use this trunk');
+    if (!ep.allowed_prefixes.some((p) => dest.startsWith(p))) return refuse('failed', 21, 'destination prefix is not allowed for this endpoint');
+    // The caller ID must be a DID of this very trunk (CALL-07): re-checked here, not trusted from the dialplan.
+    const did = await this.store.col<DidDoc>('did_numbers').findOne({ _id: ep.outbound_did, trunk_id: trunk._id, enabled: true });
+    const callerWanted = did ? formatNumber(did._id, trunk.number_format) : null;
+    if (!did || !callerWanted || caller !== callerWanted) return refuse('failed', 21, 'the caller ID is not a DID of this trunk');
+    const dialNumber = formatNumber(dest, trunk.number_format);
+    if (!dialNumber) return refuse('failed', 21, 'the number cannot be written in the trunk number format');
+    if (this.activeTotal() >= settings.maxActiveCalls) return refuse('capacity', 34, 'maximum active calls reached');
+    if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) return refuse('capacity', 34, 'trunk channel limit reached');
+    this.reserved.set(sid, trunk.name); // no await between the checks above and this reservation
+    try {
+      if (!(await this.cpsAllowed(trunk.name, settings.cpsPerTrunk))) return await refuse('cps_limit', 34, 'calls per second limit reached');
+
+      const doc = this.baseDoc(sid, ch, 'outbound', { ...extra, caller_id_presented: callerWanted });
+      await this.begin(doc, ari, {
+        channelEndpoint: `PJSIP/${dialNumber}@trunk-${trunk.name}`,
+        calleeEndpoint: null,
+        calleeTrunk: trunk.name,
+        calleeNumber: dest,
+        timeout: 60,
+        variables: { 'CALLERID(num)': callerWanted, 'CALLERID(name)': '' },
+      });
+    } finally {
+      this.reserved.delete(sid);
+    }
+  }
+
+  /** Common tail of a controlled call: record it, then ring, bridge and dial the callee. */
+  private async begin(
+    doc: CallSessionDoc,
+    ari: AriClient,
+    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined },
+  ): Promise<void> {
+    doc.state = 'routing';
+    try {
+      await this.sessionsCol().insertOne(doc);
+    } catch (err) {
+      if (isDuplicateKey(err)) return; // a restart replayed this channel: the earlier session owns it
+      throw err;
+    }
+    this.sessions.set(doc._id, doc);
+    this.chan.set(doc.a_channel_id, doc._id);
+    await this.logEvent(doc, 'created', doc.a_channel_id, { direction: doc.direction, from: doc.from, to: doc.to, trunk: doc.trunk_name });
+    const bridgeId = `bz-${doc._id}`;
+    const legId = `bz-${doc._id}-b1`;
+    try {
+      await ari.request('POST', `/channels/${seg(doc.a_channel_id)}/ring`);
+      await ari.request('POST', '/bridges', { type: 'mixing,dtmf_events', bridgeId });
+      doc.bridge_id = bridgeId;
+      doc.legs.push(this.mkLeg(legId, 'callee', c.calleeTrunk ? 'trunk' : 'endpoint', { endpoint: c.calleeEndpoint, trunk: c.calleeTrunk, number: c.calleeNumber }, 'dialing'));
+      this.chan.set(legId, doc._id);
+      await ari.request(
+        'POST',
+        '/channels/create',
+        { endpoint: c.channelEndpoint, app: ARI_APP, appArgs: `leg,${doc._id}`, channelId: legId, originator: doc.a_channel_id },
+        c.variables ? { variables: c.variables } : undefined,
+      );
+      await ari.request('POST', `/channels/${seg(legId)}/dial`, { caller: doc.a_channel_id, timeout: c.timeout });
+      await this.persist(doc);
+    } catch (err) {
+      await this.logEvent(doc, 'setup_failed', null, { error: err instanceof Error ? err.message : 'error' });
+      await this.finalize(doc._id, 'failed', 34, 'setup failed', ari);
+    }
+  }
+
+  private async onLegStart(sid: string, ch: AriChannel): Promise<void> {
+    const doc = this.sessions.get(sid);
+    if (!doc || !doc.legs.some((l) => l.channel_id === ch.id)) {
+      // A channel we have no call for (stale after a restart): never leave it dangling.
+      await this.ariClient?.hangup(ch.id).catch(() => undefined);
+      return;
+    }
+    await this.logEvent(doc, 'leg_started', ch.id, {});
+  }
+
+  // ------------------------------------------------------------------------ leg state
+
+  private findLeg(doc: CallSessionDoc, id: string): CallLegDoc | undefined {
+    return doc.legs.find((l) => l.channel_id === id);
+  }
+
+  private async onLegState(sid: string, ch: AriChannel): Promise<void> {
+    const doc = this.sessions.get(sid);
+    const ari = this.ariClient;
+    const leg = doc ? this.findLeg(doc, ch.id) : undefined;
+    if (!doc || !leg || !ari || leg.state === 'gone') return;
+    if (ch.state === 'Ringing' || ch.state === 'Ring') {
+      if (leg.state === 'dialing') {
+        leg.state = 'ringing';
+        if (leg.role === 'callee' && this.tryEvent(doc, 'ringing')) doc.ringing_at = this.now();
+        await this.persist(doc);
+        await this.logEvent(doc, 'ringing', ch.id, {});
+      }
+      return;
+    }
+    if (ch.state !== 'Up' || leg.state === 'up' || leg.state === 'held') return;
+    leg.state = 'up';
+    try {
+      if (leg.role === 'callee' && !doc.answered_at) {
+        await ari.request('POST', `/channels/${seg(doc.a_channel_id)}/answer`);
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: `${doc.a_channel_id},${leg.channel_id}` });
+        const t = this.now();
+        doc.answered_at = t;
+        leg.joined_at = t;
+        const caller = this.findLeg(doc, doc.a_channel_id);
+        if (caller) caller.joined_at = t;
+        this.tryEvent(doc, 'answered');
+        this.tryEvent(doc, 'bridged');
+        await this.persist(doc);
+        await this.logEvent(doc, 'answered', leg.channel_id, {});
+        try {
+          await this.recordings.start(doc._id, 'policy', null);
+        } catch (err) {
+          await this.logEvent(doc, 'recording_refused', null, { reason: err instanceof CallError ? err.code : 'error' });
+          await this.audit.append({ actorType: 'system', action: 'recording.refused', targetType: 'call', targetId: doc._id, result: 'denied', details: { reason: err instanceof CallError ? err.code : 'error' } });
+        }
+      } else if (leg.role === 'participant' || leg.role === 'transfer_target') {
+        await this.joinLeg(doc, leg, ari);
+      }
+    } catch (err) {
+      await this.logEvent(doc, 'bridge_failed', leg.channel_id, { error: err instanceof Error ? err.message : 'error' });
+      if (leg.role === 'callee') await this.finalize(doc._id, 'failed', 34, 'could not connect the call', ari);
+      else {
+        await ari.hangup(leg.channel_id).catch(() => undefined);
+      }
+    }
+  }
+
+  private upLegs(doc: CallSessionDoc): CallLegDoc[] {
+    return doc.legs.filter((l) => l.state === 'up' || l.state === 'held');
+  }
+
+  /** A participant or transfer target answered: add it to the bridge (and drop the leg it replaces). */
+  private async joinLeg(doc: CallSessionDoc, leg: CallLegDoc, ari: AriClient): Promise<void> {
+    await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id });
+    leg.joined_at = this.now();
+    await this.recordings.announceToJoiner(doc._id, leg.channel_id).catch(() => undefined);
+    const tr = this.transfers.get(doc._id);
+    if (leg.role === 'transfer_target' && tr && tr.newLeg === leg.channel_id) {
+      this.transfers.delete(doc._id);
+      const old = this.findLeg(doc, tr.oldLeg);
+      if (old && old.state !== 'gone') {
+        leg.role = old.role === 'transfer_target' ? 'callee' : old.role;
+        await this.removeFromBridges(doc, old, ari);
+        old.state = 'gone';
+        old.left_at = this.now();
+        old.cause = 16;
+        old.cause_txt = 'transferred'; // reconcile reads this: a replaced leg is not a party that "went away"
+        await ari.hangup(old.channel_id).catch(() => undefined);
+        this.chan.delete(old.channel_id);
+      } else leg.role = 'callee';
+      this.tryEvent(doc, 'transfer_done');
+      await this.persist(doc);
+      await this.logEvent(doc, 'transfer_done', leg.channel_id, { replaced: tr.oldLeg });
+      return;
+    }
+    leg.role = 'participant';
+    this.tryEvent(doc, 'conference');
+    await this.persist(doc);
+    await this.logEvent(doc, 'participant_joined', leg.channel_id, {});
+  }
+
+  private async removeFromBridges(doc: CallSessionDoc, leg: CallLegDoc, ari: AriClient): Promise<void> {
+    const b = leg.held ? doc.hold_bridge_id : doc.bridge_id;
+    if (b) await ari.request('POST', `/bridges/${seg(b)}/removeChannel`, { channel: leg.channel_id }).catch(() => undefined);
+  }
+
+  private async onLegGone(sid: string, channelId: string, cause: number | null, text: string | null): Promise<void> {
+    const doc = this.sessions.get(sid);
+    if (!doc) return;
+    const leg = this.findLeg(doc, channelId);
+    if (!leg || leg.state === 'gone') return;
+    leg.state = 'gone';
+    leg.left_at = this.now();
+    leg.cause = cause;
+    leg.cause_txt = text;
+    this.chan.delete(channelId);
+    await this.logEvent(doc, 'leg_ended', channelId, { cause, text });
+    const tr = this.transfers.get(sid);
+    if (leg.role === 'transfer_target' && tr?.newLeg === channelId) {
+      this.transfers.delete(sid);
+      this.tryEvent(doc, 'transfer_failed');
+      await this.persist(doc);
+      await this.logEvent(doc, 'transfer_failed', channelId, { cause });
+      return;
+    }
+    if (leg.role === 'participant') {
+      if (doc.state === 'conference' && this.upLegs(doc).length <= 2) this.tryEvent(doc, 'conference_end');
+      await this.persist(doc);
+      return;
+    }
+    // A caller or callee leg ended: the call is over.
+    const answered = doc.answered_at !== null;
+    let reason: EndReason;
+    const hint = this.hints.get(sid);
+    if (hint) reason = hint;
+    else if (!answered) reason = leg.role === 'caller' ? 'canceled' : ((r) => (r === 'normal' ? 'failed' : r))(reasonFromCause(cause));
+    else reason = 'normal';
+    await this.finalize(sid, reason, cause, text, this.ariClient);
+  }
+
+  // ------------------------------------------------------------------------ ending a call
+
+  private async finalize(sid: string, reason: EndReason, cause: number | null, text: string | null, ari: AriClient | null): Promise<void> {
+    const doc = this.sessions.get(sid);
+    if (!doc || isFinal(doc.state)) return;
+    const answered = doc.answered_at !== null;
+    const ev: CallEventName = reason === 'canceled' ? 'cancel' : answered ? (reason === 'runtime_lost' || reason === 'asterisk_restart' ? 'fail' : 'end') : 'fail';
+    if (!this.tryEvent(doc, ev)) doc.state = answered ? 'completed' : 'failed';
+    doc.ended_at = this.now();
+    doc.end_reason = reason;
+    doc.hangup_cause = cause;
+    doc.hangup_text = text;
+    doc.talk_seconds = answered ? Math.max(0, Math.round((doc.ended_at.getTime() - doc.answered_at!.getTime()) / 1000)) : null;
+    const remaining = doc.legs.filter((l) => l.state !== 'gone');
+    for (const l of remaining) {
+      l.state = 'gone';
+      l.left_at = doc.ended_at;
+      if (l.cause === null) l.cause = 16;
+    }
+    // Make the call final in the database first: whatever Asterisk does next cannot reopen it.
+    await this.persist(doc);
+    await this.logEvent(doc, 'ended', null, { reason, cause });
+    // The remaining parties hear the matching tone (busy, rejected, congestion, no answer).
+    const hangupCause = ({ busy: 17, rejected: 21, congestion: 34, no_answer: 19 } as Partial<Record<EndReason, number>>)[reason];
+    const live = ari ?? this.ariClient;
+    await this.recordings.closeSession(sid).catch((e) => this.o.log('warn', `closing recording of ${sid}: ${String(e)}`));
+    for (const l of remaining) await this.dropChannel(live, l.channel_id, hangupCause);
+    for (const b of [doc.bridge_id, doc.hold_bridge_id]) if (b) await this.dropBridge(live, b);
+    for (const l of doc.legs) this.chan.delete(l.channel_id);
+    this.chan.delete(doc.a_channel_id);
+    this.sessions.delete(sid);
+    this.hints.delete(sid);
+    this.transfers.delete(sid);
+    this.seqs.delete(sid);
+    this.dtmfSeen.delete(sid);
+    this.emit('call.ended', { sessionId: sid, reason });
+  }
+
+  /** Hangs a channel up; when Asterisk cannot be reached the hang-up is remembered and retried at the next reconnect. */
+  private async dropChannel(ari: AriClient | null, id: string, cause?: number): Promise<void> {
+    if (!ari) {
+      this.leftovers.channels.set(id, cause);
+      return;
+    }
+    try {
+      await ari.hangup(id, cause);
+    } catch (err) {
+      if (err instanceof AriError && (err.status === 404 || err.status === 400)) return;
+      this.leftovers.channels.set(id, cause);
+      this.o.log('warn', `hangup of ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  private async dropBridge(ari: AriClient | null, id: string): Promise<void> {
+    if (!ari) {
+      this.leftovers.bridges.add(id);
+      return;
+    }
+    try {
+      await ari.request('DELETE', `/bridges/${seg(id)}`);
+    } catch (err) {
+      if (err instanceof AriError && (err.status === 404 || err.status === 400)) return;
+      this.leftovers.bridges.add(id);
+      this.o.log('warn', `deleting bridge ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // ------------------------------------------------------------------------ commands (owner)
+
+  private requireAri(): AriClient {
+    const a = this.ari();
+    if (!a) throw new CallError('runtime_unavailable', 'the call runtime is not connected to Asterisk');
+    return a;
+  }
+
+  private mapAri(err: unknown): never {
+    if (err instanceof CallError) throw err;
+    if (err instanceof AriError) {
+      if (err.status === 0) throw new CallError('runtime_unavailable', 'the call runtime is not connected to Asterisk');
+      if (err.status === 400) throw new CallError('validation_failed', 'Asterisk rejected the request as invalid');
+      if (err.status === 404 || err.status === 409 || err.status === 422) throw new CallError('call_state_changed', 'the call changed state in Asterisk; refresh and try again');
+      throw new CallError('runtime_unavailable', err.message);
+    }
+    throw err;
+  }
+
+  /** Runs an owner command on one call, in order with its events. */
+  private command<T>(sid: string, fn: (doc: CallSessionDoc, ari: AriClient) => Promise<T>): Promise<T> {
+    const ari = this.requireAri();
+    return this.enqueue(sid, async () => {
+      const doc = this.sessions.get(sid);
+      if (!doc || isFinal(doc.state)) throw new CallError('call_state_changed', 'this call has already ended');
+      try {
+        return await fn(doc, ari);
+      } catch (err) {
+        return this.mapAri(err);
+      }
+    });
+  }
+
+  private liveLeg(doc: CallSessionDoc, legId: string): CallLegDoc {
+    const leg = this.findLeg(doc, legId);
+    if (!leg) throw new CallError('not_found', 'leg not found');
+    if (leg.state === 'gone') throw new CallError('call_state_changed', 'this leg has already ended');
+    return leg;
+  }
+
+  async hangup(sid: string, input: { legId?: string; reason?: 'normal' | 'busy' | 'rejected' }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    const reason = input.reason ?? 'normal';
+    const cause = reason === 'busy' ? 17 : reason === 'rejected' ? 21 : 16;
+    await this.command(sid, async (doc, ari) => {
+      const targets = input.legId ? [this.liveLeg(doc, input.legId)] : doc.legs.filter((l) => l.state !== 'gone');
+      const hint: EndReason = reason === 'busy' ? 'busy' : reason === 'rejected' ? 'rejected' : doc.answered_at ? 'normal' : 'canceled';
+      if (!input.legId || targets[0]?.role === 'caller' || targets[0]?.role === 'callee') this.hints.set(sid, hint);
+      let ok = 0;
+      for (const l of targets) {
+        try {
+          await ari.hangup(l.channel_id, cause);
+          ok++;
+        } catch (err) {
+          if (!(err instanceof AriError && err.status === 404)) throw err;
+        }
+      }
+      if (!ok) {
+        await this.finalize(sid, 'runtime_lost', null, 'channels were already gone', ari);
+        throw new CallError('call_state_changed', 'the call had already ended in Asterisk');
+      }
+      await this.logEvent(doc, 'hangup_requested', input.legId ?? null, { reason });
+      await this.auditCmd('calls.hangup', doc, actorId, meta, { legId: input.legId ?? null, reason });
+    });
+  }
+
+  private async auditCmd(action: string, doc: CallSessionDoc, actorId: string, meta: RequestMeta, details: Record<string, unknown> = {}) {
+    await this.audit.append({ actorType: 'owner', actorId, action, targetType: 'call', targetId: doc._id, result: 'success', ip: meta.ip, requestId: meta.requestId, details });
+  }
+
+  private settle(doc: CallSessionDoc): void {
+    if (!isLive(doc.state) || doc.state === 'transferring') return;
+    const held = doc.legs.some((l) => l.held && l.state !== 'gone');
+    const bridged = doc.legs.filter((l) => l.state === 'up' && !l.held).length;
+    const target: CallState = held ? 'held' : bridged > 2 ? 'conference' : 'active';
+    if (doc.state !== target && doc.state !== 'answered') doc.state = target;
+  }
+
+  async hold(sid: string, legId: string, hold: boolean, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      const leg = this.liveLeg(doc, legId);
+      if (!isLive(doc.state) || doc.state === 'answered') throw new CallError('call_state_changed', 'the call is not established');
+      if (leg.state !== 'up' && leg.state !== 'held') throw new CallError('call_state_changed', 'the leg is not connected');
+      if (hold === leg.held) return;
+      if (hold) {
+        if (!doc.hold_bridge_id) {
+          const id = `bz-${doc._id}-hold`;
+          await ari.request('POST', '/bridges', { type: 'holding', bridgeId: id });
+          doc.hold_bridge_id = id;
+        }
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/removeChannel`, { channel: leg.channel_id });
+        try {
+          await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/addChannel`, { channel: leg.channel_id });
+          await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/moh`, { mohClass: 'default' });
+        } catch (err) {
+          // Put the party back where it was rather than leave it in no bridge at all.
+          await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/removeChannel`, { channel: leg.channel_id }).catch(() => undefined);
+          await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id }).catch(() => undefined);
+          throw err;
+        }
+        leg.held = true;
+        leg.state = 'held';
+      } else {
+        await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id!)}/removeChannel`, { channel: leg.channel_id });
+        try {
+          await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id });
+        } catch (err) {
+          await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id!)}/addChannel`, { channel: leg.channel_id }).catch(() => undefined);
+          throw err;
+        }
+        leg.held = false;
+        leg.state = 'up';
+        if (!doc.legs.some((l) => l.held && l.state !== 'gone') && doc.hold_bridge_id) {
+          await ari.request('DELETE', `/bridges/${seg(doc.hold_bridge_id)}`).catch(() => undefined);
+          doc.hold_bridge_id = null;
+        }
+      }
+      this.settle(doc);
+      await this.persist(doc);
+      await this.logEvent(doc, hold ? 'hold' : 'unhold', leg.channel_id, {});
+      await this.auditCmd(hold ? 'calls.hold' : 'calls.unhold', doc, actorId, meta, { legId });
+    });
+  }
+
+  async mute(sid: string, legId: string, mute: boolean, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      const leg = this.liveLeg(doc, legId);
+      if (leg.state !== 'up' && leg.state !== 'held') throw new CallError('call_state_changed', 'the leg is not connected');
+      await ari.request(mute ? 'POST' : 'DELETE', `/channels/${seg(legId)}/mute`, { direction: 'in' });
+      leg.muted = mute;
+      await this.persist(doc);
+      await this.logEvent(doc, mute ? 'mute' : 'unmute', legId, {});
+      await this.auditCmd(mute ? 'calls.mute' : 'calls.unmute', doc, actorId, meta, { legId });
+    });
+  }
+
+  async dtmf(sid: string, legId: string, digits: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      const leg = this.liveLeg(doc, legId);
+      if (leg.state !== 'up') throw new CallError('call_state_changed', 'the leg is not connected');
+      await ari.request('POST', `/channels/${seg(legId)}/dtmf`, { dtmf: digits });
+      await this.logEvent(doc, 'dtmf_sent', legId, { count: digits.length });
+      await this.auditCmd('calls.dtmf', doc, actorId, meta, { legId, count: digits.length });
+    });
+  }
+
+  private async newInternalLeg(doc: CallSessionDoc, ari: AriClient, endpointId: string, role: 'participant' | 'transfer_target', originator: string): Promise<CallLegDoc> {
+    if (doc.legs.length >= MAX_LEGS_PER_SESSION) throw new CallError('conflict', 'this call has used the maximum number of legs');
+    if (doc.legs.filter((l) => l.state !== 'gone').length >= MAX_LEGS_PER_BRIDGE) throw new CallError('conflict', `a call holds at most ${MAX_LEGS_PER_BRIDGE} legs`);
+    const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: endpointId });
+    if (!ep) throw new CallError('not_found', 'endpoint not found');
+    if (!ep.enabled) throw new CallError('validation_failed', 'the endpoint is disabled');
+    const state = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(ep.username)}`).catch(() => ({ state: 'unknown' }));
+    if (state.state === 'offline') throw new CallError('endpoint_offline', `${ep.username} is not registered`);
+    const id = `bz-${doc._id}-b${doc.legs.length}`;
+    const leg = this.mkLeg(id, role, 'endpoint', { endpoint: ep.username, number: ep.extension }, 'dialing');
+    doc.legs.push(leg);
+    this.chan.set(id, doc._id);
+    if (!doc.endpoint_usernames.includes(ep.username)) doc.endpoint_usernames.push(ep.username);
+    try {
+      await ari.request('POST', '/channels/create', { endpoint: `PJSIP/${ep.username}`, app: ARI_APP, appArgs: `leg,${doc._id}`, channelId: id, originator });
+      await ari.request('POST', `/channels/${seg(id)}/dial`, { caller: originator, timeout: 30 });
+    } catch (err) {
+      leg.state = 'gone';
+      leg.left_at = this.now();
+      this.chan.delete(id);
+      await ari.hangup(id).catch(() => undefined);
+      throw err;
+    }
+    return leg;
+  }
+
+  async transfer(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      if (!['active', 'held', 'conference'].includes(doc.state)) throw new CallError('call_state_changed', 'the call is not established');
+      if (this.transfers.has(sid)) throw new CallError('conflict', 'a transfer is already in progress');
+      const old = this.liveLeg(doc, input.legId);
+      if (old.state !== 'up' && old.state !== 'held') throw new CallError('call_state_changed', 'the leg is not connected');
+      const other = doc.legs.find((l) => l.state === 'up' && l.channel_id !== old.channel_id);
+      if (!other) throw new CallError('call_state_changed', 'there is nobody left to connect the target to');
+      // Blind transfer to an internal endpoint only: an external target is a toll-fraud risk.
+      const leg = await this.newInternalLeg(doc, ari, input.targetEndpointId, 'transfer_target', other.channel_id);
+      this.transfers.set(sid, { newLeg: leg.channel_id, oldLeg: old.channel_id });
+      this.applyEvent(doc, 'transfer_start');
+      await this.persist(doc);
+      await this.logEvent(doc, 'transfer_started', old.channel_id, { target: leg.endpoint });
+      await this.auditCmd('calls.transfer', doc, actorId, meta, { legId: input.legId, target: leg.endpoint });
+    });
+  }
+
+  async addParticipant(sid: string, endpointId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      if (!['active', 'held', 'conference'].includes(doc.state)) throw new CallError('call_state_changed', 'the call is not established');
+      const other = doc.legs.find((l) => l.state === 'up');
+      if (!other) throw new CallError('call_state_changed', 'there is nobody on the call');
+      const leg = await this.newInternalLeg(doc, ari, endpointId, 'participant', other.channel_id);
+      await this.persist(doc);
+      await this.logEvent(doc, 'participant_added', leg.channel_id, { target: leg.endpoint });
+      await this.auditCmd('calls.participant_add', doc, actorId, meta, { target: leg.endpoint });
+    });
+  }
+
+  async removeParticipant(sid: string, legId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      const leg = this.liveLeg(doc, legId);
+      if (leg.role !== 'participant') throw new CallError('validation_failed', 'only a participant can be removed this way');
+      await ari.hangup(legId).catch((e) => {
+        if (!(e instanceof AriError && e.status === 404)) throw e;
+      });
+      await this.auditCmd('calls.participant_remove', doc, actorId, meta, { legId });
+    });
+  }
+
+  async merge(sid: string, otherSid: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    if (sid === otherSid) throw new CallError('validation_failed', 'a call cannot be merged with itself');
+    const ari = this.requireAri();
+    const [first, second] = [sid, otherSid].sort() as [string, string];
+    await this.enqueue(first, () =>
+      this.enqueue(second, async () => {
+        const a = this.sessions.get(sid);
+        const b = this.sessions.get(otherSid);
+        if (!a || !b || isFinal(a.state) || isFinal(b.state)) throw new CallError('call_state_changed', 'one of the calls has already ended');
+        if (!['active', 'held', 'conference'].includes(a.state) || !['active', 'held', 'conference'].includes(b.state)) throw new CallError('call_state_changed', 'both calls must be established');
+        if (this.transfers.has(sid) || this.transfers.has(otherSid)) throw new CallError('conflict', 'a transfer is in progress');
+        const bLegs = b.legs.filter((l) => l.state !== 'gone');
+        if (a.legs.filter((l) => l.state !== 'gone').length + bLegs.length > MAX_LEGS_PER_BRIDGE) throw new CallError('conflict', `a merged call holds at most ${MAX_LEGS_PER_BRIDGE} legs`);
+        if (a.legs.length + bLegs.length > MAX_LEGS_PER_SESSION) throw new CallError('conflict', 'the merged call would exceed the leg limit');
+        const touched: CallLegDoc[] = [];
+        try {
+          await this.recordings.stopQuietly(otherSid);
+          for (const l of bLegs) {
+            await this.removeFromBridges(b, l, ari);
+            touched.push(l);
+            await ari.request('POST', `/bridges/${seg(a.bridge_id!)}/addChannel`, { channel: l.channel_id });
+          }
+        } catch (err) {
+          // Send every party that was touched back to call b's bridge: the database still says they are there.
+          for (const l of touched) {
+            const home = l.held ? b.hold_bridge_id : b.bridge_id;
+            if (home) await ari.request('POST', `/bridges/${seg(home)}/addChannel`, { channel: l.channel_id }).catch(() => undefined);
+          }
+          this.mapAri(err);
+        }
+        const t = this.now();
+        for (const l of bLegs) {
+          a.legs.push({ ...l, role: 'participant', held: false, state: 'up', joined_at: t });
+          this.chan.set(l.channel_id, sid);
+          l.state = 'gone';
+          l.left_at = t;
+          l.cause_txt = 'merged';
+        }
+        for (const br of [b.bridge_id, b.hold_bridge_id]) if (br) await ari.request('DELETE', `/bridges/${seg(br)}`).catch(() => undefined);
+        // Session b is finished: its legs live on in a.
+        b.state = 'completed';
+        b.ended_at = t;
+        b.end_reason = 'normal';
+        b.merged_into = sid;
+        b.talk_seconds = b.answered_at ? Math.max(0, Math.round((t.getTime() - b.answered_at.getTime()) / 1000)) : null;
+        await this.persist(b);
+        await this.logEvent(b, 'merged_into', null, { target: sid });
+        this.sessions.delete(otherSid);
+        this.hints.delete(otherSid);
+        this.seqs.delete(otherSid);
+        this.tryEvent(a, 'conference');
+        a.state = 'conference';
+        await this.persist(a);
+        // Call b's parties now join a's recording (if any): they must hear the notice too.
+        for (const l of bLegs) await this.recordings.announceToJoiner(sid, l.channel_id).catch(() => undefined);
+        await this.logEvent(a, 'merged', null, { from: otherSid, legs: bLegs.length });
+        await this.auditCmd('calls.merge', a, actorId, meta, { otherSessionId: otherSid });
+      }),
+    );
+  }
+
+  /** Recording controls run on the call's chain so they never overlap with its events. */
+  recordingCommand(sid: string, action: 'start' | 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta = {}) {
+    return this.command(sid, async () => {
+      if (action === 'start') return this.recordings.start(sid, 'owner', actorId, meta);
+      if (action === 'pause') return this.recordings.pause(sid, actorId, meta);
+      if (action === 'resume') return this.recordings.resume(sid, actorId, meta);
+      return this.recordings.stop(sid, actorId, meta);
+    });
+  }
+
+  // ------------------------------------------------------------------------ originate
+
+  /**
+   * Rings the owner-chosen endpoint and lets the dialplan place the call to the destination
+   * (context bz-ep-<user>). The dialplan enforces the allowlist, limits and caller ID; this method
+   * never picks an external destination by itself.
+   */
+  async originate(endpointId: string, destination: string, actorId: string, meta: RequestMeta = {}): Promise<{ channelId: string }> {
+    const ari = this.requireAri();
+    const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: endpointId });
+    if (!ep) throw new CallError('not_found', 'endpoint not found');
+    if (!ep.enabled) throw new CallError('validation_failed', 'the endpoint is disabled');
+    const external = !isInternalDestination(destination);
+    if (external) {
+      const s = await this.settings();
+      if (s.outboundBlocked) throw new CallError('outbound_blocked', 'outbound calling is blocked');
+      if (!ep.outbound_trunk_id) throw new CallError('validation_failed', 'this endpoint has no outbound trunk');
+    }
+    const st = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(ep.username)}`).catch((e) => {
+      if (e instanceof AriError && e.status === 404) return { state: 'offline' };
+      throw this.safeMap(e);
+    });
+    if (st.state === 'offline') throw new CallError('endpoint_offline', `${ep.username} is not registered`);
+    const channelId = `bz-o-${randomUUID()}`;
+    try {
+      await ari.request('POST', '/channels', { endpoint: `PJSIP/${ep.username}`, context: `bz-ep-${ep.username}`, extension: destination, priority: 1, channelId, timeout: 30 });
+    } catch (err) {
+      throw this.safeMap(err);
+    }
+    await this.audit.append({
+      actorType: 'owner',
+      actorId,
+      action: 'calls.originate',
+      targetType: 'endpoint',
+      targetId: ep._id,
+      result: 'success',
+      ip: meta.ip,
+      requestId: meta.requestId,
+      details: { endpoint: ep.username, external, destinationPrefix: external ? destination.slice(0, 5) : destination, channelId },
+    });
+    return { channelId };
+  }
+
+  private safeMap(err: unknown): unknown {
+    try {
+      this.mapAri(err);
+    } catch (e) {
+      return e;
+    }
+    return err;
+  }
+
+  // ------------------------------------------------------------------------ queries
+
+  async status(): Promise<RuntimeStatusView> {
+    const [s, trunks, live] = await Promise.all([
+      this.settings(),
+      this.store.col<TrunkDoc>('sip_trunks').find({}, { sort: { name: 1 } }).toArray(),
+      this.sessionsCol()
+        .find({ state: { $nin: [...FINAL_STATES] } })
+        .toArray(),
+    ]);
+    const configured = loadAriConfig(this.runtimeEnvFile).ok;
+    // Not recorded yet means the installed dialplan predates the runtime: calls go straight to the trunk.
+    const appliedMode = (await this.setting<string>(SETTING_APPLIED_RUNTIME_MODE, 'direct')) === 'controlled' ? 'controlled' : 'direct';
+    return {
+      configured,
+      connected: this.connected,
+      connectedSince: this.connectedSince ? this.connectedSince.toISOString() : null,
+      lastError: this.connected ? null : (this.lastError ?? (configured ? null : 'ARI is not configured')),
+      mode: s.runtimeMode,
+      appliedMode,
+      killSwitchEnforced: appliedMode === 'controlled',
+      outboundBlocked: s.outboundBlocked,
+      cpsPerTrunk: s.cpsPerTrunk,
+      maxActiveCalls: s.maxActiveCalls,
+      activeCalls: live.length,
+      trunks: trunks.map((t) => ({ name: t.name, active: live.filter((x) => x.trunk_name === t.name).length, maxChannels: t.max_channels })),
+    };
+  }
+
+  async active(): Promise<ActiveCallsResponse> {
+    const [runtime, docs] = await Promise.all([
+      this.status(),
+      this.sessionsCol()
+        .find({ state: { $nin: [...FINAL_STATES] } }, { sort: { created_at: -1 }, limit: 500 })
+        .toArray(),
+    ]);
+    const recs = await this.store
+      .col<{ session_id: string; _id: string; state: 'recording' | 'paused' }>('recordings')
+      .find({ session_id: { $in: docs.map((d) => d._id) }, state: { $in: ['recording', 'paused'] } })
+      .toArray();
+    const byS = new Map(recs.map((r) => [r.session_id, { id: r._id, state: r.state }]));
+    const sessions = docs.map((d) => sessionView(d, byS.get(d._id) ?? null));
+    let uncontrolled: UncontrolledChannelView[] = [];
+    const ari = this.ari();
+    if (ari) {
+      try {
+        const known = new Set(docs.flatMap((d) => d.legs.map((l) => l.channel_id)));
+        uncontrolled = (await ari.channels())
+          .filter((c) => !known.has(c.id) && !this.chan.has(c.id))
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            state: c.state,
+            caller: c.caller?.number ?? '',
+            connected: c.connected?.number ?? '',
+            context: c.dialplan?.context ?? null,
+            exten: c.dialplan?.exten ?? null,
+            createdAt: c.creationtime ?? null,
+          }));
+      } catch {
+        /* the list is best effort; the status already tells the owner about connectivity */
+      }
+    }
+    return { runtime, sessions, uncontrolled };
+  }
+
+  /** Uncontrolled channels can only be hung up. */
+  async hangupChannel(channelId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    const ari = this.requireAri();
+    if (this.chan.has(channelId)) throw new CallError('conflict', 'this channel belongs to a controlled call');
+    try {
+      await ari.hangup(channelId);
+    } catch (err) {
+      throw this.safeMap(err);
+    }
+    await this.audit.append({ actorType: 'owner', actorId, action: 'calls.channel_hangup', targetType: 'channel', targetId: channelId, result: 'success', ip: meta.ip, requestId: meta.requestId });
+  }
+}

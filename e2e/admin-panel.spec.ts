@@ -493,11 +493,86 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('Calls: runtime state, empty tabs and CDR status without Asterisk', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Calls');
+    await expect(page.getByRole('heading', { name: 'Calls', exact: true })).toBeVisible();
+    // The local harness has no Asterisk: the runtime says so instead of pretending to be connected.
+    await expect(page.getByTestId('runtime-status')).toContainText('ARI not configured');
+    await expect(page.getByTestId('calls-live')).toContainText('No calls right now');
+    await expect(page.getByTestId('originate')).toBeVisible();
+    await expect(page.getByTestId('trunk-channels')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'History' }).click();
+    await expect(page.getByTestId('calls-history')).toContainText('No calls match');
+    await page.getByRole('tab', { name: 'Recordings' }).click();
+    await expect(page.getByTestId('calls-recordings')).toContainText('No recordings yet');
+    await page.getByRole('tab', { name: 'CDR' }).click();
+    await expect(page.getByTestId('cdr-status')).toContainText('not configured');
+    await expect(page.getByTestId('calls-cdr')).toContainText('No call detail records match');
+    await page.getByRole('tab', { name: 'Settings' }).click();
+    await expect(page.getByTestId('recording-policy')).toBeVisible();
+    await expect(page.getByTestId('kill-switch')).toContainText('outbound allowed');
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on Calls').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
+  test('Calls: policy save needs step-up and persists; block needs none, unblock does', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'changes settings; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    page.on('dialog', (d) => void d.accept()); // window.confirm for the kill switch
+    await page.goto('/');
+    await signIn(page, secret);
+    await ageMfa();
+
+    const stepUp = async () => {
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: "Confirm it's you" })).toBeVisible();
+      await dialog.getByLabel('Console code').fill(await consoleToken('console_login'));
+      await dialog.getByRole('button', { name: 'Verify' }).click();
+      await dialog.getByLabel('Authenticator app code').fill(await freshTotp(secret));
+      await dialog.getByRole('button', { name: 'Verify' }).click();
+      await expect(dialog).toBeHidden();
+    };
+
+    await openPage(page, 'Calls');
+    await page.getByRole('tab', { name: 'Settings' }).click();
+
+    // Emergency block: no verification dialog even though the last MFA is old.
+    await page.getByRole('button', { name: 'Block all outbound calls' }).click();
+    await expect(page.getByTestId('kill-switch')).toContainText('outbound blocked');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // Unblock asks for a fresh verification.
+    await page.getByRole('button', { name: 'Unblock outbound calls' }).click();
+    await stepUp();
+    await expect(page.getByTestId('kill-switch')).toContainText('outbound allowed');
+
+    // The recording policy needs a fresh verification and persists.
+    await ageMfa();
+    await page.getByLabel('Recording mode').selectOption('on_demand');
+    await page.getByLabel('Keep recordings (days)').fill('30');
+    await page.getByRole('button', { name: 'Save recording policy' }).click();
+    await stepUp();
+    await expect(page.getByTestId('recording-policy').getByText('Saved.')).toBeVisible();
+    await page.reload();
+    await page.getByRole('tab', { name: 'Settings' }).click();
+    await expect(page.getByLabel('Recording mode')).toHaveValue('on_demand');
+    await expect(page.getByLabel('Keep recordings (days)')).toHaveValue('30');
+    expect(problems).toEqual([]);
+  });
+
   test('every page loads without an error, also straight from its address', async ({ page }) => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Applications', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Applications', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

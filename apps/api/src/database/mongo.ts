@@ -37,6 +37,11 @@ export const COLLECTIONS = [
   'sip_trunks',
   'did_numbers',
   'config_versions',
+  // 0005: call runtime
+  'call_sessions',
+  'call_events',
+  'recordings',
+  'cdr_records',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

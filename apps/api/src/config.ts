@@ -31,6 +31,14 @@ const schema = z.object({
   /** Public application API (/v1), published by Nginx on the API hostname. */
   PUBLIC_LISTEN_HOST: z.string().default('127.0.0.1'),
   PUBLIC_LISTEN_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  /**
+   * The ARI call runtime (Stasis application bz-calls), the CDR tailer and the recording retention
+   * sweeper. Defaults to on in production and off elsewhere (tests, the local e2e server), so only
+   * one process ever owns the application.
+   */
+  BETAZEN_CALL_RUNTIME: z.enum(['on', 'off']).optional(),
+  /** cdr_custom output (see install.sh stage s117). */
+  BETAZEN_CDR_FILE: z.string().default('/var/lib/betazen-cdr/betazen.csv'),
   /** Unix socket of the privileged agent (ADR-12). */
   BETAZEN_AGENT_SOCKET: z.string().default('/run/betazen-sip/agent.sock'),
   /** Cookies carry the Secure flag and the __Host- prefix unless explicitly disabled (local HTTP dev only). */
@@ -41,6 +49,11 @@ const schema = z.object({
 });
 
 export type AppConfig = z.infer<typeof schema>;
+
+/** Whether this process runs the call runtime and its background jobs. */
+export function callRuntimeEnabled(cfg: Pick<AppConfig, 'NODE_ENV' | 'BETAZEN_CALL_RUNTIME'>): boolean {
+  return (cfg.BETAZEN_CALL_RUNTIME ?? (cfg.NODE_ENV === 'production' ? 'on' : 'off')) === 'on';
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = schema.safeParse(env);

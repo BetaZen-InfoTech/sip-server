@@ -137,6 +137,26 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
   refused; the connection goes to the address that was checked (no DNS rebinding); no redirects; 10 s
   timeout; at most 4 KiB of the response is read.
 
+## 8b. Call runtime, recordings and the kill switch (SEC-16, SEC-17, ADR-20, ADR-22)
+
+- **Fail closed.** In controlled mode, outbound calls go through the runtime. When it is not connected, outbound
+  calls are refused (cause 34); internal and inbound calls fall back to a plain dial. The runtime also re-checks
+  every outbound call against the database: destination format, the endpoint's allowed prefixes, an enabled trunk,
+  and that the presented caller ID is a DID of that trunk. The API never chooses an external destination itself.
+- **Limits.** New calls per second per trunk, the maximum active calls, the trunk channel limit in the dialplan,
+  and at most 10 legs per bridge.
+- **Kill switch.** "Block all outbound calls" works immediately and needs no re-verification, so it can be used
+  in an emergency. Unblocking needs step-up. Both are audited.
+- **Recording access.** Recordings are never in a public directory. The API reaches them only through ARI.
+  Playback and delete need step-up. Playback hands out a 5-minute token bound to the session and the recording,
+  the audio response is `no-store` and `nosniff`, at most 2 downloads run at once per session, and every grant
+  and access is audited.
+- **Consent and retention.** The policy is off, on demand or always. With the announcement turned on, the notice
+  is played into the call so it is part of the file, and recording is refused if the announcement sound is
+  missing. Recordings are deleted automatically after the retention period, and recording stops below the
+  free-disk minimum. Known gap: recordings are not encrypted at rest (Phase 12).
+- **Control surface.** Only the owner session can control calls. ARI listens on loopback only.
+
 ## 9. Tests
 
 | Area | Test file |

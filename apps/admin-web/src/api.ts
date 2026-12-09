@@ -382,3 +382,149 @@ export interface SipConfigPreview {
   firewallCidrs: string[];
   pendingChanges: boolean;
 }
+
+// ------------------------------------------------------------------ call runtime, recordings, CDR (Phase 7)
+
+export type CallState = 'created' | 'routing' | 'ringing' | 'answered' | 'active' | 'held' | 'transferring' | 'conference' | 'completed' | 'failed' | 'canceled';
+export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity';
+export interface CallLegView {
+  id: string;
+  role: 'caller' | 'callee' | 'participant' | 'transfer_target';
+  kind: 'endpoint' | 'trunk';
+  endpoint: string | null;
+  trunk: string | null;
+  number: string | null;
+  state: 'dialing' | 'ringing' | 'up' | 'held' | 'gone';
+  muted: boolean;
+  held: boolean;
+  joinedAt: string | null;
+  leftAt: string | null;
+  hangupCause: number | null;
+  hangupText: string | null;
+}
+export interface CallSessionView {
+  id: string;
+  state: CallState;
+  controlled: boolean;
+  direction: 'inbound' | 'outbound' | 'internal';
+  from: string;
+  to: string;
+  did: string | null;
+  trunk: string | null;
+  callerIdPresented: string | null;
+  sipCallId: string | null;
+  bridgeId: string | null;
+  legs: CallLegView[];
+  recording: { id: string; state: 'recording' | 'paused' } | null;
+  mergedInto: string | null;
+  createdAt: string;
+  ringingAt: string | null;
+  answeredAt: string | null;
+  endedAt: string | null;
+  talkSeconds: number | null;
+  endReason: EndReason | null;
+  hangupCause: number | null;
+  hangupText: string | null;
+}
+export interface CallEventView {
+  seq: number;
+  at: string;
+  type: string;
+  legId: string | null;
+  data: Record<string, string | number | boolean | null>;
+}
+export interface RuntimeStatusView {
+  configured: boolean;
+  connected: boolean;
+  connectedSince: string | null;
+  lastError: string | null;
+  mode: 'controlled' | 'direct';
+  appliedMode: 'controlled' | 'direct';
+  killSwitchEnforced: boolean;
+  outboundBlocked: boolean;
+  cpsPerTrunk: number;
+  maxActiveCalls: number;
+  activeCalls: number;
+  trunks: { name: string; active: number; maxChannels: number }[];
+}
+export interface UncontrolledChannelView {
+  id: string;
+  name: string;
+  state: string;
+  caller: string;
+  connected: string;
+  context: string | null;
+  exten: string | null;
+  createdAt: string | null;
+}
+export interface ActiveCallsResponse {
+  runtime: RuntimeStatusView;
+  sessions: CallSessionView[];
+  uncontrolled: UncontrolledChannelView[];
+}
+export interface CallHistoryResponse {
+  sessions: CallSessionView[];
+  nextCursor: string | null;
+}
+export interface RecordingView {
+  id: string;
+  sessionId: string;
+  state: 'recording' | 'paused' | 'completed' | 'failed' | 'deleted';
+  format: 'wav';
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  consent: { required: boolean; announced: boolean };
+  retentionUntil: string | null;
+  startedBy: 'policy' | 'owner';
+  error: string | null;
+  deletedAt: string | null;
+}
+export interface CdrView {
+  id: string;
+  uniqueId: string;
+  linkedId: string;
+  sessionId: string | null;
+  start: string;
+  answer: string | null;
+  end: string;
+  durationSeconds: number;
+  billSeconds: number;
+  disposition: string;
+  src: string;
+  dst: string;
+  context: string;
+  callerId: string;
+  channel: string;
+  dstChannel: string;
+  lastApp: string;
+}
+export interface CallDetailResponse {
+  session: CallSessionView;
+  events: CallEventView[];
+  recordings: RecordingView[];
+  cdr: CdrView[];
+}
+export interface RecordingPolicyView {
+  mode: 'off' | 'on_demand' | 'always';
+  announce: boolean;
+  retentionDays: number;
+  minFreeGb: number;
+  promptAvailable: boolean;
+  disk: { freeBytes: number; totalBytes: number } | null;
+}
+export interface PlaybackGrant {
+  url: string;
+  expiresAt: string;
+}
+export interface CdrStatusView {
+  configured: boolean;
+  file: string;
+  lastIngestAt: string | null;
+  lastError: string | null;
+  pendingBytes: number | null;
+  total: number;
+  rejectedLines: number;
+}

@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { createAppContext } from './app-context';
-import { loadConfig } from './config';
+import { callRuntimeEnabled, loadConfig } from './config';
 import { assertSchemaCurrent, migrate } from './database/migrator';
 import { createAdminApp } from './http/admin-app';
 import { createPublicApp } from './public-api/public-app';
@@ -31,7 +31,19 @@ async function bootstrap() {
   await pub.listen(config.PUBLIC_LISTEN_PORT, config.PUBLIC_LISTEN_HOST);
   log.log(`application API listening on ${config.PUBLIC_LISTEN_HOST}:${config.PUBLIC_LISTEN_PORT}`);
 
+  if (callRuntimeEnabled(config)) {
+    ctx.calls.start();
+    ctx.cdr.start();
+    ctx.recordings.startSweeper();
+    log.log('call runtime started (Stasis application bz-calls)');
+  } else {
+    log.log('call runtime is off (BETAZEN_CALL_RUNTIME=off)');
+  }
+
   const shutdown = async () => {
+    await ctx.calls.stop();
+    ctx.cdr.stop();
+    ctx.recordings.stopSweeper();
     await Promise.allSettled([admin.close(), pub.close()]);
     await ctx.store.close();
     process.exit(0);

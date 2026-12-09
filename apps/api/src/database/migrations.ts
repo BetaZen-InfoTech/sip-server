@@ -365,4 +365,77 @@ export const MIGRATIONS: readonly Migration[] = [
       await ttl('dns_checks', 'checked_at', 90 * 86_400);
     },
   },
+  {
+    id: '0005_calls',
+    description: 'Call sessions and events, recordings, CDR records, call runtime and recording settings',
+    async up(db) {
+      // ------------------------------------------------------------ call sessions (one per controlled call)
+      await ensureCollection(db, 'call_sessions', {
+        bsonType: 'object',
+        required: ['_id', 'state', 'direction', 'a_channel_id', 'legs', 'created_at', 'version'],
+        properties: {
+          _id: { bsonType: 'string', pattern: UUID_PATTERN },
+          state: { enum: ['created', 'routing', 'ringing', 'answered', 'active', 'held', 'transferring', 'conference', 'completed', 'failed', 'canceled'] },
+          direction: { enum: ['inbound', 'outbound', 'internal'] },
+          legs: { bsonType: 'array', maxItems: 16 },
+        },
+      });
+      const sessions = db.collection('call_sessions');
+      await sessions.createIndex({ a_channel_id: 1 }, { unique: true });
+      await sessions.createIndex({ 'legs.channel_id': 1 });
+      await sessions.createIndex({ state: 1, created_at: -1 });
+      await sessions.createIndex({ created_at: -1 });
+
+      // ------------------------------------------------------------ call events (append-only, 180 days)
+      await ensureCollection(db, 'call_events', {
+        bsonType: 'object',
+        required: ['_id', 'session_id', 'seq', 'type', 'at'],
+        properties: { seq: { bsonType: ['int', 'long', 'double'] }, type: { bsonType: 'string', maxLength: 64 } },
+      });
+      const events = db.collection('call_events');
+      await events.createIndex({ session_id: 1, seq: 1 }, { unique: true });
+      await events.createIndex({ at: 1 }, { expireAfterSeconds: 180 * 86_400, name: 'ttl_at' });
+
+      // ------------------------------------------------------------ recordings
+      await ensureCollection(db, 'recordings', {
+        bsonType: 'object',
+        required: ['_id', 'session_id', 'name', 'format', 'state', 'started_by', 'consent', 'started_at'],
+        properties: {
+          name: { bsonType: 'string', pattern: '^bz-[0-9a-f-]{36}-[0-9]{1,2}$' },
+          format: { enum: ['wav'] },
+          state: { enum: ['recording', 'paused', 'completed', 'failed', 'deleted'] },
+          started_by: { enum: ['policy', 'owner'] },
+        },
+      });
+      const recs = db.collection('recordings');
+      await recs.createIndex({ name: 1 }, { unique: true });
+      await recs.createIndex({ session_id: 1 });
+      await recs.createIndex({ state: 1, retention_until: 1 });
+      await recs.createIndex({ started_at: -1 });
+
+      // ------------------------------------------------------------ CDR (the id is the hash of the CSV line)
+      await ensureCollection(db, 'cdr_records', {
+        bsonType: 'object',
+        required: ['_id', 'uniqueid', 'start', 'end', 'ingested_at'],
+        properties: { _id: { bsonType: 'string', pattern: '^[0-9a-f]{64}$' } },
+      });
+      const cdr = db.collection('cdr_records');
+      await cdr.createIndex({ start: -1 });
+      await cdr.createIndex({ linkedid: 1 });
+      await cdr.createIndex({ uniqueid: 1 });
+      await cdr.createIndex({ session_id: 1 });
+
+      // ------------------------------------------------------------ settings (never overwrite what the owner set)
+      const at = new Date();
+      for (const [key, value] of [
+        ['calls.runtime_mode', 'controlled'],
+        ['calls.outbound_blocked', false],
+        ['calls.limits', { cpsPerTrunk: 5, maxActiveCalls: 100 }],
+        ['recording.policy', { mode: 'off', announce: true, retentionDays: 90, minFreeGb: 5 }],
+        ['cdr.cursor', { inode: null, offset: 0, rejected: 0, lastIngestAt: null, lastError: null }],
+      ] as const) {
+        await db.collection('server_settings').updateOne({ _id: key as never }, { $setOnInsert: { value, updated_at: at, updated_by: 'system' } }, { upsert: true });
+      }
+    },
+  },
 ];

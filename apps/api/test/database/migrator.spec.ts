@@ -24,7 +24,20 @@ describe('migrator (DB-01)', () => {
     expect(second.alreadyApplied).toContain('0001_security_foundation');
     await expect(assertSchemaCurrent(store)).resolves.toBeUndefined();
     // Seeds are present once.
-    expect(await store.col('server_settings').countDocuments()).toBe(2);
+    expect(await store.col('server_settings').countDocuments()).toBe(7);
+  });
+
+  it('0005_calls: seeds settings once, never overwrites the owner, rejects bad documents', async () => {
+    await migrate(store);
+    await store.col('server_settings').updateOne({ _id: 'calls.runtime_mode' as never }, { $set: { value: 'direct' } });
+    await store.db.collection('schema_migrations').deleteOne({ _id: '0005_calls' as never });
+    await migrate(store);
+    expect((await store.col('server_settings').findOne({ _id: 'calls.runtime_mode' as never }))?.value).toBe('direct');
+    expect((await store.col('server_settings').findOne({ _id: 'recording.policy' as never }))?.value).toMatchObject({ mode: 'off', announce: true });
+    await expect(store.col('recordings').insertOne({ _id: 'r', session_id: 's', name: 'bad name', format: 'wav', state: 'recording', started_by: 'owner', consent: {}, started_at: new Date() } as never)).rejects.toThrow(/validation/i);
+    const a = { _id: '11111111-1111-4111-8111-111111111111', state: 'active', direction: 'internal', a_channel_id: 'x', legs: [], created_at: new Date(), version: 1 };
+    await store.col('call_sessions').insertOne(a as never);
+    await expect(store.col('call_sessions').insertOne({ ...a, _id: '22222222-2222-4222-8222-222222222222' } as never)).rejects.toMatchObject({ code: 11000 });
   });
 
   it('serializes concurrent runners (installer and service starting together)', async () => {
@@ -119,6 +132,11 @@ describe('least-privilege service role (INS-04, SEC-12)', () => {
         await expect(svc.db.collection('audit_logs').drop()).rejects.toMatchObject({ codeName: 'Unauthorized' });
         await expect(svc.col('owner_account').createIndex({ email: 1 })).rejects.toMatchObject({ codeName: 'Unauthorized' });
         await expect(svc.client.db('admin').collection('system.users').findOne()).rejects.toMatchObject({ codeName: 'Unauthorized' });
+        // The call event log is append-only for the service, like the audit log.
+        await svc.col('call_events').insertOne({ _id: 'e1', session_id: 's', seq: 1, type: 'created', leg_id: null, at: new Date(), data: {} } as never);
+        await expect(svc.col('call_events').updateOne({ _id: 'e1' as never }, { $set: { type: 'x' } })).rejects.toMatchObject({ codeName: 'Unauthorized' });
+        await expect(svc.col('call_events').deleteOne({ _id: 'e1' as never })).rejects.toMatchObject({ codeName: 'Unauthorized' });
+        await svc.col('recordings').countDocuments();
         // Transactions work for the service user.
         await svc.transaction(async (tx) => {
           await svc.col('login_throttle').insertOne({ _id: 'ip:x', failures: 1, window_start: new Date() } as never, { session: tx });

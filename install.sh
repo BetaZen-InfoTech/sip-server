@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.5.1"
+INSTALLER_VERSION="0.5.2"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -349,7 +349,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s120_tls_selfsigned s130_admin_site)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s120_tls_selfsigned s130_admin_site)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -382,8 +382,9 @@ s20_users_dirs() {
   install -d -m 0755 -o root -g root "$PREFIX" "$PREFIX/releases"
   install -d -m 0750 -o root -g betazen-api "$ETC"
   install -d -m 0750 -o root -g root "$STATE" "$BACKUP_ROOT"
-  # Recordings live outside $STATE (root-only): asterisk must be able to traverse to them.
-  install -d -m 0750 -o asterisk -g asterisk /var/spool/asterisk/recordings
+  # Recordings live outside $STATE (root-only): asterisk must be able to traverse to them. This is
+  # Asterisk's own ARI recording directory (singular); s117 also creates it for servers installed earlier.
+  install -d -m 0750 -o asterisk -g asterisk /var/spool/asterisk/recording
   install -d -m 0750 -o root -g root "$LOGDIR"
   install -d -m 0750 -o betazen-api -g betazen-api "$LOGDIR/api"
   # Runtime socket directory for the privileged agent (ADR-06), recreated at boot.
@@ -611,7 +612,8 @@ s60_asterisk_build() {
   cd /
   asterisk -V | grep -qx "Asterisk $ASTERISK_VERSION" || die "installed Asterisk version check failed"
   local mod
-  for mod in chan_pjsip res_pjsip res_ari res_http_websocket res_srtp app_mixmonitor app_confbridge res_stasis; do
+  for mod in chan_pjsip res_pjsip res_ari res_http_websocket res_srtp app_mixmonitor app_confbridge res_stasis \
+    res_stasis_recording res_stasis_snoop res_stasis_playback res_ari_recordings res_ari_bridges res_ari_channels cdr_custom res_musiconhold; do
     [ -f "/usr/lib/asterisk/modules/$mod.so" ] || die "required Asterisk module $mod.so was not built"
   done
   ok "Asterisk $ASTERISK_VERSION built; required modules present"
@@ -828,6 +830,7 @@ $MANAGED_MARK
 enable = yes
 unanswered = yes
 congestion = yes
+batch = no
 EOF
 
   write_managed /etc/asterisk/cel.conf root:asterisk 0640 <<EOF
@@ -1277,6 +1280,167 @@ s116_asterisk_generated() {
   fi
 }
 
+# ---------------------------------------------------------------------- call runtime (Phase 7)
+# Runs on every install/upgrade: s70 is a one-time stage, but servers installed earlier need the
+# CDR file backend, music on hold, the recording directory and the recording-notice prompt too.
+# Everything here is idempotent and never replaces owner-edited files.
+CDR_DIR=/var/lib/betazen-cdr
+CDR_BEGIN='; --- BEGIN cdr mapping (managed by BetaZen SIP Controller)'
+CDR_END='; --- END cdr mapping'
+RUNTIME_MODULES="res_stasis_recording res_stasis_snoop res_stasis_playback res_ari_recordings res_ari_bridges res_ari_channels cdr_custom res_musiconhold"
+
+ast_module_loaded() { asterisk -rx "module show like $1" 2>/dev/null | grep -q "^$1\.so "; }
+
+s117_call_runtime() {
+  local mod changed=0 tmp
+  if ! asterisk -rx "core show version" >/dev/null 2>&1; then
+    # The release is already installed at this point: try to bring Asterisk up before giving up.
+    systemctl start asterisk >/dev/null 2>&1 || true
+    local i; for i in 1 2 3 4 5 6 7 8 9 10; do asterisk -rx "core show version" >/dev/null 2>&1 && break; sleep 2; done
+    asterisk -rx "core show version" >/dev/null 2>&1 || die "Asterisk is not running; cannot prepare the call runtime. Start it (systemctl start asterisk) and run the installer again: it resumes safely"
+  fi
+
+  # 1. Required modules: built, and loaded (loaded on demand when autoload skipped one).
+  for mod in $RUNTIME_MODULES; do
+    [ -f "/usr/lib/asterisk/modules/$mod.so" ] || die "required Asterisk module $mod.so is missing (rebuild Asterisk with the default menuselect)"
+    ast_module_loaded "$mod" || asterisk -rx "module load $mod.so" >/dev/null 2>&1 || true
+    ast_module_loaded "$mod" || die "Asterisk module $mod is not loaded; see 'asterisk -rx \"module load $mod.so\"'"
+  done
+
+  # 2. CDR directory: written by asterisk, read by the API through the group. setgid keeps the group on new files.
+  install -d -m 2750 -o asterisk -g betazen-api "$CDR_DIR"
+  chown asterisk:betazen-api "$CDR_DIR"; chmod 2750 "$CDR_DIR"
+  local cdrlink=/var/log/asterisk/cdr-custom
+  if [ -L "$cdrlink" ]; then
+    [ "$(readlink "$cdrlink")" = "$CDR_DIR" ] || warn "$cdrlink is a symlink to $(readlink "$cdrlink"), not $CDR_DIR: leaving it; CDR rows will not reach the API"
+  else
+    if [ -d "$cdrlink" ]; then
+      if [ -n "$(ls -A "$cdrlink" 2>/dev/null)" ]; then
+        # Keep any existing CSV history: move it, never overwrite a file that is already there.
+        mv -n "$cdrlink"/* "$CDR_DIR"/ 2>/dev/null || true
+      fi
+      rmdir "$cdrlink" 2>/dev/null || warn "$cdrlink is not empty and was not replaced by a symlink"
+    fi
+    if [ -e "$cdrlink" ]; then
+      [ -d "$cdrlink" ] || warn "$cdrlink exists and is not a directory or a symlink: leaving it; CDR rows will not reach the API until it is moved aside and the installer is run again"
+    else
+      ln -s "$CDR_DIR" "$cdrlink"; info "CDR files: $cdrlink -> $CDR_DIR"
+    fi
+  fi
+  chown -h asterisk:asterisk "$cdrlink" 2>/dev/null || true
+  find "$CDR_DIR" -maxdepth 1 -type f -exec chown asterisk:betazen-api {} + -exec chmod 0640 {} + 2>/dev/null || true
+
+  # 3. cdr.conf (synchronous writes: the tailer must see a row as soon as the call ends) and the cdr_custom mapping
+  #    between markers, so an owner's other mappings in the file survive an upgrade.
+  write_managed /etc/asterisk/cdr.conf root:asterisk 0640 <<EOT
+$MANAGED_MARK
+[general]
+enable = yes
+unanswered = yes
+congestion = yes
+batch = no
+EOT
+  local cdrc=/etc/asterisk/cdr_custom.conf block
+  block="$(cat <<'EOT'
+; --- BEGIN cdr mapping (managed by BetaZen SIP Controller)
+[mappings]
+betazen.csv => v1,${CSV_QUOTE(${CDR(uniqueid)})},${CSV_QUOTE(${CDR(linkedid)})},${CDR(sequence)},${CDR(start,u)},${CDR(answer,u)},${CDR(end,u)},${CDR(duration,f)},${CDR(billsec,f)},${CSV_QUOTE(${CDR(disposition)})},${CSV_QUOTE(${CDR(src)})},${CSV_QUOTE(${CDR(dst)})},${CSV_QUOTE(${CDR(dcontext)})},${CSV_QUOTE(${CDR(clid)})},${CSV_QUOTE(${CDR(channel)})},${CSV_QUOTE(${CDR(dstchannel)})},${CSV_QUOTE(${CDR(lastapp)})},${CSV_QUOTE(${CDR(lastdata)})},${CSV_QUOTE(${CDR(accountcode)})},${CSV_QUOTE(${CDR(userfield)})}
+; --- END cdr mapping
+EOT
+)"
+  tmp="$(mktemp "/etc/asterisk/.betazen.XXXXXX")"
+  if [ ! -f "$cdrc" ]; then
+    printf '%s\n%s\n' "$MANAGED_MARK" "$block" > "$tmp"
+  elif grep -qF "$CDR_BEGIN" "$cdrc" && grep -qF "$CDR_END" "$cdrc" \
+       && [ "$(grep -nF "$CDR_BEGIN" "$cdrc" | head -1 | cut -d: -f1)" -lt "$(grep -nF "$CDR_END" "$cdrc" | head -1 | cut -d: -f1)" ]; then
+    # Replace only what is between the markers; the rest of the file stays as the owner left it.
+    awk -v blk="$block" -v b="$CDR_BEGIN" -v e="$CDR_END" '
+      index($0, b) == 1 { print blk; skip = 1; next }
+      skip && index($0, e) == 1 { skip = 0; next }
+      !skip { print }' "$cdrc" > "$tmp" || { rm -f "$tmp"; die "could not rewrite $cdrc"; }
+  elif grep -qF "$CDR_BEGIN" "$cdrc"; then
+    warn "$cdrc has the BetaZen markers in the wrong order: not editing it; fix or remove them and run the installer again"
+    rm -f "$tmp"; tmp=""
+  elif grep -q '^\[mappings\]' "$cdrc"; then
+    warn "$cdrc has its own [mappings] section without the BetaZen markers: not editing it; CDR ingestion needs the mapping from the documentation"
+    rm -f "$tmp"; tmp=""
+  else
+    { cat "$cdrc"; printf '\n%s\n' "$block"; } > "$tmp"
+  fi
+  if [ -n "$tmp" ]; then
+    if [ -f "$cdrc" ] && cmp -s "$tmp" "$cdrc"; then rm -f "$tmp"
+    else
+      [ -f "$cdrc" ] && { install -d -m 0700 "$BACKUP_ROOT/$RUN_TS/etc/asterisk"; cp -a "$cdrc" "$BACKUP_ROOT/$RUN_TS$cdrc"; }
+      chown root:asterisk "$tmp"; chmod 0640 "$tmp"; mv -f "$tmp" "$cdrc"; changed=1
+    fi
+  fi
+  if [ "$changed" = 1 ]; then
+    asterisk -rx "module reload cdr_custom.so" >/dev/null 2>&1 || asterisk -rx "module load cdr_custom.so" >/dev/null 2>&1 || true
+  fi
+  asterisk -rx "module reload cdr" >/dev/null 2>&1 || true
+
+  # 4. CDR rotation: monthly, no compression, no copytruncate (cdr_custom reopens the file for every record).
+  cat > /etc/logrotate.d/betazen-cdr <<'EOT'
+# Managed by BetaZen SIP Controller
+/var/lib/betazen-cdr/betazen.csv {
+    monthly
+    rotate 24
+    missingok
+    notifempty
+    nocompress
+    create 0640 asterisk betazen-api
+}
+EOT
+  chmod 0644 /etc/logrotate.d/betazen-cdr
+
+  # 5. Music on hold for held legs.
+  write_managed /etc/asterisk/musiconhold.conf root:asterisk 0640 <<EOT
+$MANAGED_MARK
+[default]
+mode=files
+directory=moh
+EOT
+  asterisk -rx "moh reload" >/dev/null 2>&1 || true
+  if ! find /var/lib/asterisk/moh -maxdepth 1 -type f 2>/dev/null | grep -q .; then
+    warn "no music-on-hold files in /var/lib/asterisk/moh: held callers will hear silence until files are added"
+  fi
+
+  # 6. Recording directory: Asterisk's own ARI recording directory (singular). The old, unused plural
+  #    directory is removed only when empty.
+  install -d -m 0750 -o asterisk -g asterisk /var/spool/asterisk/recording
+  rmdir /var/spool/asterisk/recordings 2>/dev/null || true
+
+  # 7. Recording notice: played into the bridge when a recording starts, so consent is part of the file.
+  local prompt_dir=/var/lib/asterisk/sounds/en/custom prompt
+  prompt="$prompt_dir/bz-recording-notice.wav"
+  if [ -s "$prompt" ]; then
+    :
+  else
+    local work; work="$(mktemp -d)"
+    if ! command -v espeak-ng >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends espeak-ng >>"$LOG" 2>&1 || warn "could not install espeak-ng"
+    fi
+    if command -v espeak-ng >/dev/null 2>&1 && espeak-ng -v en -w "$work/raw.wav" "This call is being recorded." >/dev/null 2>&1; then
+      if command -v ffmpeg >/dev/null 2>&1; then
+        ffmpeg -nostdin -loglevel error -y -i "$work/raw.wav" -ar 8000 -ac 1 -c:a pcm_s16le "$work/out.wav" || true
+      else
+        command -v sox >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends sox >>"$LOG" 2>&1 || true
+        command -v sox >/dev/null 2>&1 && sox "$work/raw.wav" -r 8000 -c 1 -b 16 -e signed-integer "$work/out.wav" || true
+      fi
+    fi
+    if [ -s "$work/out.wav" ]; then
+      mkdir -p /var/lib/asterisk/sounds/en   # package-owned parents keep their owner and mode
+      install -d -m 0750 -o asterisk -g asterisk "$prompt_dir"
+      install -m 0640 -o asterisk -g asterisk "$work/out.wav" "$prompt"
+      ok "recording notice prompt created: $prompt"
+    else
+      warn "recording notice prompt NOT created (needs espeak-ng and ffmpeg or sox): recordings that require the announcement will be refused until $prompt exists"
+    fi
+    rm -rf "$work"
+  fi
+  ok "call runtime prerequisites ready (CDR file backend, music on hold, recording directory)"
+}
+
 s120_tls_selfsigned() {
   install -d -m 0755 -o root -g root "$TLS_DIR"
   local ips san primary
@@ -1514,6 +1678,17 @@ health() {
   else fail "ARI authentication check failed (HTTP $code)"; problems=$((problems+1)); fi
 
   if asterisk -rx "pjsip show transport transport-udp" 2>/dev/null | grep -q "Transport:  *transport-udp"; then ok "Asterisk: SIP transport transport-udp loaded"; else fail "Asterisk: SIP transport transport-udp not loaded"; problems=$((problems+1)); fi
+  # Call runtime prerequisites (s117): CDR backend loaded, CDR directory readable by the API, and the
+  # runtime's Stasis application registered (a warning only: the runtime can be switched off in the panel).
+  if ast_module_loaded cdr_custom; then ok "Asterisk: cdr_custom loaded"; else fail "Asterisk: cdr_custom not loaded"; problems=$((problems+1)); fi
+  if runuser -u betazen-api -- test -r "$CDR_DIR" -a -x "$CDR_DIR" 2>/dev/null; then ok "CDR directory readable by the API user"; else fail "CDR directory $CDR_DIR is not readable by betazen-api"; problems=$((problems+1)); fi
+  local apps_try
+  for apps_try in 1 2 3 4 5; do
+    asterisk -rx "ari show apps" 2>/dev/null | grep -qw bz-calls && break
+    sleep 2
+  done
+  if asterisk -rx "ari show apps" 2>/dev/null | grep -qw bz-calls; then ok "ARI: Stasis application bz-calls registered by the call runtime"
+  else warn "ARI: Stasis application bz-calls is not registered (call runtime off, not yet deployed, or still connecting)"; fi
   if asterisk -rx "manager show settings" 2>/dev/null | grep -qE "Manager \(AMI\):\s+No"; then ok "AMI disabled"; else warn "AMI is enabled"; fi
 
   # Admin panel through Nginx exactly as a browser reaches it.

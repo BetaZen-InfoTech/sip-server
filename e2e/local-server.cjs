@@ -34,6 +34,7 @@ async function main() {
     BETAZEN_RUNTIME_ENV_FILE: path.join(dataDir, 'no-runtime.env'),
     BETAZEN_TLS_CERT_FILE: path.join(dataDir, 'no-server.crt'),
     COOKIE_SECURE: process.env.E2E_COOKIE_SECURE ?? 'true',
+    BETAZEN_CALL_RUNTIME: 'off',
   });
   const ctx = await createAppContext(config);
   await migrate(ctx.store);

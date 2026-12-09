@@ -2,6 +2,72 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.5.2] - 2026-12-10
+
+Phase 7: call control, recording and CDR. Built by three builders, reviewed by two verifiers and a security reviewer; 33 findings, of which the real ones were fixed before release (open items are listed at the end).
+
+### Added
+- **Call runtime.** An ARI Stasis application `bz-calls` runs inside the API process and connects to Asterisk over loopback only.
+  - Asterisk configuration has two modes:
+    - **controlled** (the new default) sends internal, inbound and outbound calls through the runtime;
+    - **direct** is the Phase 6 dialplan, byte for byte.
+  - When the runtime is down, internal and inbound calls fall back to a plain `Dial`, and outbound calls are refused with cause 34 (fail closed).
+  - After an API or Asterisk restart the runtime reconciles: it closes the calls it lost, continues inbound calls it cannot control, and hangs up outbound calls it cannot control.
+- **Call control** from the new **Calls** page and `/admin/v1/calls`:
+  - live list (2 s refresh) and call detail with legs and events;
+  - hangup, hold with music on hold, mute, DTMF;
+  - blind transfer to an internal endpoint;
+  - add and remove participants, merge two calls (at most 10 legs per bridge);
+  - place a call from the panel (step-up for external destinations);
+  - hang up channels the runtime does not control.
+- **Outbound toll-fraud checks repeated in the runtime:**
+  - the calling endpoint, trunk and prefixes are checked again;
+  - the caller ID must be a DID of the trunk;
+  - a per-trunk CPS limit, a maximum of active calls and per-trunk channel limits apply, with atomic reservations;
+  - an emergency outbound kill switch: blocking needs no step-up, unblocking does.
+  - The Calls page shows a warning when the installed dialplan is direct, because these checks only bind in controlled mode.
+- **Recording:**
+  - policy: off, on demand or always, the consent announcement, retention days and a minimum free disk;
+  - recordings are mixed per bridge, the notice is played into the recording, and recording is refused when the notice prompt is missing or the disk is low;
+  - playback needs step-up and a 5-minute token bound to the admin session, is audited and limited to 2 downloads at a time;
+  - delete needs step-up; an hourly retention sweeper removes expired recordings.
+- **CDR:** Asterisk writes a CSV through `cdr_custom`, which the API ingests idempotently. Rows survive log rotation and API restarts. The data is shown on the History and CDR tabs.
+- Migration `0005_calls`: `call_sessions`, `call_events` (the service role can only append; kept 180 days), `recordings`, `cdr_records`.
+- **Installer stage `s117_call_runtime`** runs on every install and upgrade. It:
+  - loads the ARI and CDR modules;
+  - creates the CDR directory, mapping and log rotation;
+  - sets up music on hold and the recording directory;
+  - generates the recording notice prompt.
+  - Owner-edited files are left alone.
+- The root helper accepts `Stasis(bz-calls,…)` only in the two forms the renderer writes, and only in the contexts where each belongs. `asterisk-status` also lists the ARI applications.
+- Self-test: "call runtime" and "recordings and cdr" checks.
+
+### Fixed (found in review before release)
+- A transferred call was torn down by the next reconnect.
+- **Sessions and recordings:**
+  - Sessions without a bridge, and recordings whose finish event was missed, stayed open forever.
+  - Bridges leaked when ARI was down at hang-up.
+- Hold, unhold and merge left legs stranded after a partial ARI failure.
+- Concurrent calls could overshoot the active-call and trunk limits.
+- **CDR ingestion:**
+  - It stopped for good after one failed read.
+  - It lost rows during log rotation.
+  - It rejected every unanswered call (`0.000000` answer time).
+- **Recording downloads** were cut off after 5 s, and long recordings were marked failed.
+- **Recording notice:**
+  - The notice prompt was looked up with a format filter that excluded the installed `.wav`, so every recording would have been refused.
+  - Parties who join a call that is already being recorded (participant, transfer target, merged call) now hear the notice too. If it cannot be played to them, the recording stops.
+- DTMF floods are capped at 50 logged digits per call.
+- Recording refuses to start when the free disk space cannot be read.
+
+### Still open
+- The kill switch does not end outbound calls already in progress.
+- There is no dialplan-level block flag for direct mode.
+- There is no time-based sweeper for very old non-final sessions.
+- Refused calls are not rate-limited in the audit log.
+- CEL, attended transfer, park and queues are not built yet.
+- Recordings are not encrypted at rest.
+
 ## [0.5.1] - 2026-12-09
 
 Whole-product audit of phases 1–6 by five reviewers (one security review), each finding checked against the code by a second reviewer. 48 findings were confirmed and 40 fixed; the 8 still open are listed at the end. A live test of the SIP layer on the real server also found two bugs.

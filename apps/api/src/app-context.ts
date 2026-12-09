@@ -11,6 +11,9 @@ import { DomainService } from './domains/domain.service';
 import { JobService } from './jobs/job.service';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
+import { CallRuntime, type CallRuntimeOptions } from './telephony/call-runtime';
+import { CdrIngestor } from './telephony/cdr-ingest';
+import { RecordingService, type RecordingServiceOptions } from './telephony/recording.service';
 import { SipService } from './telephony/sip.service';
 import { SecretVault, deriveKey, loadKeyringFile, parseKeyring, generateKeyringJson, type MasterKeyring } from './security/secret-vault';
 
@@ -28,6 +31,9 @@ export interface AppContext {
   apps: ApplicationService;
   webhooks: WebhookService;
   sip: SipService;
+  calls: CallRuntime;
+  recordings: RecordingService;
+  cdr: CdrIngestor;
   now: () => Date;
 }
 
@@ -70,6 +76,9 @@ export interface AppContextOptions {
   dns?: { transport?: DnsTransport; resolvers?: readonly ResolverSpec[]; interfaceIps?: () => string[] };
   /** Tests: agent socket path override. */
   agentSocket?: string;
+  /** Tests: call runtime timing and recording-service overrides. */
+  callRuntime?: CallRuntimeOptions;
+  recordings?: RecordingServiceOptions;
   /** Tests: allow loopback webhook receivers with a private CA. */
   webhookTesting?: SafePostOptions['testing'];
 }
@@ -95,10 +104,18 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const apps = new ApplicationService(store, audit, deriveKey(keyring, 'app-credential-hmac'), now);
   const webhooks = new WebhookService(store, vault, audit, apps, now, opts.webhookTesting);
   const sip = new SipService(store, vault, audit, jobs, now, config.BETAZEN_RUNTIME_ENV_FILE);
+  const calls: { runtime?: CallRuntime } = {};
+  const recordings = new RecordingService(store, audit, deriveKey(keyring, 'recording-playback'), now, () => calls.runtime?.ari() ?? null, opts.recordings);
+  calls.runtime = new CallRuntime(store, audit, recordings, now, config.BETAZEN_RUNTIME_ENV_FILE, {
+    nodeId: config.BETAZEN_NODE_ID,
+    log: (level, msg) => (level === 'info' ? undefined : console.error(`[call-runtime] ${level}: ${msg}`)),
+    ...opts.callRuntime,
+  });
+  const cdr = new CdrIngestor(store, config.BETAZEN_CDR_FILE, now, (level, msg) => (level === 'info' ? undefined : console.error(`[cdr] ${level}: ${msg}`)));
   registerJobHooks(store, jobs, now);
   jobs.onSuccess('asterisk.apply', (job) => sip.onApplySucceeded(job));
   jobs.onFailure('asterisk.apply', (job, error) => sip.onApplyFailed(job, error));
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: calls.runtime, recordings, cdr, now };
 }
 
 /** What a successful job changes in the recorded state. */

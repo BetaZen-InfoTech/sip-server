@@ -74,11 +74,13 @@ up() {
   # Redis: another logical database, so no key can collide with the real instance.
   (
     umask 027
-    grep -vE '^(MONGODB_URI|ADMIN_LISTEN_PORT|PUBLIC_LISTEN_PORT|REDIS_URL)=' $ETC/api.env > "$RUN/api.env"
+    grep -vE '^(MONGODB_URI|ADMIN_LISTEN_PORT|PUBLIC_LISTEN_PORT|REDIS_URL|BETAZEN_CALL_RUNTIME)=' $ETC/api.env > "$RUN/api.env"
     echo "MONGODB_URI=mongodb://betazen_e2e_api:${app_pw}@127.0.0.1:27017/$DB?replicaSet=$rs&authSource=$DB" >> "$RUN/api.env"
     echo "REDIS_URL=$(env_get $ETC/api.env REDIS_URL | sed -E 's#/[0-9]+$#/15#')" >> "$RUN/api.env"
     echo "ADMIN_LISTEN_PORT=$ADMIN_PORT" >> "$RUN/api.env"
     echo "PUBLIC_LISTEN_PORT=$PUBLIC_PORT" >> "$RUN/api.env"
+    # The e2e instance must never register the Stasis app bz-calls: it would take it over from production.
+    echo "BETAZEN_CALL_RUNTIME=off" >> "$RUN/api.env"
     # Secrets for the installer-only CLI commands, passed on a file descriptor (never argv).
     printf 'MONGODB_ADMIN_URI=%s\nBETAZEN_DB_APP_PASSWORD=%s\n' \
       "mongodb://betazen_e2e_admin:${admin_pw}@127.0.0.1:27017/$DB?replicaSet=$rs&authSource=$DB" "$app_pw" > "$RUN/admin.env"

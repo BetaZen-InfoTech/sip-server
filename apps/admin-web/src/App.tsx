@@ -4,6 +4,7 @@ import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
 import { Applications } from './pages/Applications';
 import { Audit } from './pages/Audit';
+import { Calls } from './pages/Calls';
 import { Domains } from './pages/Domains';
 import { Guides } from './pages/Guides';
 import { Jobs } from './pages/Jobs';
@@ -20,6 +21,7 @@ const PAGES = [
   { id: 'setup', label: 'Setup Center' },
   { id: 'domains', label: 'Domains & SSL' },
   { id: 'sip', label: 'SIP' },
+  { id: 'calls', label: 'Calls' },
   { id: 'applications', label: 'Applications' },
   { id: 'guides', label: 'Integration guides' },
   { id: 'jobs', label: 'Jobs' },
@@ -176,6 +178,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'setup' && <Setup />}
           {page === 'domains' && <Domains />}
           {page === 'sip' && <Sip />}
+          {page === 'calls' && <Calls />}
           {page === 'applications' && <Applications />}
           {page === 'guides' && <Guides />}
           {page === 'jobs' && <Jobs />}

@@ -37,6 +37,18 @@ export async function selfTest(ctx: AppContext): Promise<SelfTestResult[]> {
       const a = await ariStatus(ctx.config.BETAZEN_RUNTIME_ENV_FILE);
       return a.reachable ? undefined : `not reachable (${a.error ?? 'unknown'})`;
     }],
+    ['call runtime', async () => {
+      const st = await ctx.calls.status();
+      await ctx.calls.active();
+      return st.connected ? undefined : `not connected (${st.lastError ?? 'runtime off'})`;
+    }],
+    ['recordings and cdr', async () => {
+      await ctx.recordings.policy();
+      await ctx.recordings.list({ limit: 1 });
+      const c = await ctx.cdr.status();
+      await ctx.cdr.list({ limit: 1 });
+      return c.configured ? undefined : 'cdr file not present yet';
+    }],
     ['ssh settings', async () => void sshHardening()],
     ['ip certificate', async () => {
       const t = tlsCertInfo(ctx.config.BETAZEN_TLS_CERT_FILE, ctx.now());

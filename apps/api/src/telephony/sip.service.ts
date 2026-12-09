@@ -2,11 +2,12 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
 import type { OpName } from '../agent/ops';
-import { readEnvFile } from '../config';
+import { loadAriConfig } from './ari-client';
 import { isDuplicateKey, type Store } from '../database/mongo';
 import type { JobDoc, JobService, RequestMeta } from '../jobs/job.service';
 import type { AuditLog } from '../security/audit-log';
 import type { SecretVault } from '../security/secret-vault';
+import { SETTING_APPLIED_RUNTIME_MODE, SETTING_RUNTIME_MODE } from './call-model';
 import { renderAsterisk, passwordMd5, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
 import { DidInput, EndpointInput, NUMBER_FORMATS, OPERATORS, SipClientNetworks, TrunkInput, TrunkPassword, type Codec, type NumberFormat, type OperatorId } from './sip-model';
 
@@ -593,7 +594,10 @@ export class SipService {
           .map((d) => ({ e164: d._id, endpointUsername: d.route_endpoint_id ? (epById.get(d.route_endpoint_id)?.username ?? null) : null, label: d.label })),
       });
     }
-    return { revision, endpoints, trunks };
+    // Calls go through the runtime (Stasis) unless the owner switched to the direct Phase 6 dialplan.
+    const mode = (await this.settings().findOne({ _id: 'calls.runtime_mode' }))?.value;
+    const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
+    return { revision, endpoints, trunks, callRuntime };
   }
 
   /** Enabled trunks' signalling networks and IPv4 hosts, plus the owner's client networks. */
@@ -709,6 +713,9 @@ export class SipService {
     if (!v) return;
     await this.versions().updateMany({ kind: 'asterisk', status: 'applied', revision: { $ne: revision } }, { $set: { status: 'superseded' } });
     await this.settings().updateOne({ _id: SETTING_APPLIED_REVISION }, { $set: { value: revision, updated_at: now, updated_by: job.requested_by } }, { upsert: true });
+    // Remember which dialplan is now installed: the kill switch and call limits only bind in controlled mode.
+    const mode = (await this.settings().findOne({ _id: SETTING_RUNTIME_MODE }))?.value;
+    await this.settings().updateOne({ _id: SETTING_APPLIED_RUNTIME_MODE }, { $set: { value: mode === 'direct' ? 'direct' : 'controlled', updated_at: now, updated_by: job.requested_by } }, { upsert: true });
   }
 
   async onApplyFailed(job: JobDoc, error: string | null) {
@@ -742,11 +749,10 @@ export class SipService {
 
   /** Asterisk's own view of the PJSIP endpoints, over loopback ARI. Never fabricates: unreachable is reported as such. */
   async liveStatus(timeoutMs = 3000): Promise<{ reachable: boolean; error?: string; endpoints: LiveEndpoint[] }> {
-    const env = readEnvFile(this.runtimeEnvFile);
-    if (!env.ARI_URL || !env.ARI_USER || !env.ARI_PASSWORD) return { reachable: false, error: 'ARI is not configured', endpoints: [] };
-    const base = env.ARI_URL.replace(/\/+$/, '');
-    if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(`${base}/`)) return { reachable: false, error: 'ARI_URL must point to loopback', endpoints: [] };
-    const headers = { authorization: `Basic ${Buffer.from(`${env.ARI_USER}:${env.ARI_PASSWORD}`).toString('base64')}` };
+    const cfg = loadAriConfig(this.runtimeEnvFile);
+    if (!cfg.ok) return { reachable: false, error: cfg.error, endpoints: [] };
+    const base = cfg.config.baseUrl;
+    const headers = { authorization: `Basic ${Buffer.from(`${cfg.config.user}:${cfg.config.password}`).toString('base64')}` };
     try {
       const res = await fetch(`${base}/endpoints/PJSIP`, { headers, signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) {

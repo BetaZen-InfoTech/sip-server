@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { renderAsterisk, passwordMd5, prefixPatterns, type RenderInput } from '../../src/telephony/asterisk-render';
 import { DidInput, EndpointInput, TrunkInput, TrunkPassword, SipClientNetworks, formatNumber, inboundForms } from '../../src/telephony/sip-model';
 
@@ -154,5 +155,65 @@ describe('SIP input schemas reject config injection', () => {
     expect(DidInput.safeParse({ number: '+911140000001', trunkId: id, label: 'x"y' }).success).toBe(false);
     expect(SipClientNetworks.safeParse(['10.0.0.0/8', '1.2.3.4']).success).toBe(true);
     expect(SipClientNetworks.safeParse(['10.0.0.0/4']).success).toBe(false);
+  });
+});
+
+describe('Asterisk renderer: call runtime mode', () => {
+  const sha = (x: string) => createHash('sha256').update(x, 'utf8').digest('hex');
+  // Recorded from the Phase 6 renderer BEFORE callRuntime existed: direct mode must never drift from it.
+  const DIRECT_PJSIP = '9b3c74bd78ea5ceaefb58833b87f70468cf6f96ac323a29a903138ee61a523af';
+  const DIRECT_DIALPLAN = '6080856e8b79baca1e8bd4b46c9345b5267e7c9db27a629e30aeb63b62e14d2a';
+
+  it('direct mode (the default) is byte-identical to the Phase 6 output', () => {
+    for (const r of [renderAsterisk(input()), renderAsterisk(input({ callRuntime: 'direct' }))]) {
+      expect(sha(r.pjsip)).toBe(DIRECT_PJSIP);
+      expect(sha(r.dialplan)).toBe(DIRECT_DIALPLAN);
+      expect(r.dialplan).not.toContain('Stasis');
+    }
+  });
+
+  it('controlled mode leaves PJSIP untouched and writes the exact Stasis lines', () => {
+    const d = renderAsterisk(input());
+    const c = renderAsterisk(input({ callRuntime: 'controlled' }));
+    expect(c.pjsip).toBe(d.pjsip);
+    expect(c.expect).toEqual(d.expect);
+    const lines = c.dialplan.split('\n');
+    const at = (l: string) => lines.indexOf(l);
+    // internal extension: Stasis, fallback label, then the original Dial
+    const i = at('exten => 1001,1,NoOp(BetaZen internal call to 1001)');
+    expect(lines.slice(i, i + 6)).toEqual([
+      'exten => 1001,1,NoOp(BetaZen internal call to 1001)',
+      ' same => n,Stasis(bz-calls,ep,alice)',
+      ' same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?direct)',
+      ' same => n,Hangup()',
+      ' same => n(direct),Dial(PJSIP/alice,30)',
+      ' same => n,Hangup()',
+    ]);
+    // routed DID keeps the channel limit first
+    const j = lines.findIndex((l) => l.startsWith('exten => ') && l.includes('NoOp(BetaZen DID +911140000001'));
+    expect(lines[j + 1]).toBe(' same => n,Gosub(bz-limit,s,1(jio-main,5))');
+    expect(lines.slice(j + 2, j + 7)).toEqual([
+      ' same => n,Stasis(bz-calls,ep,alice)',
+      ' same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?direct)',
+      ' same => n,Hangup()',
+      ' same => n(direct),Dial(PJSIP/alice,30)',
+      ' same => n,Hangup()',
+    ]);
+    // outbound: limit and +91 check stay, the Dial is gone, failure of the runtime is cause 34
+    const k = at('[bz-out-jio-main]');
+    expect(lines.slice(k, k + 7)).toEqual([
+      '[bz-out-jio-main]',
+      'exten => s,1,Gosub(bz-limit,s,1(jio-main,5))',
+      ' same => n,GotoIf($["${BZ_DEST:0:3}" != "+91"]?reject)',
+      ' same => n,Stasis(bz-calls,out,jio-main,${BZ_DEST})',
+      ' same => n,Hangup(34)',
+      ' same => n(reject),Hangup(21)',
+      '',
+    ]);
+    expect(c.dialplan).not.toContain('@trunk-jio-main');
+    // the unrouted DID and the echo test do not change
+    expect(c.dialplan).toContain('exten => 600,1,Answer()');
+    // 2 endpoints + every inbound form of the one routed DID + 1 outbound context
+    expect((c.dialplan.match(/Stasis\(/g) ?? []).length).toBe(2 + inboundForms('+911140000001').length + 1);
   });
 });

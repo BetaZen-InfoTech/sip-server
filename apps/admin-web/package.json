@@ -1,6 +1,6 @@
 {
   "name": "@betazen/admin-web",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "BetaZen SIP Controller owner admin panel (static SPA served by Nginx)",
   "type": "module",

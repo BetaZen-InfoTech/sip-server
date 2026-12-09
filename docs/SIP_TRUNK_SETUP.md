@@ -115,3 +115,21 @@ There is no one-click revert. To roll back, set the endpoints, trunks and DIDs b
 ## 9. What stays outside the panel
 
 Your contract and KYC with the carrier, the carrier's whitelisting of your IP, provider firewalls, phone provisioning, number porting, emergency-call rules and any regulatory requirements. Check these with your operator.
+
+## 10. Call control, recording and CDR (controlled vs direct mode)
+
+The **Calls** page works with two runtime modes, chosen under Calls, Settings (needs verification; the mode takes effect when you apply the SIP configuration):
+
+| Mode | What happens | Use it when |
+| --- | --- | --- |
+| **Controlled** (default) | Calls are routed through the call runtime. You can see them live, hold, mute, transfer to an internal phone, add a participant, merge and record. Outbound calls are refused if the runtime is down | Normal operation |
+| **Direct** | Plain Asterisk dialing, the same configuration as before this feature. No live control, recording or per-call history; Asterisk still enforces the limits in the dialplan | The runtime is not wanted, or you need calls to work while you fix it |
+
+Things to know:
+
+- **After upgrading from 0.5.1 or earlier, apply once.** The installed dialplan stays the old direct one until you press **Apply** on the SIP page. The Calls page shows an amber "direct" badge until then, and the kill switch and call limits do not bind.
+- **Kill switch.** Settings has "Block all outbound calls" for suspected fraud. It acts immediately; unblocking asks for verification.
+- **Limits.** Calls per second per trunk and maximum active calls are set in Settings. The per-trunk channel limit is the trunk's max concurrent channels; the Live tab shows active against maximum for each trunk.
+- **Recording.** Off by default. Choose on demand or always, keep the announcement on unless your legal advice says otherwise, and set the retention days. Playing or deleting a recording asks for verification.
+- **CDR.** Asterisk writes one line per call leg to a file, and the panel reads it every 15 seconds. A record appears within about 30 seconds after a call ends. The CDR tab shows the ingestion status; "not configured" means the file is not present on this server.
+- **Not automatic.** Real call audio needs a carrier trunk and its whitelisting of your server (see section 9). Until then the Live tab can only show test calls between your own phones.

@@ -4,7 +4,7 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.5.1, early development.** Done so far:
+> **Status: v0.5.2, early development.** Done so far:
 >
 > - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
@@ -16,7 +16,9 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 > - SIP: endpoints, carrier trunks, DID numbers and the Asterisk configuration, applied from the panel
 >   with automatic rollback, and a SIP/RTP firewall opened only to trunk and client networks.
 > - The panel is tested on desktop Chrome, Firefox and Safari, and on Android and iPhone screen sizes.
-> - Call control, recording, IVR, WhatsApp calling and AI are later phases.
+> - Calls: live call list with hangup, hold, mute, DTMF, transfer, conference and merge; recording with a
+>   consent notice, retention and step-up playback; call history and CDR records from Asterisk.
+> - WebRTC, mobile push, IVR, WhatsApp calling and AI are later phases.
 >
 > See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for the exact status of every requirement.
 

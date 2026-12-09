@@ -20,6 +20,8 @@ import { formatNumber, inboundForms, type Codec, type NumberFormat, type Operato
 
 export const SIP_REALM = 'betazen';
 export const TRANSPORT_PORT = 5060;
+/** ARI Stasis application the call runtime registers (contract with call-runtime.ts and bz-helper). */
+export const STASIS_APP = 'bz-calls';
 
 export interface RenderEndpoint {
   username: string;
@@ -55,6 +57,11 @@ export interface RenderInput {
   revision: number;
   endpoints: RenderEndpoint[];
   trunks: RenderTrunk[];
+  /**
+   * 'controlled' routes calls into the ARI Stasis app bz-calls (with a direct Dial fallback for internal and
+   * inbound calls); 'direct' is the Phase 6 output, byte for byte. Default 'direct'.
+   */
+  callRuntime?: 'controlled' | 'direct';
 }
 
 export interface RenderedConfig {
@@ -203,8 +210,21 @@ function destExpr(f: NumberFormat): string {
   }
 }
 
+/** Dial an endpoint: plain Dial, or Stasis first with the same Dial as the fallback (label `direct`). */
+function dialEndpoint(username: string, controlled: boolean): string[] {
+  if (!controlled) return [` same => n,Dial(PJSIP/${username},30)`, ' same => n,Hangup()'];
+  return [
+    ` same => n,Stasis(${STASIS_APP},ep,${username})`,
+    ' same => n,GotoIf($["${STASISSTATUS}" = "FAILED"]?direct)',
+    ' same => n,Hangup()',
+    ` same => n(direct),Dial(PJSIP/${username},30)`,
+    ' same => n,Hangup()',
+  ];
+}
+
 function renderDialplan(input: RenderInput): string {
   const L: string[] = header('dialplan', input.revision);
+  const controlled = input.callRuntime === 'controlled';
   const trunkByName = new Map(input.trunks.map((t) => [t.name, t]));
 
   // Channel limit shared by inbound and outbound calls of a trunk. ARG1 trunk, ARG2 limit.
@@ -221,7 +241,7 @@ function renderDialplan(input: RenderInput): string {
   // Internal numbers: every enabled endpoint, plus the echo test.
   L.push('[bz-internal]', 'exten => 600,1,Answer()', ' same => n,Echo()', ' same => n,Hangup()');
   for (const e of input.endpoints) {
-    L.push(`exten => ${e.extension},1,NoOp(BetaZen internal call to ${e.extension})`, ` same => n,Dial(PJSIP/${e.username},30)`, ' same => n,Hangup()');
+    L.push(`exten => ${e.extension},1,NoOp(BetaZen internal call to ${e.extension})`, ...dialEndpoint(e.username, controlled));
   }
   L.push('');
 
@@ -233,8 +253,9 @@ function renderDialplan(input: RenderInput): string {
       ...(t.numberFormat === 'national' || t.numberFormat === 'national0'
         ? [' same => n,GotoIf($["${BZ_DEST:0:3}" != "+91"]?reject)']
         : []),
-      ` same => n,Dial(PJSIP/${destExpr(t.numberFormat)}@trunk-${t.name},60)`,
-      ' same => n,Hangup()',
+      ...(controlled
+        ? [` same => n,Stasis(${STASIS_APP},out,${t.name},\${BZ_DEST})`, ' same => n,Hangup(34)']
+        : [` same => n,Dial(PJSIP/${destExpr(t.numberFormat)}@trunk-${t.name},60)`, ' same => n,Hangup()']),
       ' same => n(reject),Hangup(21)',
       '',
     );
@@ -273,7 +294,7 @@ function renderDialplan(input: RenderInput): string {
         seen.add(form);
         L.push(`exten => ${form},1,NoOp(BetaZen DID ${d.e164}${d.label ? ` (${d.label})` : ''})`);
         if (d.endpointUsername) {
-          L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ` same => n,Dial(PJSIP/${d.endpointUsername},30)`, ' same => n,Hangup()');
+          L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ...dialEndpoint(d.endpointUsername, controlled));
         } else {
           L.push(' same => n,Hangup(21)');
         }
