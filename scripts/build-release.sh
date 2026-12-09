@@ -15,6 +15,14 @@ echo "Building $NAME (commit $COMMIT${DIRTY:+, uncommitted changes})"
 npm run build --workspace @betazen/api >/dev/null
 npm run build --workspace @betazen/admin-web >/dev/null
 
+# Scripts edited on Windows can carry CRLF line endings even though git stores them as LF;
+# bash on the server then fails on the first line. Refuse to package them.
+for f in install.sh deploy/bz-helper; do
+  if [ "$(tr -cd '\r' < "$f" | wc -c)" -ne 0 ]; then
+    echo "refusing to package: $f has CRLF line endings (fix: sed -i 's/\r\$//' $f)" >&2; exit 1
+  fi
+done
+
 rm -rf "$OUT" "dist-release/$NAME.tar.gz"
 mkdir -p "$OUT/release/apps/api" "$OUT/release/apps/admin-web"
 cp install.sh "$OUT/install.sh"
