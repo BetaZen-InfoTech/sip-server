@@ -63,9 +63,13 @@ export async function ariStatus(runtimeEnvFile: string, timeoutMs = 3000): Promi
   const headers = { authorization: `Basic ${Buffer.from(`${env.ARI_USER}:${env.ARI_PASSWORD}`).toString('base64')}` };
   try {
     const info = await fetch(`${base}/asterisk/info?only=system`, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (!info.ok) return { reachable: false, error: `ARI responded ${info.status}` };
+    if (!info.ok) {
+      await info.body?.cancel().catch(() => undefined);
+      return { reachable: false, error: `ARI responded ${info.status}` };
+    }
     const body = (await info.json()) as { system?: { version?: string } };
     const ch = await fetch(`${base}/channels`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (!ch.ok) await ch.body?.cancel().catch(() => undefined);
     const channels = ch.ok ? ((await ch.json()) as unknown[]) : null;
     return {
       reachable: true,

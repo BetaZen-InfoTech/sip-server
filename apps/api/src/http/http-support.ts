@@ -2,6 +2,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@n
 import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
+import { clientKey } from '../security/login-throttle';
 import { AuthError, type AuthErrorCode, type RequestMeta } from '../auth/owner-auth.service';
 import type { SessionInfo } from '../auth/owner-auth.service';
 
@@ -122,9 +123,12 @@ export function jsonOnlyMiddleware(req: Request, _res: Response, next: NextFunct
   next();
 }
 
+const MAX_LIMITER_KEYS = 50_000;
+
 /** Fixed-window per-IP rate limiter (single process, in memory). */
 export class RateLimiter {
   private readonly hits = new Map<string, { count: number; resetAt: number }>();
+  private lastSweep = 0;
   constructor(
     private readonly limit: number,
     private readonly windowMs: number,
@@ -134,11 +138,14 @@ export class RateLimiter {
   /** Returns seconds to wait, or 0 when the request is allowed. */
   check(key: string): number {
     const t = this.now();
-    if (this.hits.size > 10_000) {
+    // Sweep at most once per window, and never let the map grow past the cap.
+    if (this.hits.size > 10_000 && t - this.lastSweep >= Math.min(this.windowMs, 1000)) {
+      this.lastSweep = t;
       for (const [k, v] of this.hits) if (v.resetAt <= t) this.hits.delete(k);
     }
     const entry = this.hits.get(key);
     if (!entry || entry.resetAt <= t) {
+      if (!entry && this.hits.size >= MAX_LIMITER_KEYS) return Math.ceil(this.windowMs / 1000);
       this.hits.set(key, { count: 1, resetAt: t + this.windowMs });
       return 0;
     }
@@ -148,7 +155,7 @@ export class RateLimiter {
 
   middleware(prefix: string) {
     return (req: Request, res: Response, next: NextFunction) => {
-      const wait = this.check(`${prefix}:${req.ip}`);
+      const wait = this.check(`${prefix}:${clientKey(req.ip)}`);
       if (wait > 0) {
         res.setHeader('Retry-After', String(wait));
         next(new ApiError(429, 'rate_limited', 'too many requests'));

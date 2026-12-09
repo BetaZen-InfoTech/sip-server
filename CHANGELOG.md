@@ -2,6 +2,82 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.5.1] - 2026-12-09
+
+Whole-product audit of phases 1–6 by five reviewers (one security review), each finding checked against the code by a second reviewer. 48 findings were confirmed and 40 fixed; the 8 still open are listed at the end. A live test of the SIP layer on the real server also found two bugs.
+
+### Fixed: security
+- **Sign-in lockout bypass.** The lockout was checked only when sign-in started. The email-code and authenticator steps kept accepting guesses on an open challenge even after the owner was locked out. Both steps now honour the IP and owner lock, and each challenge accepts at most 5 authenticator guesses.
+- **Rotating the master key broke recovery codes and every application client secret.** Their HMAC keys were derived from the current key. They are now derived from the first key in the keyring, so rotation leaves them valid.
+- **Step-up re-authentication added** for:
+  - changing an application's scopes or number mapping, and activating an application;
+  - creating a SIP endpoint, or widening its outbound calling (trunk, prefixes, re-enabling it);
+  - creating, editing or deleting DID numbers.
+- An application that is not yet active gets no API scopes.
+- A malformed Basic auth header caused a 500; it now gets 401 `invalid_client`.
+- **Rate limiting** treats an IPv6 /64 as one client, unwraps IPv4-mapped addresses, and refuses new keys above 50,000 so memory stays bounded.
+- Webhook URLs are written to the audit log with the query string and credentials masked.
+- **Production configuration** refuses:
+  - non-loopback listen addresses for the API;
+  - MongoDB connection strings that disable certificate checks (the admin URI is checked too).
+- **The SIP/RTP firewall step fails** when ufw is missing or inactive. It used to only warn, which left SIP open.
+- HSTS was dropped by nginx header inheritance. It is now a snippet that every location includes.
+
+### Fixed: reliability and data safety
+- **Asterisk apply rolls back on Asterisk parse errors.** Asterisk keeps the old object in memory when a new definition fails to parse, so the "endpoint is loaded" check passed and the broken file stayed on disk. The helper now also reads the errors Asterisk logged during the reload. Found by the live test.
+- **Asterisk apply runs the firewall step first.** A firewall failure now leaves Asterisk unchanged, so the recorded revision always matches what is running.
+- **Installer:**
+  - It ufw-allows the SSH port(s) `sshd` actually uses. A hard-coded port 22 could lock the owner out.
+  - A first run that stopped during package installation can be resumed.
+  - The MongoDB root password is saved before the user is created, so an interrupted run cannot lose it.
+  - A fresh install refuses to reconfigure an existing, stopped MongoDB or Redis.
+  - Certificates can be expanded with new hostnames (`--expand`).
+  - Recordings move to `/var/spool/asterisk/recordings`, a path Asterisk can reach.
+  - The API's only writable directory is `/var/log/betazen-sip/api`. It is created on every run, so upgraded servers get it too.
+- **Jobs:**
+  - A failed audit write no longer leaves the one-job lock held.
+  - The final status write is retried.
+  - The agent's run chain can no longer end without a result.
+  - Oversized agent requests are dropped once instead of growing a buffer.
+  - The agent waits up to 60 s for running work on shutdown.
+- A failed trunk update no longer leaves an orphan secret in the vault. Domain updates read inside their transaction.
+- Migration `0004_ttl_cleanup`: sign-in challenges, one-time codes, console tokens and throttle counters expire after one day; DNS check history after 90 days.
+
+### Fixed: admin panel
+- **Phones:**
+  - Pages no longer scroll sideways: grids, the credentials, delivery-log and DNS tables, and long job lines were fixed.
+  - The menu opens with a button and closes with Escape.
+  - The owner's email is shown on small screens.
+- **Confirmations** before:
+  - stopping the hostnames;
+  - revoking a credential;
+  - deleting a webhook;
+  - disabling or deleting an application;
+  - signing out sessions;
+  - regenerating recovery codes;
+  - every SIP delete, rotate and apply.
+- **Loading, error and Retry states** on the Domains, Applications, Jobs and Sessions pages. Job logs stop polling on errors.
+- **Step-up dialog:**
+  - Cancel no longer leaves the action hanging.
+  - Concurrent actions share one prompt.
+  - Escape closes it.
+- **Smaller fixes:**
+  - Credential creation cannot be submitted twice.
+  - Audit rows open with the keyboard, and stale filter results are dropped.
+  - Zone file downloads show an error instead of navigating away.
+  - Progress bars are announced to screen readers.
+
+### Added
+- **Browser tests on five platforms:** desktop Chrome, Firefox and Safari (WebKit), Android (Pixel 7) and iPhone 14 screens. `scripts/e2e-all.sh` runs each one against a fresh local server. The suite fails if any page scrolls sideways.
+- `scripts/build-release.sh` refuses to package `install.sh` or `bz-helper` with Windows (CRLF) line endings: such a release could not start on the server.
+
+### Still open (from the audit)
+- A job interrupted by an API restart is marked failed while the agent may still be finishing it. This needs a status query in the agent protocol.
+- Anyone who can reach the sign-in page can lock the owner out for 15 minutes. This is by design: the admin hostname is meant to sit behind the VPN.
+- Installer signature verification (INS-11) needs a signing key and release hosting.
+- `--upgrade`, `--repair`, `--rollback` and `--uninstall` modes, and a backup before migrations.
+- Form errors are shown in a banner, not next to each field. The step-up dialog has no focus trap. The SIP page has no per-button busy states.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

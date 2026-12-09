@@ -123,17 +123,25 @@ export class JobService {
       if (isDuplicateKey(err)) throw new JobError('busy', 'another privileged job is still running');
       throw err;
     }
-    await this.audit.append({
-      actorType: 'owner',
-      actorId,
-      action: 'job.requested',
-      result: 'success',
-      ip: meta.ip,
-      requestId: meta.requestId,
-      targetType: 'privileged_job',
-      targetId: job._id,
-      details: { op, params: job.params },
-    });
+    try {
+      await this.audit.append({
+        actorType: 'owner',
+        actorId,
+        action: 'job.requested',
+        result: 'success',
+        ip: meta.ip,
+        requestId: meta.requestId,
+        targetType: 'privileged_job',
+        targetId: job._id,
+        details: { op, params: job.params },
+      });
+    } catch (err) {
+      // Nothing will run this job, so it must not keep holding the global lock.
+      await this.col()
+        .updateOne({ _id: job._id }, { $set: { status: 'failed', finished_at: this.now(), error: 'could not record the request in the audit log' }, $unset: { active_lock: '' } })
+        .catch(() => undefined);
+      throw err;
+    }
     void this.execute(job, actorId, payload);
     return job;
   }
@@ -193,12 +201,18 @@ export class JobService {
         details: { op: job.op, requestedBy: actorId, exitCode, error },
       })
       .catch(() => undefined);
-    await this.col()
-      .updateOne(
-        { _id: job._id },
-        { $set: { status: ok ? 'succeeded' : 'failed', finished_at: finishedAt, exit_code: exitCode, error }, $unset: { active_lock: '' } },
-      )
-      .catch(() => undefined);
+    // The lock must not outlive the job: retry the final write a few times before giving up.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await this.col().updateOne(
+          { _id: job._id },
+          { $set: { status: ok ? 'succeeded' : 'failed', finished_at: finishedAt, exit_code: exitCode, error }, $unset: { active_lock: '' } },
+        );
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
+      }
+    }
   }
 
   async list(limit = 30) {

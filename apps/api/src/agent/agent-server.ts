@@ -21,11 +21,12 @@ export interface AgentOptions {
 
 const MAX_LINE = 1000;
 /** One request line; generated configuration files travel in it (see PAYLOAD_SCHEMAS in ops.ts). */
-const MAX_REQUEST = 5 * 1024 * 1024;
+const MAX_REQUEST = 12 * 1024 * 1024;
 
 export class AgentServer {
   private server: Server | null = null;
   private busy = false;
+  private readonly sockets = new Set<Socket>();
 
   constructor(private readonly opts: AgentOptions) {}
 
@@ -48,11 +49,24 @@ export class AgentServer {
     this.log(`agent listening on ${path}`);
   }
 
-  async close(): Promise<void> {
-    await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+  /** Stops accepting connections, then waits up to `graceMs` for the running job before dropping its sockets. */
+  async close(graceMs = 60_000): Promise<void> {
+    await new Promise<void>((resolve) => {
+      if (!this.server) return resolve();
+      const timer = setTimeout(() => {
+        for (const sock of this.sockets) sock.destroy();
+      }, graceMs);
+      timer.unref();
+      this.server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
   }
 
   private handle(socket: Socket) {
+    this.sockets.add(socket);
+    socket.on('close', () => this.sockets.delete(socket));
     socket.setEncoding('utf8');
     let buf = '';
     let started = false;
@@ -67,10 +81,17 @@ export class AgentServer {
       if (!started) socket.destroy();
     });
     socket.on('error', () => undefined);
+    let overflowed = false;
     socket.on('data', (chunk: string) => {
-      if (started) return;
+      if (started || overflowed) return;
       buf += chunk;
-      if (buf.length > MAX_REQUEST) return reject('request too large');
+      if (Buffer.byteLength(buf, 'utf8') > MAX_REQUEST) {
+        overflowed = true;
+        buf = '';
+        send({ type: 'rejected', error: 'request too large' });
+        socket.destroy();
+        return;
+      }
       const nl = buf.indexOf('\n');
       if (nl < 0) return;
       started = true;
@@ -96,6 +117,10 @@ export class AgentServer {
         .then((r) => {
           this.log(`job ${req.id} ${req.op} ${r.ok ? 'succeeded' : 'failed'} (exit ${r.exitCode})`);
           send({ type: 'done', ...r });
+        })
+        .catch((err: unknown) => {
+          this.log(`job ${req.id} ${req.op} crashed: ${err instanceof Error ? err.message : String(err)}`);
+          send({ type: 'done', ok: false, exitCode: null, error: 'internal error in the agent' });
         })
         .finally(() => {
           this.busy = false;

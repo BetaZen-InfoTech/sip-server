@@ -5,6 +5,13 @@ import { defineConfig, devices } from '@playwright/test';
  * Remote: E2E_BASE_URL=https://<server-ip> E2E_TOKEN_CMD='ssh root@<ip> betazen-sip {cmd}' npx playwright test -c e2e
  */
 const remote = !!process.env.E2E_BASE_URL;
+/**
+ * The local harness is plain http on 127.0.0.1 and normally sets Secure (__Host-) cookies, which Chromium and
+ * Firefox accept for loopback. WebKit refuses Secure cookies over http, so when a run includes a WebKit project
+ * the harness (test-only, never deployed) issues non-Secure cookies. Override with E2E_COOKIE_SECURE=true|false.
+ */
+const webkitRun = process.argv.some((a) => /webkit|mobile-safari/.test(a)) || !process.argv.some((a) => /--project/.test(a));
+const cookieSecure = process.env.E2E_COOKIE_SECURE ?? (webkitRun ? 'false' : 'true');
 
 export default defineConfig({
   testDir: '.',
@@ -19,8 +26,14 @@ export default defineConfig({
     ignoreHTTPSErrors: remote, // the server uses a self-signed certificate until a domain is configured
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    ...devices['Desktop Chrome'],
   },
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+    { name: 'mobile-chrome', use: { ...devices['Pixel 7'] } },
+    { name: 'mobile-safari', use: { ...devices['iPhone 14'] } },
+  ],
   webServer: remote
     ? undefined
     : {
@@ -30,5 +43,6 @@ export default defineConfig({
         reuseExistingServer: false,
         timeout: 60_000,
         stdout: 'pipe',
+        env: { ...(process.env as Record<string, string>), E2E_COOKIE_SECURE: cookieSecure },
       },
 });

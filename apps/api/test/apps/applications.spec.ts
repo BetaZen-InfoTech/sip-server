@@ -84,10 +84,13 @@ describe('applications, credentials and tokens (blueprint §16)', () => {
 
     const t = await apps.issueToken(cred.clientId, cred.clientSecret, ['calls:read']);
     expect(t).toMatchObject({ tokenType: 'Bearer', expiresIn: 3600, scope: 'calls:read' });
-    const who = await apps.authenticate(t.accessToken);
-    expect(who.app._id).toBe(app._id);
-    expect(who.scopes).toEqual(['calls:read']);
+    // Until the owner activates the application, its token identifies it but grants no scopes.
+    const before = await apps.authenticate(t.accessToken);
+    expect(before.app._id).toBe(app._id);
+    expect(before.scopes).toEqual([]);
     expect((await apps.get(app._id)).status).toBe('tested');
+    await apps.setStatus(app._id, 'active', 'o');
+    expect((await apps.authenticate(t.accessToken)).scopes).toEqual(['calls:read']);
 
     // Expiry is enforced by time, not only by the TTL index.
     now = new Date(now.getTime() + 3601_000);

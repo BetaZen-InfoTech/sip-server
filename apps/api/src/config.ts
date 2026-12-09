@@ -58,7 +58,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (!cfg.MONGODB_URI && !cfg.BETAZEN_DEV_MONGODB) {
     throw new Error('MONGODB_URI is required');
   }
-  if (cfg.NODE_ENV === 'production' && cfg.MONGODB_URI) assertSafeMongoUri(cfg.MONGODB_URI);
+  if (cfg.NODE_ENV === 'production') {
+    // Both listeners sit behind Nginx (and the VPN restriction): never reachable on a public interface.
+    for (const [name, host] of [['ADMIN_LISTEN_HOST', cfg.ADMIN_LISTEN_HOST], ['PUBLIC_LISTEN_HOST', cfg.PUBLIC_LISTEN_HOST]] as const) {
+      if (!/^(127\.\d+\.\d+\.\d+|::1|\[::1\]|localhost)$/i.test(host)) throw new Error(`${name} must be a loopback address in production (found a non-loopback value)`);
+    }
+    if (cfg.MONGODB_URI) assertSafeMongoUri(cfg.MONGODB_URI);
+    if (cfg.MONGODB_ADMIN_URI) assertSafeMongoUri(cfg.MONGODB_ADMIN_URI);
+  }
   return cfg;
 }
 
@@ -71,7 +78,11 @@ const LOOPBACK_HOST = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?$/i;
 export function assertSafeMongoUri(uri: string): void {
   if (uri.startsWith('mongodb+srv://')) {
     if (/[?&](tls|ssl)=false\b/i.test(uri)) throw new Error('MONGODB_URI: TLS must not be disabled for a remote MongoDB');
+    if (/[?&](tlsInsecure|tlsAllowInvalidCertificates|tlsAllowInvalidHostnames)=true\b/i.test(uri)) throw new Error('MONGODB_URI: certificate verification must not be disabled');
     return;
+  }
+  if (/[?&](tlsInsecure|tlsAllowInvalidCertificates|tlsAllowInvalidHostnames)=true\b|[?&]sslValidate=false\b/i.test(uri)) {
+    throw new Error('MONGODB_URI: certificate verification must not be disabled');
   }
   const m = /^mongodb:\/\/(?:[^@/]*@)?([^/?]+)/.exec(uri);
   const hosts = (m?.[1] ?? '').split(',');

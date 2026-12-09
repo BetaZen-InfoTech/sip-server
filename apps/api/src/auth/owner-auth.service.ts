@@ -22,6 +22,7 @@ export const AUTH_POLICY = {
   emailOtpMaxAttempts: 5,
   emailOtpResendCooldownMs: 60_000,
   emailOtpMaxSendsPerChallenge: 5,
+  secondFactorMaxAttemptsPerChallenge: 5,
   challengeTtlMs: 10 * 60_000,
   sessionIdleSeconds: 15 * 60,
   sessionAbsoluteMs: 8 * 60 * 60_000,
@@ -134,6 +135,8 @@ export interface ChallengeDoc {
   possession_verified_at: Date | null;
   second_factor_method: 'totp' | 'recovery_code' | 'webauthn' | null;
   second_factor_verified_at: Date | null;
+  /** Second-factor guesses made against this challenge (capped, SEC-13). */
+  second_factor_attempts?: number;
   expires_at: Date;
   consumed_at: Date | null;
   ip: string | null;
@@ -491,6 +494,12 @@ export class OwnerAuthService {
     }
   }
 
+  /** Refuses verification steps while the IP or owner bucket is locked (SEC-13). */
+  private async assertNotLocked(meta: RequestMeta): Promise<void> {
+    const lockedUntil = await this.throttle.lockedUntil([ipBucket(meta.ip), OWNER_BUCKET]);
+    if (lockedUntil) throw new AuthError('locked', 'too many failed attempts; try again later', lockedUntil);
+  }
+
   private async loadChallenge(tx: Tx, challengeToken: string): Promise<ChallengeDoc> {
     const c = await this.challenges.findOne(
       { token_hash: sha256Hex(challengeToken), consumed_at: null, expires_at: { $gt: this.now() } },
@@ -541,6 +550,7 @@ export class OwnerAuthService {
 
   /** Re-sends the email OTP (60 s cooldown, max sends per challenge). */
   async resendEmailOtp(challengeToken: string, meta: RequestMeta = {}): Promise<{ expiresAt: Date }> {
+    await this.assertNotLocked(meta);
     const { challengeId, email, purpose, otp } = await this.store.transaction(async (tx) => {
       const c = await this.loadChallenge(tx, challengeToken);
       if (c.possession_method !== 'email_otp') throw new AuthError('wrong_factor', 'this verification does not use email');
@@ -561,6 +571,7 @@ export class OwnerAuthService {
 
   /** Verifies the possession factor: email OTP, or console_login token before SMTP is active. */
   async verifyPossession(input: { challengeToken: string; code: string }, meta: RequestMeta = {}): Promise<ChallengeState> {
+    await this.assertNotLocked(meta);
     type Outcome = { challenge: ChallengeDoc; ok: true } | { challenge: ChallengeDoc; ok: false; error: AuthErrorCode };
     const outcome = await this.store.transaction<Outcome>(async (tx) => {
       const c = await this.loadChallenge(tx, input.challengeToken);
@@ -620,9 +631,20 @@ export class OwnerAuthService {
     input: { challengeToken: string; method: 'totp' | 'recovery_code'; code: string },
     meta: RequestMeta = {},
   ): Promise<ChallengeState> {
+    await this.assertNotLocked(meta);
     const outcome = await this.store.transaction(async (tx) => {
       const c = await this.loadChallenge(tx, input.challengeToken);
       if (c.second_factor_verified_at) return { challenge: c, ok: true };
+      // Every guess is counted atomically before it is checked; the challenge dies at the cap.
+      const counted = await this.challenges.findOneAndUpdate(
+        { _id: c._id, consumed_at: null, second_factor_attempts: { $not: { $gte: AUTH_POLICY.secondFactorMaxAttemptsPerChallenge } } },
+        { $inc: { second_factor_attempts: 1 } },
+        { session: tx, returnDocument: 'after' },
+      );
+      if (!counted) {
+        await this.challenges.updateOne({ _id: c._id, consumed_at: null }, { $set: { consumed_at: this.now() } }, { session: tx });
+        return { challenge: c, ok: false };
+      }
       const owner = (await this.getOwner(tx))!;
       const now = this.now();
       let ok = false;

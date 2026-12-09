@@ -351,4 +351,18 @@ export const MIGRATIONS: readonly Migration[] = [
       await db.collection('config_versions').createIndex({ kind: 1, revision: -1 }, { unique: true });
     },
   },
+  {
+    id: '0004_ttl_cleanup',
+    description: 'Expire short-lived auth documents, throttle counters and DNS check history',
+    async up(db) {
+      const ttl = (name: string, field: string, seconds: number) =>
+        db.collection(name).createIndex({ [field]: 1 }, { expireAfterSeconds: seconds, name: `ttl_${field}` });
+      // One day of grace after expiry keeps recent attempts available for investigation.
+      await ttl('auth_challenges', 'expires_at', 86_400);
+      await ttl('otp_challenges', 'expires_at', 86_400);
+      await ttl('console_tokens', 'expires_at', 86_400);
+      await ttl('login_throttle', 'window_start', 86_400);
+      await ttl('dns_checks', 'checked_at', 90 * 86_400);
+    },
+  },
 ];

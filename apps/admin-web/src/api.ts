@@ -47,6 +47,7 @@ export async function api<T>(
   }
   if (opts.background) headers['X-BZ-Background'] = '1';
   let res: Response;
+  let text: string;
   try {
     res = await fetch(`${BASE}${path}`, {
       method,
@@ -55,10 +56,10 @@ export async function api<T>(
       cache: 'no-store',
       body: hasBody ? JSON.stringify(body ?? {}) : undefined,
     });
+    text = await res.text(); // can reject too (e.g. the page is reloading and the request is cancelled mid-body)
   } catch {
     throw new ApiFailure(0, 'network_error', 'Cannot reach the server. Check your connection.');
   }
-  const text = await res.text();
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;

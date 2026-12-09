@@ -113,6 +113,23 @@ describe('SIP infrastructure over HTTP (endpoints, trunks, DIDs, configuration)'
     await auth(a().delete(`${P}/sip/endpoints/${id}`)).expect(404);
   });
 
+  it('endpoint creation, outbound widening and DID changes need a fresh step-up', async () => {
+    const trunkId = (await trunk().expect(201)).body.trunk.id;
+    const id = (await endpoint().expect(201)).body.endpoint.id;
+    now = new Date(now.getTime() + 6 * 60_000); // step-up window closed
+    const stale = async (r: request.Test) => expect((await r.expect(403)).body.error.code).toBe('step_up_required');
+    await stale(endpoint({ username: 'bob', extension: '1002' }));
+    await stale(auth(a().patch(`${P}/sip/endpoints/${id}`)).send({ outboundTrunkId: trunkId }));
+    await stale(auth(a().patch(`${P}/sip/endpoints/${id}`)).send({ allowedPrefixes: ['+91'] }));
+    await stale(auth(a().patch(`${P}/sip/endpoints/${id}`)).send({ enabled: true }));
+    await stale(auth(a().post(`${P}/sip/dids`)).send({ number: '+911234567890', trunkId }));
+    await stale(auth(a().patch(`${P}/sip/dids/${encodeURIComponent('+911234567890')}`)).send({ enabled: false }));
+    await stale(auth(a().delete(`${P}/sip/dids/${encodeURIComponent('+911234567890')}`)));
+    // Cosmetic edits and disabling stay free.
+    await auth(a().patch(`${P}/sip/endpoints/${id}`)).send({ displayName: 'Alice C' }).expect(200);
+    await auth(a().patch(`${P}/sip/endpoints/${id}`)).send({ enabled: false }).expect(200);
+  });
+
   it('trunks: step-up, secrets never returned, validation, in_use', async () => {
     const reg = await trunk({ name: 'reg-one', authMode: 'register', username: 'carrieruser', password: 'CarrierPass99', matchCidrs: [] }).expect(201);
     expect(reg.body.trunk).toMatchObject({ name: 'reg-one', authMode: 'register', hasPassword: true, username: 'carrieruser' });

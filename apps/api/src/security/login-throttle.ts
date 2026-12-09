@@ -13,8 +13,20 @@ export const THROTTLE_POLICY = {
   ownerMaxFailures: 25,
 } as const;
 
+/** Rate-limit key for an address: IPv4 as is, IPv6 reduced to its /64 (one routed subnet = one client). */
+export function clientKey(ip: string | undefined | null): string {
+  if (!ip) return 'unknown';
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (mapped) return mapped[1]!;
+  if (!ip.includes(':')) return ip;
+  const head = ip.split('::')[0] ?? '';
+  const groups = head ? head.split(':') : [];
+  while (groups.length < 4) groups.push('0');
+  return `${groups.slice(0, 4).map((g) => g.toLowerCase().padStart(4, '0')).join(':')}::/64`;
+}
+
 export function ipBucket(ip: string | undefined | null): string {
-  return `ip:${ip ?? 'unknown'}`;
+  return `ip:${clientKey(ip)}`;
 }
 export const OWNER_BUCKET = 'owner';
 

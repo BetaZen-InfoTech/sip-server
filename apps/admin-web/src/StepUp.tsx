@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiFailure, type Challenge } from './api';
 import { ChallengeSteps } from './auth/ChallengeSteps';
 import { ErrorNote, Spinner } from './ui';
@@ -15,20 +15,31 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const pending = useRef<{ resolve: () => void; reject: (e: unknown) => void } | null>(null);
+  // One shared in-flight verification: concurrent callers wait on the same dialog.
+  const pending = useRef<{ promise: Promise<void>; resolve: () => void; reject: (e: unknown) => void } | null>(null);
 
-  const verify = useCallback(async () => {
+  const verify = useCallback((): Promise<void> => {
+    if (pending.current) return pending.current.promise;
+    // Create and register the promise before any await, so Cancel can settle it at any time.
+    let resolve!: () => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const entry = { promise, resolve, reject };
+    pending.current = entry;
     setOpen(true);
     setError(null);
     setChallenge(null);
-    try {
-      setChallenge(await api<Challenge>('POST', '/auth/step-up/start'));
-    } catch (e) {
-      setError(e);
-    }
-    return new Promise<void>((resolve, reject) => {
-      pending.current = { resolve, reject };
-    });
+    api<Challenge>('POST', '/auth/step-up/start')
+      .then((c) => {
+        if (pending.current === entry) setChallenge(c);
+      })
+      .catch((e: unknown) => {
+        if (pending.current === entry) setError(e);
+      });
+    return promise;
   }, []);
 
   const run: Run = useCallback(
@@ -52,6 +63,15 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
     if (ok) p?.resolve();
     else p?.reject(new ApiFailure(403, 'step_up_cancelled', 'Verification was cancelled'));
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   return (
     <StepUpCtx.Provider value={run}>

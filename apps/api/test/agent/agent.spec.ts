@@ -41,22 +41,22 @@ describe('privileged agent (ADR-12)', () => {
     const files = { pjsip: '; pjsip \u00e9\n[transport-udp]\ntype = transport\n', dialplan: '[bz-internal]\nexten => 600,1,Answer()\n' };
     const params = (over: Record<string, unknown> = {}) => ({ revision: 4, sha256: { pjsip: sha(files.pjsip), dialplan: sha(files.dialplan) }, firewallCidrs: ['203.0.113.0/28', '198.51.100.7'], ...over });
 
-    it('asterisk.apply maps to the apply step (files on stdin) and the firewall step', () => {
+    it('asterisk.apply maps to the firewall step, then the apply step (files on stdin)', () => {
       const steps = helperSteps('asterisk.apply', params(), files);
       expect(steps).toEqual([
+        { argv: ['firewall-sip', '203.0.113.0/28', '198.51.100.7'] },
         {
           argv: ['asterisk-apply', '4', String(Buffer.byteLength(files.pjsip)), sha(files.pjsip), String(Buffer.byteLength(files.dialplan)), sha(files.dialplan)],
           stdin: files.pjsip + files.dialplan,
         },
-        { argv: ['firewall-sip', '203.0.113.0/28', '198.51.100.7'] },
       ]);
       // byte count is UTF-8 bytes, not characters
       expect(Buffer.byteLength(files.pjsip)).toBeGreaterThan(files.pjsip.length);
     });
 
     it('asterisk.apply with no networks clears the firewall list with "-" and deduplicates', () => {
-      expect(helperSteps('asterisk.apply', params({ firewallCidrs: [] }), files)[1]).toEqual({ argv: ['firewall-sip', '-'] });
-      expect(helperSteps('asterisk.apply', params({ firewallCidrs: ['10.0.0.0/8', '10.0.0.0/8'] }), files)[1]).toEqual({ argv: ['firewall-sip', '10.0.0.0/8'] });
+      expect(helperSteps('asterisk.apply', params({ firewallCidrs: [] }), files)[0]).toEqual({ argv: ['firewall-sip', '-'] });
+      expect(helperSteps('asterisk.apply', params({ firewallCidrs: ['10.0.0.0/8', '10.0.0.0/8'] }), files)[0]).toEqual({ argv: ['firewall-sip', '10.0.0.0/8'] });
     });
 
     it('asterisk.apply rejects a payload that does not match its hashes, or no payload', () => {
@@ -150,6 +150,17 @@ describe('privileged agent (ADR-12)', () => {
       expect(events.filter((e) => e.type === 'step')).toHaveLength(1);
     });
 
+    it('drops a client that sends more than the request limit, and keeps serving', async () => {
+      const sock = connect(path);
+      sock.on('error', () => undefined);
+      const closed = new Promise<void>((r) => sock.on('close', () => r()));
+      sock.write('x'.repeat(1024 * 1024));
+      for (let i = 0; i < 13 && !sock.destroyed; i++) sock.write('x'.repeat(1024 * 1024), () => undefined);
+      await closed;
+      const final = await new AgentClient(path).run(randomUUID(), 'tls.status', {}, () => undefined);
+      expect(final).toMatchObject({ type: 'done', ok: true });
+    });
+
     it('rejects malformed requests, unknown operations and bad parameters', async () => {
       expect(await raw(path, 'not json\n')).toEqual([{ type: 'rejected', error: 'malformed request' }]);
       expect(await raw(path, `${JSON.stringify({ v: 1, id: randomUUID(), op: 'shell.exec', params: { cmd: 'id' } })}\n`)).toEqual([
@@ -216,6 +227,17 @@ describe('privileged agent (ADR-12)', () => {
       expect(hook).toHaveBeenCalledTimes(1);
       const actions = (await db.col('audit_logs').find({}).sort({ _id: 1 }).toArray()).map((a) => `${a.action}:${a.result}`);
       expect(actions).toEqual(['job.requested:success', 'job.finished:success']);
+    });
+
+    it('a failed audit write releases the lock instead of leaving a job that never runs', async () => {
+      const failing = new AuditLog(db, () => new Date());
+      const spy = jest.spyOn(failing, 'append').mockRejectedValueOnce(new Error('mongo down'));
+      const j2 = new JobService(db, failing, new AgentClient(path), () => new Date());
+      await expect(j2.start('tls.status', {}, 'o')).rejects.toThrow('mongo down');
+      spy.mockRestore();
+      expect(await db.col('privileged_jobs').countDocuments({ active_lock: true })).toBe(0);
+      const ok = await j2.start('tls.status', {}, 'o');
+      expect((await j2.waitFor(ok._id)).status).toBe('succeeded');
     });
 
     it('allows one unfinished job at a time', async () => {

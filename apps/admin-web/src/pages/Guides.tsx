@@ -97,7 +97,7 @@ export function Guides() {
         description="Set up the domain and certificate, then connect your applications. Commands use this server's own address."
       />
       <DomainStatusBar tls={tls} onSetup={() => setId('dns')} />
-      <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[14rem_minmax(0,1fr)]">
         <nav className="card self-start p-2" aria-label="Guides">
           {GUIDES.map((g) => (
             <button

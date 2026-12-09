@@ -280,10 +280,10 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
     };
     try {
       if (editing) {
-        await api('PATCH', `/sip/endpoints/${editing.id}`, body);
+        await withStepUp(() => api('PATCH', `/sip/endpoints/${editing.id}`, body));
         cancelEdit();
       } else {
-        const r = await api<{ endpoint: SipEndpoint; password: string }>('POST', '/sip/endpoints', { username: form.username.trim(), ...body });
+        const r = await withStepUp(() => api<{ endpoint: SipEndpoint; password: string }>('POST', '/sip/endpoints', { username: form.username.trim(), ...body }));
         setSecret(r);
         setForm(EMPTY_ENDPOINT);
       }
@@ -298,7 +298,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
   async function toggle(ep: SipEndpoint) {
     setError(null);
     try {
-      await api('PATCH', `/sip/endpoints/${ep.id}`, { enabled: !ep.enabled });
+      await withStepUp(() => api('PATCH', `/sip/endpoints/${ep.id}`, { enabled: !ep.enabled }));
       await reload();
     } catch (err) {
       setError(err);
@@ -342,7 +342,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
           />
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm" data-testid="softphone-settings">
             <h3 className="font-medium">Softphone settings</h3>
-            <dl className="mt-2 grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
+            <dl className="mt-2 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1">
               <dt className="text-slate-500">Server</dt>
               <dd className="font-mono text-xs">{server ?? '(the server IP, or a SIP hostname from Domains & SSL)'}</dd>
               <dt className="text-slate-500">Port</dt>
@@ -429,7 +429,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
 
       <form onSubmit={submit} className="mt-6 border-t border-slate-100 pt-4">
         <h3 className="mb-3 text-sm font-medium">{editing ? `Edit ${editing.username}` : 'New endpoint'}</h3>
-        <div className="grid gap-x-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-4 md:grid-cols-3">
           <Field label="Endpoint username" hint="3-32 characters: a-z, 0-9, . - _ . Cannot be changed later.">
             <input className="input font-mono" value={form.username} onChange={(e) => set('username', e.target.value)} disabled={!!editing} required autoComplete="off" />
           </Field>
@@ -662,7 +662,7 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
       <form onSubmit={submit} className="mt-6 border-t border-slate-100 pt-4">
         <h3 className="mb-1 text-sm font-medium">{editing ? `Edit trunk ${editing.name}` : 'New trunk'}</h3>
         <p className="mb-3 text-xs text-slate-500">Fields marked "carrier" come from your operator's handoff sheet. Nothing here is preset for any operator.</p>
-        <div className="grid gap-x-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-4 md:grid-cols-3">
           <Field label="Trunk name" hint="Short label: a-z, 0-9, dash.">
             <input className="input font-mono" value={form.name} onChange={(e) => set('name', e.target.value)} required />
           </Field>
@@ -701,7 +701,7 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
           <textarea className="input font-mono" rows={2} value={form.matchCidrs} onChange={(e) => set('matchCidrs', e.target.value)} placeholder="192.0.2.0/24" />
         </Field>
         {form.authMode === 'register' && (
-          <div className="grid gap-x-4 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-x-4 md:grid-cols-3">
             <Field label="Carrier username" hint={`Carrier field. ${FROM_SHEET}`}>
               <input className="input font-mono" value={form.username} onChange={(e) => set('username', e.target.value)} required autoComplete="off" />
             </Field>
@@ -716,7 +716,7 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
             </Field>
           </div>
         )}
-        <div className="grid gap-x-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-x-4 md:grid-cols-3">
           <Field label="DTMF mode">
             <select className="input" value={form.dtmfMode} onChange={(e) => set('dtmfMode', e.target.value as TrunkForm['dtmfMode'])}>
               <option value="rfc4733">RFC 4733</option>
@@ -759,7 +759,7 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
 
 // ------------------------------------------------------------------ 4. DIDs
 
-function DidsSection({ data, reload }: SectionProps) {
+function DidsSection({ data, reload, withStepUp }: SectionProps) {
   const [number, setNumber] = useState('');
   const [trunkId, setTrunkId] = useState('');
   const [route, setRoute] = useState('');
@@ -792,8 +792,8 @@ function DidsSection({ data, reload }: SectionProps) {
     setError(null);
     const body = { trunkId, routeEndpointId: route || null, label: label.trim(), enabled };
     try {
-      if (editing) await api('PATCH', `/sip/dids/${encodeURIComponent(editing.number)}`, body);
-      else await api('POST', '/sip/dids', { number: number.trim(), ...body });
+      if (editing) await withStepUp(() => api('PATCH', `/sip/dids/${encodeURIComponent(editing.number)}`, body));
+      else await withStepUp(() => api('POST', '/sip/dids', { number: number.trim(), ...body }));
       reset();
       await reload();
     } catch (err) {
@@ -807,7 +807,7 @@ function DidsSection({ data, reload }: SectionProps) {
     if (!window.confirm(`Delete number ${d.number}? Calls to it are refused at the next apply.`)) return;
     setError(null);
     try {
-      await api('DELETE', `/sip/dids/${encodeURIComponent(d.number)}`);
+      await withStepUp(() => api('DELETE', `/sip/dids/${encodeURIComponent(d.number)}`));
       if (editing?.number === d.number) reset();
       await reload();
     } catch (err) {
@@ -868,7 +868,7 @@ function DidsSection({ data, reload }: SectionProps) {
 
       <form onSubmit={submit} className="mt-6 border-t border-slate-100 pt-4">
         <h3 className="mb-3 text-sm font-medium">{editing ? `Edit ${editing.number}` : 'New number'}</h3>
-        <div className="grid gap-x-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-x-4 md:grid-cols-4">
           <Field label="DID number (E.164)" hint="With country code, e.g. +919876543210. Cannot be changed later.">
             <input className="input font-mono" value={number} onChange={(e) => setNumber(e.target.value)} disabled={!!editing} required />
           </Field>

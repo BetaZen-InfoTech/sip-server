@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type DnsCheckResult, type DnsStatus, type DomainHost, type DomainsOverview, type Job, type TlsState } from '../api';
+import { api, ApiFailure, type DnsCheckResult, type DnsStatus, type DomainHost, type DomainsOverview, type Job, type TlsState } from '../api';
 import { useStepUp } from '../StepUp';
 import { Badge, CopyButton, ErrorNote, Field, PageHeader, Spinner, SubmitButton, formatTime } from '../ui';
 import { JobLog } from './Jobs';
@@ -161,6 +161,27 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
     .filter((h) => h.enabled && h.fqdn)
     .map((h) => `${h.role}=${h.fqdn}`)
     .join(',');
+  /** Fetches the zone file so a failure (expired session, no domain yet) shows here, not as a downloaded error page. */
+  async function downloadZone(format: string, filename: string) {
+    setError(null);
+    try {
+      const res = await fetch(`/admin/v1/domains/zone?format=${format}`, { credentials: 'same-origin' });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+        throw new ApiFailure(res.status, body.error?.code ?? 'download_failed', body.error?.message ?? 'The file could not be downloaded');
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof ApiFailure ? e : new ApiFailure(0, 'network_error', 'The file could not be downloaded'));
+    }
+  }
   const unsaved =
     !!data &&
     (typedBase !== (data.baseDomain ?? '') ||
@@ -171,14 +192,20 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
     <>
       <ErrorNote error={error} />
       {!data ? (
-        <Spinner className="h-6 w-6 text-slate-400" />
+        error ? (
+          <button className="btn btn-secondary" onClick={() => void load()}>
+            Retry
+          </button>
+        ) : (
+          <Spinner className="h-6 w-6 text-slate-400" />
+        )
       ) : (
         <div className="space-y-6">
           {/* ------------------------------------------------------------- step 1 */}
           <section className="card p-5">
             <h2 className="font-medium">1. Domain and server address</h2>
             <form onSubmit={save} className="mt-4">
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <Field label="Base domain" hint="Hostnames are created under it, e.g. sip-admin.<domain>. Your website and email records are not touched.">
                   <input className="input" value={base} onChange={(e) => setBase(e.target.value)} placeholder="your-domain.com" required />
                 </Field>
@@ -252,15 +279,17 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
               </div>
               {!unsaved && (
                 <div className="flex flex-wrap gap-2">
-                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=bind" download>
-                    BIND zone
-                  </a>
-                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=csv" download>
-                    CSV
-                  </a>
-                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=json" download>
-                    JSON
-                  </a>
+                  {(
+                    [
+                      ['bind', 'BIND zone', 'betazen-dns.zone'],
+                      ['csv', 'CSV', 'betazen-dns.csv'],
+                      ['json', 'JSON', 'betazen-dns.json'],
+                    ] as const
+                  ).map(([format, label, filename]) => (
+                    <button key={format} type="button" className="btn btn-secondary" onClick={() => void downloadZone(format, filename)}>
+                      {label}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -383,6 +412,7 @@ function CheckDetail({ check }: { check: DnsCheckResult }) {
             <span className="font-mono">{r.fqdn}</span>
             <Badge tone={dnsBadge(r.status, r.certReady).tone}>{dnsBadge(r.status, r.certReady).label}</Badge>
           </summary>
+          <div className="overflow-x-auto">
           <table className="mt-2 w-full text-xs">
             <thead className="text-left text-slate-500">
               <tr>
@@ -401,6 +431,7 @@ function CheckDetail({ check }: { check: DnsCheckResult }) {
               ))}
             </tbody>
           </table>
+          </div>
         </details>
       ))}
     </div>
@@ -465,6 +496,7 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
   }
 
   async function deactivate() {
+    if (!window.confirm('Stop serving the hostnames? The admin and API hostnames go offline; the panel stays reachable on the server IP address.')) return;
     setError(null);
     try {
       const r = await withStepUp(() => api<{ job: Job }>('POST', '/tls/deactivate'));
@@ -493,7 +525,7 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
     <section className="card p-5">
       <h2 className="font-medium">4. Trusted certificate (Let's Encrypt)</h2>
       <ErrorNote error={error} />
-      <div className="mt-2 grid gap-4 text-sm md:grid-cols-2">
+      <div className="mt-2 grid grid-cols-1 gap-4 text-sm md:grid-cols-2">
         <div className="rounded-lg bg-slate-50 p-3">
           <div className="text-xs font-medium uppercase text-slate-500">Server IP certificate</div>
           <div className="mt-1">

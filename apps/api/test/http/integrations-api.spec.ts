@@ -113,6 +113,10 @@ describe('domains, TLS jobs, applications and the public /v1 API over HTTP', () 
     const bad = await v1().post('/v1/auth/token').type('form').send({ grant_type: 'client_credentials', client_id: cred.body.clientId, client_secret: 'wrong' }).expect(401);
     expect(bad.body).toEqual({ error: 'invalid_client', error_description: 'invalid client credentials' });
 
+    const malformed = Buffer.from('%E0%A4%A:x').toString('base64');
+    const mal = await v1().post('/v1/auth/token').set('Authorization', `Basic ${malformed}`).type('form').send({ grant_type: 'client_credentials' }).expect(401);
+    expect(mal.body.error).toBe('invalid_client');
+
     const basic = Buffer.from(`${cred.body.clientId}:${cred.body.clientSecret}`).toString('base64');
     const tok = await v1().post('/v1/auth/token').set('Authorization', `Basic ${basic}`).type('form').send({ grant_type: 'client_credentials' }).expect(200);
     expect(tok.headers['cache-control']).toBe('no-store');

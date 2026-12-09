@@ -1,6 +1,6 @@
 {
   "name": "betazen-sip-controller",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "BetaZen SIP Controller - private single-server SIP infrastructure control plane",
   "license": "UNLICENSED",

@@ -129,6 +129,10 @@ export class ApplicationsController {
   @Patch(':id')
   async update(@Param('id') appId: string, @Body() body: unknown, @Req() req: AppRequest) {
     const input = parseBody(UpdateApp, body);
+    // Scopes and tenant mapping decide what the application's tokens can reach.
+    if ((input.scopes !== undefined || input.mapping !== undefined) && !this.ctx.auth.isStepUpFresh(req.ownerSession!)) {
+      throw new ApiError(403, 'step_up_required', 'confirm your identity again to continue');
+    }
     return appView(await this.ctx.apps.update(id(appId, 'application'), input, req.ownerSession!.ownerId, metaOf(req)).catch(mapErrors));
   }
 
@@ -136,6 +140,10 @@ export class ApplicationsController {
   @HttpCode(200)
   async status(@Param('id') appId: string, @Body() body: unknown, @Req() req: AppRequest) {
     const { status } = parseBody(SetStatus, body);
+    // Activating is the owner's approval step; disabling stays free as a protective action.
+    if (status === 'active' && !this.ctx.auth.isStepUpFresh(req.ownerSession!)) {
+      throw new ApiError(403, 'step_up_required', 'confirm your identity again to continue');
+    }
     return appView(await this.ctx.apps.setStatus(id(appId, 'application'), status, req.ownerSession!.ownerId, metaOf(req)).catch(mapErrors));
   }
 

@@ -103,6 +103,15 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
+
   async function signOut() {
     try {
       await api('POST', '/auth/logout');
@@ -144,12 +153,12 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
-          <button className="btn btn-secondary px-3 lg:hidden" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu">
+          <button className="btn btn-secondary px-3 lg:hidden" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu" aria-expanded={menuOpen} aria-controls="mobile-nav">
             ☰
           </button>
           <div className="hidden text-xs text-slate-500 sm:block">Session ends in {minutesLeft >= 60 ? `${Math.floor(minutesLeft / 60)}h ${minutesLeft % 60}m` : `${minutesLeft}m`} at the latest</div>
           <div className="flex items-center gap-3">
-            <span className="hidden text-sm text-slate-700 sm:inline" data-testid="owner-email">
+            <span className="max-w-[9rem] truncate text-sm text-slate-700 sm:max-w-xs" data-testid="owner-email">
               {state.session!.email}
             </span>
             <button className="btn btn-secondary" onClick={signOut}>
@@ -157,7 +166,11 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
             </button>
           </div>
         </header>
-        {menuOpen && <div className="bg-slate-900 p-4 lg:hidden">{nav}</div>}
+        {menuOpen && (
+          <div id="mobile-nav" className="bg-slate-900 p-4 lg:hidden">
+            {nav}
+          </div>
+        )}
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
           {page === 'overview' && <Overview />}
           {page === 'setup' && <Setup />}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type SessionRow } from '../api';
-import { Badge, ErrorNote, PageHeader, formatTime } from '../ui';
+import { Badge, ErrorNote, PageHeader, Spinner, formatTime } from '../ui';
 
 function describeAgent(ua: string | null): string {
   if (!ua) return 'Unknown device';
@@ -27,6 +27,9 @@ export function Sessions({ onSignedOut }: { onSignedOut: () => void }) {
   }, []);
 
   async function revoke(s: SessionRow) {
+    const what = `${describeAgent(s.userAgent)} (${s.ip ?? 'unknown IP'})`;
+    const msg = s.current ? `Sign out this browser (${what})? You will need to sign in again.` : `Sign out ${what}?`;
+    if (!window.confirm(msg)) return;
     setNotice(null);
     try {
       await api('POST', `/sessions/${s.id}/revoke`);
@@ -39,6 +42,7 @@ export function Sessions({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   async function revokeOthers() {
+    if (!window.confirm('Sign out every other session? Only this browser stays signed in.')) return;
     setNotice(null);
     try {
       const r = await api<{ revoked: number }>('POST', '/sessions/revoke-others');
@@ -74,6 +78,19 @@ export function Sessions({ onSignedOut }: { onSignedOut: () => void }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
+            {!rows && (
+              <tr>
+                <td className="px-5 py-4 text-sm text-slate-500" colSpan={5}>
+                  {error ? (
+                    <button className="btn btn-secondary" onClick={() => void load()}>
+                      Retry
+                    </button>
+                  ) : (
+                    <Spinner className="h-5 w-5" />
+                  )}
+                </td>
+              </tr>
+            )}
             {rows?.map((s) => (
               <tr key={s.id} data-testid="session-row">
                 <td className="px-5 py-3">
@@ -86,7 +103,11 @@ export function Sessions({ onSignedOut }: { onSignedOut: () => void }) {
                 <td className="px-5 py-3">{formatTime(s.createdAt)}</td>
                 <td className="px-5 py-3">{formatTime(s.lastSeenAt)}</td>
                 <td className="px-5 py-3 text-right">
-                  <button className="text-sm font-medium text-rose-700 hover:underline" onClick={() => void revoke(s)}>
+                  <button
+                    className="text-sm font-medium text-rose-700 hover:underline"
+                    aria-label={`Sign out ${describeAgent(s.userAgent)} (${s.ip ?? 'unknown IP'})${s.current ? ', this browser' : ''}`}
+                    onClick={() => void revoke(s)}
+                  >
                     Sign out
                   </button>
                 </td>

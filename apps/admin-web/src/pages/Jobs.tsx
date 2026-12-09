@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type Job } from '../api';
+import { api, ApiFailure, type Job } from '../api';
 import { Badge, ErrorNote, PageHeader, Spinner, formatTime } from '../ui';
 
 const OP_LABEL: Record<string, string> = {
@@ -25,6 +25,7 @@ export function JobLog({ id, onFinished }: { id: string; onFinished?: (j: Job) =
 
   useEffect(() => {
     let stop = false;
+    let failures = 0;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
@@ -37,9 +38,13 @@ export function JobLog({ id, onFinished }: { id: string; onFinished?: (j: Job) =
           return;
         }
       } catch (e) {
-        if (!stop) setError(e);
+        if (stop) return;
+        setError(e);
+        // A vanished job or a refused request will not fix itself: stop instead of hammering the API.
+        if (e instanceof ApiFailure && e.status >= 400 && e.status < 500 && e.status !== 429) return;
+        failures++;
       }
-      timer = setTimeout(poll, 1000);
+      timer = setTimeout(poll, Math.min(15_000, 1000 * 2 ** Math.min(failures, 4)));
     };
     void poll();
     return () => {
@@ -63,9 +68,9 @@ export function JobLog({ id, onFinished }: { id: string; onFinished?: (j: Job) =
         {job && (job.status === 'queued' || job.status === 'running') && <Spinner className="h-4 w-4 text-slate-400" />}
       </div>
       {job?.error && <p className="mt-2 text-sm text-rose-700">{job.error}</p>}
-      <div className="mt-2 max-h-80 overflow-y-auto rounded-lg bg-slate-900 p-3 font-mono text-xs leading-relaxed">
+      <div className="mt-2 max-h-80 overflow-y-auto rounded-lg bg-slate-900 p-3 font-mono text-xs break-words leading-relaxed">
         {(job?.output ?? []).map((o, i) => (
-          <div key={i} className={o.s === 'stderr' ? 'text-amber-300' : o.s === 'info' ? 'text-sky-300' : 'text-slate-100'}>
+          <div key={i} className={`whitespace-pre-wrap break-words ${o.s === 'stderr' ? 'text-amber-300' : o.s === 'info' ? 'text-sky-300' : 'text-slate-100'}`}>
             {o.l || ' '}
           </div>
         ))}
@@ -105,6 +110,13 @@ export function Jobs() {
         }
       />
       <ErrorNote error={error} />
+      {!jobs && (error ? (
+        <button className="btn btn-secondary" onClick={() => void load()}>
+          Retry
+        </button>
+      ) : (
+        <Spinner className="h-6 w-6 text-slate-400" />
+      ))}
       <div className="card divide-y divide-slate-100">
         {jobs?.length === 0 && <p className="p-5 text-sm text-slate-600">No jobs yet. They appear when you issue a certificate or change the web configuration.</p>}
         {jobs?.map((j) => (
@@ -116,7 +128,7 @@ export function Jobs() {
               </span>
               <JobStatusBadge status={j.status} />
             </button>
-            <p className="mt-1 font-mono text-xs text-slate-500">{JSON.stringify(j.params)}</p>
+            <p className="mt-1 break-all font-mono text-xs text-slate-500">{JSON.stringify(j.params)}</p>
             {j.error && open !== j.id && <p className="mt-1 text-sm text-rose-700">{j.error}</p>}
             {open === j.id && <JobLog id={j.id} onFinished={() => void load()} />}
           </div>

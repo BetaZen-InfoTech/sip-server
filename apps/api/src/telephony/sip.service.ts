@@ -440,6 +440,8 @@ export class SipService {
     try {
       await this.trunks().updateOne({ _id: id }, { $set: set });
     } catch (err) {
+      // A secret written for a trunk row that never got its secret_id would stay in the vault forever.
+      if (input.authMode === 'register' && password !== undefined && !replaceLater) await this.vault.delete(secretName).catch(() => undefined);
       if (isDuplicateKey(err)) throw new SipError('conflict', `trunk ${input.name} already exists`);
       throw err;
     }
@@ -747,7 +749,10 @@ export class SipService {
     const headers = { authorization: `Basic ${Buffer.from(`${env.ARI_USER}:${env.ARI_PASSWORD}`).toString('base64')}` };
     try {
       const res = await fetch(`${base}/endpoints/PJSIP`, { headers, signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) return { reachable: false, error: `ARI responded ${res.status}`, endpoints: [] };
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return { reachable: false, error: `ARI responded ${res.status}`, endpoints: [] };
+      }
       const body = z
         .array(z.object({ resource: z.string(), state: z.string().optional(), channel_ids: z.array(z.string()).optional() }).passthrough())
         .parse(await res.json());

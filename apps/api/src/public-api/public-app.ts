@@ -107,8 +107,12 @@ export class PublicController {
       const decoded = Buffer.from(basic[1]!, 'base64').toString('utf8');
       const i = decoded.indexOf(':');
       if (i > 0) {
-        clientId = decodeURIComponent(decoded.slice(0, i));
-        clientSecret = decodeURIComponent(decoded.slice(i + 1));
+        try {
+          clientId = decodeURIComponent(decoded.slice(0, i));
+          clientSecret = decodeURIComponent(decoded.slice(i + 1));
+        } catch {
+          return oauthError(401, 'invalid_client', 'client authentication required');
+        }
       }
     }
     if (!clientId || !clientSecret) return oauthError(401, 'invalid_client', 'client authentication required');

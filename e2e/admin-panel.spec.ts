@@ -87,11 +87,22 @@ async function snap(page: Page, name: string) {
 
 function watchConsole(page: Page): string[] {
   const problems: string[] = [];
+  const webkit = page.context().browser()?.browserType().name() === 'webkit';
   page.on('console', (m) => {
+    // Playwright's own injected helper stylesheet (used for its WebKit actionability/screenshot handling) is refused by
+    // the strict style-src and reported by WebKit at line 0. The app ships no inline styles and is clean on Chromium and
+    // Firefox, which report every violation; all other CSP violations are still failures on WebKit.
+    if (webkit && m.type() === 'error' && /Refused to apply a stylesheet/.test(m.text()) && m.location().lineNumber === 0) return;
     // 401/403/4xx responses the UI handles on purpose are logged by Chrome as resource errors; ignore those.
     if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) problems.push(m.text());
   });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  page.on('pageerror', (e) => {
+    // WebKit reports a same-origin API request that a reload cancels as "… due to access control checks", even
+    // though api() catches the rejection. A same-origin /admin/v1 request cannot fail a real CORS check, so only
+    // that exact WebKit message is ignored; every other page error is still a failure.
+    if (webkit && /\/admin\/v1\/\S* due to access control checks\.$/.test(e.message)) return;
+    problems.push(`pageerror: ${e.message}`);
+  });
   // A server error is a bug wherever it happens, even when the page hides it.
   page.on('response', (r) => {
     if (r.status() >= 500) problems.push(`HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
@@ -117,6 +128,13 @@ async function signIn(page: Page, secret: string, second: { recoveryCode?: strin
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
+/** Opens a page from the navigation; on phones the sidebar is behind the menu button. */
+async function openPage(page: Page, name: string) {
+  const menu = page.getByRole('button', { name: 'Menu' });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole('navigation').first().getByRole('link', { name, exact: true }).click();
+}
+
 // ------------------------------------------------------------------ the journey
 
 test.describe.serial('owner admin panel', () => {
@@ -125,6 +143,11 @@ test.describe.serial('owner admin panel', () => {
 
   test('first visit enrolls the owner with QR + TOTP and shows recovery codes once', async ({ page }) => {
     const problems = watchConsole(page);
+    // WebKit's cookie jar (as exposed by Playwright) does not report SameSite, so it is read from the Set-Cookie header.
+    const setCookies: string[] = [];
+    page.on('response', (r) => {
+      void r.headerValue('set-cookie').then((v) => v && setCookies.push(v)).catch(() => undefined);
+    });
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Set up this controller' })).toBeVisible();
     await snap(page, '01-enroll-token');
@@ -185,7 +208,7 @@ test.describe.serial('owner admin panel', () => {
     const cookies = await page.context().cookies();
     const session = cookies.find((c) => /bz_session$/.test(c.name))!;
     expect(session.httpOnly).toBe(true);
-    expect(session.sameSite).toBe('Strict');
+    expect(setCookies.find((c) => /bz_session=/.test(c)) ?? '').toMatch(/SameSite=Strict/i);
     expect(problems).toEqual([]);
   });
 
@@ -194,19 +217,19 @@ test.describe.serial('owner admin panel', () => {
     await page.goto('/');
     await signIn(page, secret);
 
-    await page.getByRole('link', { name: 'Setup Center' }).click();
+    await openPage(page, 'Setup Center');
     await expect(page.getByRole('heading', { name: 'Setup Center' })).toBeVisible();
     await expect(page.getByTestId('setup-owner.mfa')).toContainText('Done');
     await expect(page.getByTestId('setup-smtp.email_otp')).toContainText('Action required');
     await expect(page.getByTestId('setup-telephony.trunks')).toContainText('Not available yet');
     await snap(page, '05-setup');
 
-    await page.getByRole('link', { name: 'Sessions' }).click();
+    await openPage(page, 'Sessions');
     await expect(page.getByTestId('session-row').first()).toBeVisible();
     await expect(page.getByText('This browser')).toBeVisible();
     await snap(page, '06-sessions');
 
-    await page.getByRole('link', { name: 'Audit log' }).click();
+    await openPage(page, 'Audit log');
     await expect(page.getByTestId('audit-row').first()).toBeVisible();
     await page.getByLabel('Action filter').fill('auth.owner');
     // Append-only log: earlier enrollments/resets stay visible, newest first.
@@ -262,7 +285,8 @@ test.describe.serial('owner admin panel', () => {
     await signIn(page, secret);
     await ageMfa();
 
-    await page.getByRole('link', { name: 'Security' }).click();
+    await openPage(page, 'Security');
+    page.once('dialog', (d) => void d.accept()); // "Generate new recovery codes?" confirmation
     await page.getByRole('button', { name: 'Generate new recovery codes' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: "Confirm it's you" })).toBeVisible();
@@ -274,7 +298,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('recovery-codes').locator('li')).toHaveCount(10);
 
     // Session was rotated on step-up, and the panel keeps working.
-    await page.getByRole('link', { name: 'Overview' }).click();
+    await openPage(page, 'Overview');
     await expect(page.getByText('CPU load (1 / 5 / 15 min)')).toBeVisible();
     expect(problems).toEqual([]);
   });
@@ -285,7 +309,7 @@ test.describe.serial('owner admin panel', () => {
     await page.goto('/');
     await signIn(page, secret);
 
-    await page.getByRole('link', { name: 'Domains & SSL' }).click();
+    await openPage(page, 'Domains & SSL');
     await expect(page.getByRole('heading', { name: 'Domains & SSL' })).toBeVisible();
     // Before any domain is typed, the records are already listed: Name and Content do not depend on it.
     await expect(page.getByTestId('host-sip-admin')).toContainText('sip-admin.<your-domain>');
@@ -307,7 +331,7 @@ test.describe.serial('owner admin panel', () => {
     // Real DNS from wherever the API runs: the example names do not point here.
     await page.getByRole('button', { name: 'Check DNS now' }).click();
     await expect(page.getByTestId('host-sip-admin')).not.toContainText('Not checked', { timeout: 45_000 });
-    const [zone] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'BIND zone' }).click()]);
+    const [zone] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'BIND zone' }).click()]);
     expect(zone.suggestedFilename()).toBe('betazen-dns.zone');
     // Read-only privileged job: API (in its sandbox) → agent socket → sudo helper. On a server it
     // must succeed; the local harness has no agent, so there it ends as a failed job (not a 5xx).
@@ -318,7 +342,7 @@ test.describe.serial('owner admin panel', () => {
     await page.reload();
     await expect(page.getByTestId('host-sip-admin')).toContainText('sip-admin.example.com');
 
-    await page.getByRole('link', { name: 'Applications' }).click();
+    await openPage(page, 'Applications');
     await page.getByRole('button', { name: 'New application' }).click();
     await page.getByLabel('Name', { exact: true }).fill('Bizenly e2e');
     await page.getByLabel('Bizenly application ID').fill('bz-e2e-1');
@@ -341,7 +365,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByRole('button', { name: 'Activate' })).toHaveCount(0);
 
     // Without a trusted hostname the guides open on the live domain setup (same workflow as Domains & SSL).
-    await page.getByRole('link', { name: 'Integration guides' }).click();
+    await openPage(page, 'Integration guides');
     await expect(page.getByTestId('domain-status')).toContainText('No domain yet');
     await expect(page.getByTestId('host-sip-admin')).toContainText('203.0.114.10');
     await expect(page.getByRole('button', { name: 'Check DNS now' })).toBeVisible();
@@ -360,7 +384,7 @@ test.describe.serial('owner admin panel', () => {
     await guideNav.getByRole('button', { name: 'Verifying webhooks' }).click();
     await expect(page.getByText('Python (Flask)')).toBeVisible();
 
-    await page.getByRole('link', { name: 'Jobs' }).click();
+    await openPage(page, 'Jobs');
     await expect(page.getByRole('heading', { name: 'Privileged jobs' })).toBeVisible();
     // The inventory job from the domains page is listed; expanding it shows its full log.
     await page.getByRole('button', { name: /Certificate inventory/ }).first().click();
@@ -377,7 +401,7 @@ test.describe.serial('owner admin panel', () => {
     await page.goto('/');
     await signIn(page, secret);
 
-    await page.getByRole('link', { name: 'Domains & SSL' }).click();
+    await openPage(page, 'Domains & SSL');
     await page.getByLabel('Base domain').fill(base!);
     await page.getByLabel('Public IPv4 override (optional)').fill('');
     await page.getByRole('button', { name: 'Save' }).click();
@@ -396,11 +420,12 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByText('staging (not trusted)')).toBeVisible();
 
     // The guides know about it.
-    await page.getByRole('link', { name: 'Integration guides' }).click();
+    await openPage(page, 'Integration guides');
     await expect(page.getByTestId('domain-status')).toContainText('Staging certificate only');
 
     // And it can be removed again (also restores the server to IP-only).
-    await page.getByRole('link', { name: 'Domains & SSL' }).click();
+    await openPage(page, 'Domains & SSL');
+    page.once('dialog', (d) => void d.accept()); // confirmation
     await page.getByRole('button', { name: 'Stop serving hostnames' }).click();
     await expect(page.getByTestId('job-log')).toContainText(/succeeded|failed/, { timeout: 120_000 });
     await expect(page.getByTestId('job-log')).toContainText('succeeded');
@@ -415,7 +440,7 @@ test.describe.serial('owner admin panel', () => {
     await page.goto('/');
     await signIn(page, secret);
 
-    await page.getByRole('link', { name: 'SIP', exact: true }).click();
+    await openPage(page, 'SIP');
     await expect(page.getByRole('heading', { name: 'SIP', exact: true })).toBeVisible();
     await expect(page.getByTestId('sip-status')).toBeVisible();
 
@@ -472,15 +497,17 @@ test.describe.serial('owner admin panel', () => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    const nav = page.getByRole('navigation').first();
     for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Applications', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
-      await nav.getByRole('link', { name, exact: true }).click();
+      await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');
       await page.reload();
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');
       await expect(page.locator('[role="alert"].bg-rose-50'), `error banner on ${name}`).toHaveCount(0);
+      // No page may scroll sideways (phones): wide content must scroll inside its own container.
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow, `horizontal overflow on ${name}`).toBeLessThanOrEqual(1);
     }
     expect(problems).toEqual([]);
   });
@@ -497,11 +524,12 @@ test.describe.serial('owner admin panel', () => {
     await pb.goto('/');
     await signIn(pb, secret);
 
-    await pa.getByRole('link', { name: 'Sessions' }).click();
+    await openPage(pa, 'Sessions');
+    pa.once('dialog', (d) => void d.accept()); // confirmation
     await pa.getByRole('button', { name: 'Sign out all other sessions' }).click();
     await expect(pa.getByText(/other sessions? signed out/)).toBeVisible();
 
-    await pb.getByRole('link', { name: 'Setup Center' }).click();
+    await openPage(pb, 'Setup Center');
     await expect(pb.getByRole('heading', { name: 'Sign in' })).toBeVisible();
     await expect(pb.getByText('Your session ended. Please sign in again.')).toBeVisible();
     await a.close();

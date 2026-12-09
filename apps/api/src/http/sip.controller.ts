@@ -65,12 +65,17 @@ export class SipController {
   // ------------------------------------------------------------------ endpoints
 
   @Post('endpoints')
+  @RequireStepUp()
   async createEndpoint(@Body() body: unknown, @Req() req: AppRequest) {
     return this.created(this.sip.createEndpoint(body, req.ownerSession!.ownerId, metaOf(req)));
   }
 
   @Patch('endpoints/:id')
   async updateEndpoint(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const b = (body ?? {}) as Record<string, unknown>;
+    if (('outboundTrunkId' in b || 'allowedPrefixes' in b || b.enabled === true) && !this.ctx.auth.isStepUpFresh(req.ownerSession!)) {
+      throw new ApiError(403, 'step_up_required', 'confirm your identity again to continue');
+    }
     return this.sip.updateEndpoint(uuid(id), body, req.ownerSession!.ownerId, metaOf(req)).catch(sipErrorToApi);
   }
 
@@ -111,16 +116,19 @@ export class SipController {
   // ------------------------------------------------------------------ DIDs
 
   @Post('dids')
+  @RequireStepUp()
   async createDid(@Body() body: unknown, @Req() req: AppRequest) {
     return this.created(this.sip.createDid(body, req.ownerSession!.ownerId, metaOf(req)));
   }
 
   @Patch('dids/:number')
+  @RequireStepUp()
   async updateDid(@Param('number') number: string, @Body() body: unknown, @Req() req: AppRequest) {
     return this.sip.updateDid(number, body, req.ownerSession!.ownerId, metaOf(req)).catch(sipErrorToApi);
   }
 
   @Delete('dids/:number')
+  @RequireStepUp()
   @HttpCode(204)
   async deleteDid(@Param('number') number: string, @Req() req: AppRequest) {
     await this.sip.deleteDid(number, req.ownerSession!.ownerId, metaOf(req)).catch(sipErrorToApi);

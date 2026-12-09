@@ -20,7 +20,7 @@ function Meter({ used, total }: { used: number; total: number }) {
   const tone = pct >= 90 ? 'bg-rose-500' : pct >= 75 ? 'bg-amber-500' : 'bg-sky-500';
   return (
     <div className="mt-3">
-      <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+      <div className="h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Usage">
         <div className={`h-full ${tone} transition-all`} style={{ width: `${pct}%` }} />
       </div>
       <div className="mt-1 text-xs text-slate-500">
@@ -70,7 +70,7 @@ export function Overview() {
         !error && <div className="flex justify-center py-20 text-slate-400"><Spinner className="h-8 w-8" /></div>
       ) : (
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div className="card p-5">
               <div className="text-sm text-slate-500">Call engine</div>
               <div className="mt-1 text-lg font-semibold">{data.asterisk.reachable ? `Asterisk ${data.asterisk.version ?? ''}` : 'Unreachable'}</div>
@@ -107,7 +107,7 @@ export function Overview() {
             </div>
           </div>
 
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="card">
               <div className="border-b border-slate-200 px-5 py-3 font-medium">Services</div>
               <ul className="divide-y divide-slate-100">

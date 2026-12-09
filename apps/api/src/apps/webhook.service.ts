@@ -56,6 +56,17 @@ export function signWebhook(secret: string, timestamp: number, rawBody: string):
 
 const MAX_ENDPOINTS_PER_APP = 10;
 
+/** Audit-safe form of a webhook URL: scheme, host and path only (query strings and userinfo often carry secrets). */
+export function redactUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    const hasSecret = u.search !== '' || u.username !== '' || u.password !== '';
+    return `${u.protocol}//${u.host}${u.pathname}${hasSecret ? '?[REDACTED]' : ''}`;
+  } catch {
+    return '[invalid url]';
+  }
+}
+
 export class WebhookService {
   constructor(
     private readonly store: Store,
@@ -132,7 +143,7 @@ export class WebhookService {
           requestId: meta.requestId,
           targetType: 'webhook_endpoint',
           targetId: id,
-          details: { appId, url: input.url, events: input.events },
+          details: { appId, url: redactUrl(input.url), events: input.events },
         },
         tx,
       );
@@ -151,7 +162,7 @@ export class WebhookService {
     await this.store.transaction(async (tx) => {
       await this.endpoints().updateOne({ _id: id }, { $set: set }, { session: tx });
       await this.audit.append(
-        { actorType: 'owner', actorId, action: 'webhook.updated', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'webhook_endpoint', targetId: id, details: { appId, ...input } },
+        { actorType: 'owner', actorId, action: 'webhook.updated', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'webhook_endpoint', targetId: id, details: { appId, ...input, ...(input.url !== undefined ? { url: redactUrl(input.url) } : {}) } },
         tx,
       );
     });

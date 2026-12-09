@@ -11,6 +11,7 @@ export function Security() {
   const [busy, setBusy] = useState(false);
 
   async function regenerate() {
+    if (!window.confirm('Generate new recovery codes? All previous recovery codes stop working immediately.')) return;
     setBusy(true);
     setError(null);
     try {
@@ -27,7 +28,7 @@ export function Security() {
     <>
       <PageHeader title="Security" description="Owner sign-in factors." />
       <ErrorNote error={error} />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section className="card p-5">
           <h2 className="font-medium">Recovery codes</h2>
           <p className="mt-1 text-sm text-slate-600">

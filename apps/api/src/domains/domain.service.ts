@@ -167,8 +167,11 @@ export class DomainService {
     for (const role of Object.keys(input.hosts ?? {})) {
       if (!roleOf(role)) throw new DomainError('invalid_domain', `unknown role ${role}`);
     }
-    const existing = new Map((await this.hosts().find({}).toArray()).map((d) => [d._id, d]));
-    const previousBase = await this.baseDomain();
+    const now = this.now();
+    await this.store.transaction(async (tx) => {
+    const existing = new Map((await this.hosts().find({}, { session: tx }).toArray()).map((d) => [d._id, d]));
+    const prevBaseValue = (await this.settings().findOne({ _id: SETTING_BASE_DOMAIN }, { session: tx }))?.value;
+    const previousBase = typeof prevBaseValue === 'string' ? prevBaseValue : null;
     const planned = DOMAIN_ROLES.map((r) => {
       const o = input.hosts?.[r.role] ?? {};
       const prev = existing.get(r.role);
@@ -185,11 +188,9 @@ export class DomainService {
       seen.add(p.fqdn);
     }
     // A different server address makes every earlier DNS verdict meaningless.
-    const prevIp = (await this.settings().findOne({ _id: SETTING_PUBLIC_IPV4 }))?.value ?? null;
+    const prevIp = (await this.settings().findOne({ _id: SETTING_PUBLIC_IPV4 }, { session: tx }))?.value ?? null;
     const nextIp = input.publicIpv4 === null ? null : (input.publicIpv4 ?? prevIp);
     const ipChanged = nextIp !== prevIp;
-    const now = this.now();
-    await this.store.transaction(async (tx) => {
       await this.settings().updateOne(
         { _id: SETTING_BASE_DOMAIN },
         { $set: { value: base, updated_at: now, updated_by: actorId } },

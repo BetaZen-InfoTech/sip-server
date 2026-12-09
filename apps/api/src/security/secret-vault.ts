@@ -59,9 +59,15 @@ export async function loadKeyringFile(path: string): Promise<MasterKeyring> {
   return parseKeyring(await readFile(path, 'utf8'));
 }
 
-/** Derives a purpose-specific subkey (e.g. OTP HMAC key) from the current master key. */
+/**
+ * Derives a purpose-specific subkey for stored HMACs (recovery codes, application client
+ * secrets, OTPs) from the OLDEST key in the keyring. Rotation adds newer keys and makes them
+ * current, so the derived key, and every hash made with it, stays valid across rotation.
+ * (Keep the first key in the keyring for as long as such hashes exist.)
+ */
 export function deriveKey(keyring: MasterKeyring, purpose: string): Buffer {
-  const master = keyring.keys.get(keyring.current)!;
+  const oldest = Math.min(...keyring.keys.keys());
+  const master = keyring.keys.get(oldest)!;
   return Buffer.from(hkdfSync('sha256', master, 'betazen-sip-controller', purpose, 32));
 }
 

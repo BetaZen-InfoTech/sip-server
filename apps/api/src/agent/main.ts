@@ -21,6 +21,10 @@ async function main() {
   process.on('SIGINT', stop);
 }
 
+process.on('unhandledRejection', (err) => {
+  console.error(`unhandled rejection: ${err instanceof Error ? err.message : String(err)}`);
+});
+
 main().catch((err: unknown) => {
   console.error(`agent failed to start: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type AppCatalog, type AppKind, type Application, type ApplicationDetail, type Delivery, type WebhookEndpoint } from '../api';
 import { useStepUp } from '../StepUp';
 import { Badge, CodeBlock, ErrorNote, Field, PageHeader, SecretOnce, Spinner, SubmitButton, formatTime } from '../ui';
@@ -108,7 +108,7 @@ export function Applications() {
         title="Applications"
         description="Bizenly, WAapi and other apps use the voice platform through the /v1 API with their own scoped credentials. They never receive trunk passwords or server access."
         actions={
-          <button className="btn btn-primary" onClick={() => setCreating(true)}>
+          <button className="btn btn-primary" disabled={!catalog} onClick={() => setCreating(true)}>
             New application
           </button>
         }
@@ -126,9 +126,15 @@ export function Applications() {
         />
       )}
       {!apps ? (
-        <Spinner className="h-6 w-6 text-slate-400" />
+        error ? (
+          <button className="btn btn-secondary" onClick={() => void load()}>
+            Retry
+          </button>
+        ) : (
+          <Spinner className="h-6 w-6 text-slate-400" />
+        )
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[18rem_1fr]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
           <div className="card divide-y divide-slate-100 self-start">
             {apps.length === 0 && <p className="p-4 text-sm text-slate-600">No applications yet.</p>}
             {apps.map((a) => (
@@ -196,7 +202,7 @@ function CreateApp({ catalog, onCancel, onCreated }: { catalog: AppCatalog; onCa
     <form onSubmit={submit} className="card mb-6 p-5">
       <h2 className="mb-4 font-medium">Register an application</h2>
       <ErrorNote error={error} />
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Field label="Name">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={80} placeholder="Bizenly production" />
         </Field>
@@ -216,7 +222,7 @@ function CreateApp({ catalog, onCancel, onCreated }: { catalog: AppCatalog; onCa
           Integration guides).
         </p>
       )}
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {kind === 'custom' ? (
           <Field label="Mapping fields (key=value per line, optional)">
             <textarea className="input font-mono" rows={4} value={values.__custom ?? ''} onChange={(e) => setValues({ __custom: e.target.value })} placeholder="crmTenant=acme" />
@@ -242,7 +248,7 @@ function CreateApp({ catalog, onCancel, onCreated }: { catalog: AppCatalog; onCa
       </div>
       <fieldset className="mb-4">
         <legend className="label">Scopes</legend>
-        <div className="grid gap-1 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
           {catalog.scopes.map((s) => (
             <label key={s.scope} className="flex items-start gap-2 text-sm">
               <input
@@ -290,7 +296,12 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
     void load();
   }, [id]);
 
+  const [acting, setActing] = useState(false);
+  const actingRef = useRef(false);
   async function act(fn: () => Promise<unknown>) {
+    if (actingRef.current) return; // a double click must not repeat a credential or status change
+    actingRef.current = true;
+    setActing(true);
     setError(null);
     try {
       await fn();
@@ -298,10 +309,24 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
       onChanged();
     } catch (e) {
       setError(e);
+    } finally {
+      actingRef.current = false;
+      setActing(false);
     }
   }
 
-  if (!app) return error ? <ErrorNote error={error} /> : <Spinner className="h-6 w-6 text-slate-400" />;
+  if (!app) {
+    return error ? (
+      <div>
+        <ErrorNote error={error} />
+        <button className="btn btn-secondary" onClick={() => void load()}>
+          Retry
+        </button>
+      </div>
+    ) : (
+      <Spinner className="h-6 w-6 text-slate-400" />
+    );
+  }
   const apiBase = endpoint.url;
 
   return (
@@ -317,12 +342,18 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
           </div>
           <div className="flex flex-wrap gap-2">
             {app.status !== 'active' && (
-              <button className="btn btn-primary" onClick={() => void act(() => api('POST', `/applications/${id}/status`, { status: 'active' }))}>
+              <button className="btn btn-primary" disabled={acting} onClick={() => void act(() => withStepUp(() => api('POST', `/applications/${id}/status`, { status: 'active' })))}>
                 Activate
               </button>
             )}
             {app.status !== 'disabled' && (
-              <button className="btn btn-secondary" onClick={() => void act(() => api('POST', `/applications/${id}/status`, { status: 'disabled' }))}>
+              <button
+                className="btn btn-secondary"
+                disabled={acting}
+                onClick={() => {
+                  if (window.confirm(`Disable ${app.name}? Its tokens and credentials stop working until you activate it again.`)) void act(() => api('POST', `/applications/${id}/status`, { status: 'disabled' }));
+                }}
+              >
                 Disable
               </button>
             )}
@@ -339,7 +370,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
           </div>
         </div>
         <ErrorNote error={error} />
-        <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+        <dl className="mt-4 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
           {Object.entries(app.mapping).map(([k, v]) => (
             <div key={k}>
               <dt className="text-xs text-slate-500">{k}</dt>
@@ -364,6 +395,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
             <SecretOnce items={secret.items} notice={secret.notice} onDone={() => setSecret(null)} />
           </div>
         )}
+        <div className="overflow-x-auto">
         <table className="mt-3 w-full text-sm">
           <tbody className="divide-y divide-slate-100">
             {app.credentials.map((c) => (
@@ -375,7 +407,13 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
                 </td>
                 <td className="py-2 text-right">
                   {!c.revokedAt && (
-                    <button className="btn btn-secondary px-2 py-1 text-xs" onClick={() => void act(() => api('POST', `/applications/${id}/credentials/${c.id}/revoke`))}>
+                    <button
+                      className="btn btn-secondary px-2 py-1 text-xs"
+                      disabled={acting}
+                      onClick={() => {
+                        if (window.confirm(`Revoke credential ${c.clientId}? The application using it loses access immediately.`)) void act(() => api('POST', `/applications/${id}/credentials/${c.id}/revoke`));
+                      }}
+                    >
                       Revoke
                     </button>
                   )}
@@ -384,6 +422,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
             ))}
           </tbody>
         </table>
+        </div>
         <form
           className="mt-3 flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
@@ -396,7 +435,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
           }}
         >
           <input className="input max-w-xs" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (e.g. production)" aria-label="Credential label" />
-          <button className="btn btn-primary" type="submit">
+          <button className="btn btn-primary" type="submit" disabled={acting}>
             Create credential
           </button>
         </form>
@@ -432,13 +471,21 @@ function Webhooks({
   const [log, setLog] = useState<{ id: string; rows: Delivery[] } | null>(null);
   const [lastTest, setLastTest] = useState<Delivery | null>(null);
 
+  const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
   async function run(fn: () => Promise<unknown>) {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setRunning(true);
     setError(null);
     try {
       await fn();
       onChanged();
     } catch (e) {
       setError(e);
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
     }
   }
 
@@ -487,17 +534,18 @@ function Webhooks({
             </div>
             <div className="mt-1 text-xs text-slate-500">{h.events.join(', ')}</div>
             <div className="mt-2 flex flex-wrap gap-2">
-              <button className="btn btn-secondary px-2 py-1 text-xs" onClick={() => void run(async () => setLastTest(await api<Delivery>('POST', `/applications/${appId}/webhooks/${h.id}/test`)))}>
+              <button className="btn btn-secondary px-2 py-1 text-xs" disabled={running} onClick={() => void run(async () => setLastTest(await api<Delivery>('POST', `/applications/${appId}/webhooks/${h.id}/test`)))}>
                 Send test
               </button>
               <button className="btn btn-secondary px-2 py-1 text-xs" onClick={() => void showLog(h.id)}>
                 Delivery log
               </button>
-              <button className="btn btn-secondary px-2 py-1 text-xs" onClick={() => void run(() => api('PATCH', `/applications/${appId}/webhooks/${h.id}`, { enabled: !h.enabled }))}>
+              <button className="btn btn-secondary px-2 py-1 text-xs" disabled={running} onClick={() => void run(() => api('PATCH', `/applications/${appId}/webhooks/${h.id}`, { enabled: !h.enabled }))}>
                 {h.enabled ? 'Pause' : 'Resume'}
               </button>
               <button
                 className="btn btn-secondary px-2 py-1 text-xs"
+                disabled={running}
                 onClick={() =>
                   void run(async () => {
                     const r = await withStepUp(() => api<{ signingSecret: string; notice: string }>('POST', `/applications/${appId}/webhooks/${h.id}/rotate-secret`));
@@ -507,11 +555,18 @@ function Webhooks({
               >
                 Rotate secret
               </button>
-              <button className="btn btn-secondary px-2 py-1 text-xs text-rose-700" onClick={() => void run(() => api('DELETE', `/applications/${appId}/webhooks/${h.id}`))}>
+              <button
+                className="btn btn-secondary px-2 py-1 text-xs text-rose-700"
+                disabled={running}
+                onClick={() => {
+                  if (window.confirm(`Delete the webhook ${h.url}? Its delivery history is removed too.`)) void run(() => api('DELETE', `/applications/${appId}/webhooks/${h.id}`));
+                }}
+              >
                 Delete
               </button>
             </div>
             {log?.id === h.id && (
+              <div className="overflow-x-auto">
               <table className="mt-3 w-full text-xs">
                 <tbody className="divide-y divide-slate-100">
                   {log.rows.length === 0 && (
@@ -530,6 +585,7 @@ function Webhooks({
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
         ))}
@@ -540,7 +596,7 @@ function Webhooks({
         </Field>
         <fieldset className="mb-4">
           <legend className="label">Events</legend>
-          <div className="grid gap-1 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-1 sm:grid-cols-3">
             {events.map((ev) => (
               <label key={ev} className="flex items-center gap-2 font-mono text-xs">
                 <input type="checkbox" checked={picked.includes(ev)} onChange={(e) => setPicked(e.target.checked ? [...picked, ev] : picked.filter((x) => x !== ev))} />

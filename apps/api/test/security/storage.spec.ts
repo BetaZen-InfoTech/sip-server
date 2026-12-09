@@ -45,6 +45,13 @@ describe('SecretVault (SEC-11)', () => {
     await expect(vault.getByName('b.secret')).rejects.toThrow(/failed authentication/);
   });
 
+  it('HMAC subkeys (recovery codes, client secrets, OTPs) survive master key rotation', () => {
+    const rotated: MasterKeyring = { current: 2, keys: new Map([...keyring.keys, [2, randomBytes(32)]]) };
+    for (const purpose of ['recovery-code-hmac', 'app-credential-hmac', 'email-otp-hmac']) {
+      expect(deriveKey(rotated, purpose).equals(deriveKey(keyring, purpose))).toBe(true);
+    }
+  });
+
   it('re-encrypts everything after master key rotation', async () => {
     await new SecretVault(store, keyring).put('a.secret', 'test', 'value-a');
     const rotated: MasterKeyring = { current: 2, keys: new Map([...keyring.keys, [2, randomBytes(32)]]) };

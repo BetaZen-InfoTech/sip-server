@@ -59,7 +59,14 @@ export function Setup() {
               {done} of {applicable} checks passed
             </span>
           </div>
-          <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
+          <div
+            className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={applicable ? Math.round((done / applicable) * 100) : 0}
+            aria-label="Setup checks passed"
+          >
             <div className="h-full bg-emerald-500" style={{ width: `${applicable ? Math.round((done / applicable) * 100) : 0}%` }} />
           </div>
         </div>

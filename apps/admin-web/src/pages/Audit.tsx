@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api, type AuditEntry } from '../api';
 import { Badge, ErrorNote, PageHeader, Spinner, formatTime } from '../ui';
 
@@ -14,8 +14,10 @@ export function Audit() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
+  const latest = useRef(0);
   const load = useCallback(
     async (beforeId?: number) => {
+      const mine = ++latest.current; // a slower, older response must not overwrite a newer filter
       setBusy(true);
       try {
         const q = new URLSearchParams({ limit: '50' });
@@ -23,13 +25,14 @@ export function Audit() {
         if (result) q.set('result', result);
         if (action.trim()) q.set('action', action.trim().toLowerCase());
         const r = await api<{ entries: AuditEntry[]; nextBeforeId: number | null }>('GET', `/audit?${q}`);
+        if (mine !== latest.current) return;
         setEntries((prev) => (beforeId ? [...prev, ...r.entries] : r.entries));
         setNext(r.nextBeforeId);
         setError(null);
       } catch (e) {
-        setError(e);
+        if (mine === latest.current) setError(e);
       } finally {
-        setBusy(false);
+        if (mine === latest.current) setBusy(false);
       }
     },
     [result, action],
@@ -98,7 +101,11 @@ export function Audit() {
             {entries.map((e) => (
               <Fragment key={e.id}>
                 <tr className="cursor-pointer hover:bg-slate-50" onClick={() => setOpen(open === e.id ? null : e.id)} data-testid="audit-row">
-                  <td className="px-4 py-2 font-mono text-xs text-slate-500">{e.id}</td>
+                  <td className="px-4 py-2 font-mono text-xs text-slate-500">
+                    <button type="button" className="underline-offset-2 hover:underline" aria-expanded={open === e.id} aria-label={`Details of audit entry ${e.id}`}>
+                      {e.id}
+                    </button>
+                  </td>
                   <td className="whitespace-nowrap px-4 py-2">{formatTime(e.occurredAt)}</td>
                   <td className="px-4 py-2 font-mono text-xs">{e.action}</td>
                   <td className="px-4 py-2">{e.actorType}</td>

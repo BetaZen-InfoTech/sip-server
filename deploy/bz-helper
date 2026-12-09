@@ -74,7 +74,7 @@ op_tls_issue() {
   rm -f "$ACME_ROOT/.well-known/acme-challenge/$token"
 
   local cmd=(certbot certonly --webroot -w "$ACME_ROOT" --cert-name "$(cert_name "$mode")" --non-interactive --agree-tos
-             --key-type ecdsa --elliptic-curve secp256r1 --keep-until-expiring --no-eff-email "${args[@]}")
+             --key-type ecdsa --elliptic-curve secp256r1 --keep-until-expiring --expand --no-eff-email "${args[@]}")
   [ "$mode" = staging ] && cmd+=(--staging)
   if [ "$email" = - ]; then cmd+=(--register-unsafely-without-email); else cmd+=(--email "$email"); fi
   say "requesting a $mode certificate for: $*"
@@ -98,7 +98,6 @@ server {
     ssl_certificate     $2/fullchain.pem;
     ssl_certificate_key $2/privkey.pem;
     include snippets/betazen-server-common.conf;
-$( [ "$4" = yes ] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;' )
     include snippets/$3;
 $( [ "$3" = betazen-public-api.conf ] && echo '    location / { return 404; }' )
 }
@@ -130,15 +129,23 @@ op_web_apply() {
     server_block "$admin" "$live" betazen-admin-app.conf "$hsts"
     [ "$api" = - ] || server_block "$api" "$live" betazen-public-api.conf "$hsts"
   } > "$tmp"
-  local backup=""
+  local backup="" hsts_file=/etc/nginx/snippets/betazen-hsts.conf hsts_backup
+  hsts_backup="$(mktemp)"; [ -f "$hsts_file" ] && cp -a "$hsts_file" "$hsts_backup"
   if [ -f "$SITE" ]; then backup="$(mktemp)"; cp -a "$SITE" "$backup"; fi
   install -m 0644 -o root -g root "$tmp" "$SITE"; rm -f "$tmp"
   ln -sfn "$SITE" "$LINK"
+  # HSTS lives in a snippet included by betazen-headers.conf (inherited into every location).
+  {
+    echo "# Managed by BetaZen SIP Controller (bz-helper web-apply, $mode)"
+    if [ "$hsts" = yes ]; then echo 'add_header Strict-Transport-Security "max-age=31536000" always;'; fi
+  } > "$hsts_file"
   if ! nginx -t 2>&1; then
+    cp -a "$hsts_backup" "$hsts_file"; rm -f "$hsts_backup"
     if [ -n "$backup" ]; then cp -a "$backup" "$SITE"; rm -f "$backup"; else rm -f "$SITE" "$LINK"; fi
     die "nginx rejected the configuration; the previous configuration was restored"
   fi
   [ -z "$backup" ] || rm -f "$backup"
+  rm -f "$hsts_backup"
   systemctl reload nginx
   say "nginx: https://$admin/ serves the admin panel"
   [ "$api" = - ] || say "nginx: https://$api/v1/ serves the application API"
@@ -161,6 +168,7 @@ op_web_reset() {
   local backup; backup="$(mktemp)"
   [ -f "$SITE" ] && cp -a "$SITE" "$backup"
   rm -f "$LINK" "$SITE"
+  [ ! -f /etc/nginx/snippets/betazen-hsts.conf ] || printf '# Managed by BetaZen SIP Controller (bz-helper web-apply)\n' > /etc/nginx/snippets/betazen-hsts.conf
   if ! nginx -t 2>&1; then
     [ -s "$backup" ] && cp -a "$backup" "$SITE" && ln -sfn "$SITE" "$LINK"
     rm -f "$backup"
@@ -474,9 +482,9 @@ op_firewall_sip() {
       want+=("${c%/32}")
     done
   fi
-  command -v ufw >/dev/null || { say "WARNING: ufw is not installed; firewall unchanged"; return 0; }
+  command -v ufw >/dev/null || die "ufw is not installed: SIP/RTP firewall rules were NOT applied"
   local ufw_state; ufw_state="$(ufw status)"
-  if ! grep -q '^Status: active' <<<"$ufw_state"; then say "WARNING: ufw is inactive; firewall rules for SIP/RTP were not changed"; return 0; fi
+  if ! grep -q '^Status: active' <<<"$ufw_state"; then die "ufw is inactive: SIP/RTP firewall rules were NOT applied (enable the firewall first)"; fi
 
   local specs=("5060/udp" "5060/tcp" "10000:20000/udp") line num spec src key
   declare -A have=() keep=()

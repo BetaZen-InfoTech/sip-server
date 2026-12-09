@@ -91,12 +91,14 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       // The payload must be exactly what the owner reviewed and the job records.
       if (sha256(files.pjsip) !== p.sha256.pjsip || sha256(files.dialplan) !== p.sha256.dialplan) throw new Error('payload does not match its hashes');
       const bytes = (s: string) => String(Buffer.byteLength(s, 'utf8'));
+      // The firewall goes first: the job stops at the first failing step, so a firewall failure
+      // leaves Asterisk untouched and the recorded revision truthful (no half-applied revision).
       return [
+        { argv: ['firewall-sip', ...(p.firewallCidrs.length ? [...new Set(p.firewallCidrs)] : ['-'])] },
         {
           argv: ['asterisk-apply', String(p.revision), bytes(files.pjsip), p.sha256.pjsip, bytes(files.dialplan), p.sha256.dialplan],
           stdin: files.pjsip + files.dialplan,
         },
-        { argv: ['firewall-sip', ...(p.firewallCidrs.length ? [...new Set(p.firewallCidrs)] : ['-'])] },
       ];
     }
     case 'asterisk.status':

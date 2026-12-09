@@ -248,6 +248,25 @@ describe('OwnerAuthService', () => {
       await expect(auth.startLogin({ email: EMAIL, password: PASSWORD }, { ...META, ip: '198.51.100.20' })).resolves.toBeDefined();
     });
 
+    it('refuses verification steps while locked and caps second-factor guesses per challenge', async () => {
+      const start = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
+      for (let i = 0; i < 5; i++) {
+        await expectAuthError(auth.verifySecondFactor({ challengeToken: start.challengeToken, method: 'totp', code: '000000' }, META), 'invalid_code');
+      }
+      // The sixth guess is refused without checking the code; the challenge is dead even for the right one.
+      await expectAuthError(auth.verifySecondFactor({ challengeToken: start.challengeToken, method: 'totp', code: totpNow() }, META), 'invalid_code');
+      await expectAuthError(auth.verifySecondFactor({ challengeToken: start.challengeToken, method: 'totp', code: totpNow() }, META), 'invalid_challenge');
+
+      // An open challenge cannot be used to keep guessing once the IP is locked.
+      const open = await auth.startLogin({ email: EMAIL, password: PASSWORD }, { ...META, ip: '198.51.100.77' });
+      for (let i = 0; i < THROTTLE_POLICY.ipMaxFailures; i++) {
+        await expectAuthError(auth.startLogin({ email: EMAIL, password: 'Wrong-Password-1234' }, { ...META, ip: '198.51.100.77' }), 'invalid_credentials');
+      }
+      await expectAuthError(auth.verifySecondFactor({ challengeToken: open.challengeToken, method: 'totp', code: totpNow() }, { ...META, ip: '198.51.100.77' }), 'locked');
+      await expectAuthError(auth.verifyPossession({ challengeToken: open.challengeToken, code: '123456' }, { ...META, ip: '198.51.100.77' }), 'locked');
+      await expectAuthError(auth.resendEmailOtp(open.challengeToken, { ...META, ip: '198.51.100.77' }), 'locked');
+    });
+
     it('reports email delivery failure and does not leave a usable OTP', async () => {
       mailer.fail = true;
       await expectAuthError(auth.startLogin({ email: EMAIL, password: PASSWORD }, META), 'delivery_failed');

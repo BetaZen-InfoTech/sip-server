@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.5.0"
+INSTALLER_VERSION="0.5.1"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -250,7 +250,9 @@ preflight() {
   CURRENT_STAGE=preflight
   info "BetaZen SIP Controller installer $INSTALLER_VERSION - preflight ($MODE)"
   local previously_installed=no
-  [ -d "$STAGES_DIR" ] && previously_installed=yes
+  # The marker is written when preflight first passes, so a run that died inside the first
+  # stage (before any stage was marked done) is still recognised as ours on the next run.
+  { [ -d "$STAGES_DIR" ] || [ -f "$STATE/install-started" ]; } && previously_installed=yes
 
   # shellcheck disable=SC1091
   . /etc/os-release
@@ -282,6 +284,14 @@ preflight() {
     for svc in mongod postgresql mysql mariadb redis-server nginx apache2 kamailio coturn; do
       systemctl is-active --quiet "$svc" 2>/dev/null && pf_fail "service '$svc' is already running (not installed by BetaZen)"
     done
+    # Installed but stopped is just as foreign: s40/s50 would reconfigure it in place.
+    local pkg
+    for pkg in mongod redis-server; do
+      if command -v "$pkg" >/dev/null 2>&1; then pf_fail "'$pkg' is already installed (not by BetaZen); refusing to reconfigure it"; fi
+    done
+    if [ -n "$(ls -A /var/lib/mongodb 2>/dev/null)" ] || [ -n "$(ls -A /var/lib/redis 2>/dev/null)" ]; then
+      pf_fail "existing MongoDB/Redis data found in /var/lib/mongodb or /var/lib/redis (not created by BetaZen)"
+    fi
   fi
 
   # Every listening socket must belong to the base OS or (on re-run) to our own services.
@@ -330,6 +340,8 @@ preflight() {
     die "preflight failed ($PREFLIGHT_FAILS problem(s)); nothing was changed"
   fi
   ok "Preflight passed"
+  install -d -m 0750 -o root -g root "$STATE"
+  [ -f "$STATE/install-started" ] || echo "$(ts) installer=$INSTALLER_VERSION" > "$STATE/install-started"
 }
 
 # ---------------------------------------------------------------------- stages
@@ -370,8 +382,10 @@ s20_users_dirs() {
   install -d -m 0755 -o root -g root "$PREFIX" "$PREFIX/releases"
   install -d -m 0750 -o root -g betazen-api "$ETC"
   install -d -m 0750 -o root -g root "$STATE" "$BACKUP_ROOT"
-  install -d -m 0750 -o asterisk -g asterisk "$STATE/recordings"
+  # Recordings live outside $STATE (root-only): asterisk must be able to traverse to them.
+  install -d -m 0750 -o asterisk -g asterisk /var/spool/asterisk/recordings
   install -d -m 0750 -o root -g root "$LOGDIR"
+  install -d -m 0750 -o betazen-api -g betazen-api "$LOGDIR/api"
   # Runtime socket directory for the privileged agent (ADR-06), recreated at boot.
   cat > /etc/tmpfiles.d/betazen-sip.conf <<'EOF'
 d /run/betazen-sip 0750 betazen-agent betazen-api -
@@ -504,12 +518,16 @@ EOF
       if (!primary) { print("no-primary"); quit(1); }
       print("primary");' | grep -qx primary || die "MongoDB replica set did not become primary"
     # Root user via the localhost exception (allowed only while no user exists).
-    BZ_PW="$root_pw" mongo_eval '
-      const c = new Mongo("mongodb://127.0.0.1:27017/?directConnection=true");
-      c.getDB("admin").createUser({ user: "bz_root", pwd: process.env.BZ_PW, roles: [{ role: "root", db: "admin" }] });
-      print("created");' >/dev/null 2>&1 || die "could not create the MongoDB root user (details suppressed)"
+    # Store the password BEFORE creating the user, so an interrupted run cannot lose it.
     ( umask 077; printf 'MONGODB_ROOT_USER=bz_root\nMONGODB_ROOT_PASSWORD=%s\n' "$root_pw" > "$MONGO_ROOT_ENV" )
     chown root:root "$MONGO_ROOT_ENV"; chmod 0600 "$MONGO_ROOT_ENV"
+    BZ_PW="$root_pw" mongo_eval '
+      const c = new Mongo("mongodb://127.0.0.1:27017/?directConnection=true");
+      const a = c.getDB("admin");
+      if (!a.auth("bz_root", process.env.BZ_PW)) {
+        a.createUser({ user: "bz_root", pwd: process.env.BZ_PW, roles: [{ role: "root", db: "admin" }] });
+      }
+      print("created");' >/dev/null 2>&1 || { rm -f "$MONGO_ROOT_ENV"; die "could not create the MongoDB root user (details suppressed)"; }
     ok "MongoDB replica set $MONGODB_RS initiated; root user created (credentials in $MONGO_ROOT_ENV, not displayed)"
   fi
 
@@ -906,7 +924,15 @@ s15_firewall() {
   # SIP, HTTPS, WireGuard and TURN ports are opened later by the matching wizard.
   ufw --force default deny incoming >/dev/null
   ufw --force default allow outgoing >/dev/null
-  ufw allow 22/tcp comment 'SSH (owner bootstrap)' >/dev/null
+  # Allow the port(s) sshd really listens on (and the port of this very session): a hard-coded
+  # 22 would lock the owner out when the firewall turns on.
+  local ssh_ports sp
+  ssh_ports="$( { sshd -T 2>/dev/null | awk '$1=="port"{print $2}'; ss -H -tlpn 2>/dev/null | awk '/"sshd"/{n=split($4,a,":"); print a[n]}'; } | grep -E '^[0-9]+$' | sort -un)"
+  [ -n "$ssh_ports" ] || die "could not detect the SSH port; refusing to enable the firewall (it would lock you out)"
+  for sp in $ssh_ports; do
+    ufw allow "$sp/tcp" comment 'SSH (owner bootstrap)' >/dev/null
+    info "firewall: allowing SSH on $sp/tcp"
+  done
   ufw --force enable >/dev/null
   ufw status verbose | sed -n '1,12p'
 }
@@ -1020,6 +1046,10 @@ api_self_test() {
 # $PREFIX/current atomically. Runs on every installer run; unchanged bundles are no-ops.
 s110_app_release() {
   local version digest dest
+  # The API unit's only writable path (ReadWritePaths). Created here, on every run, because
+  # s20 runs once and servers upgraded from 0.5.0 or older do not have it: systemd refuses
+  # to start a unit whose ReadWritePaths entry is missing.
+  install -d -m 0750 -o betazen-api -g betazen-api "$LOGDIR/api"
   version="$(sed -n 's/^version //p' "$BUNDLE_DIR/MANIFEST")"
   digest="$(sha256sum "$BUNDLE_DIR/MANIFEST" | cut -c1-12)"
   dest="$PREFIX/releases/$version-$digest"
@@ -1114,7 +1144,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 # AF_NETLINK: read-only interface listing (public IP detection); no capabilities, so no changes.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=$LOGDIR /run/betazen-sip
+ReadWritePaths=$LOGDIR/api /run/betazen-sip
 
 [Install]
 WantedBy=multi-user.target
@@ -1208,6 +1238,7 @@ WorkingDirectory=$PREFIX/current/apps/api
 ExecStart=$NODE_BIN dist/agent/main.js
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=90
 UMask=0007
 ProtectHome=yes
 PrivateTmp=yes
@@ -1289,7 +1320,11 @@ add_header X-Frame-Options "DENY" always;
 add_header Referrer-Policy "no-referrer" always;
 add_header Cross-Origin-Opener-Policy "same-origin" always;
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+# nginx does not inherit server-level add_header into a location that has its own, so HSTS
+# is switched on here, through a snippet that bz-helper web-apply writes (empty = off).
+include snippets/betazen-hsts.conf;
 EOF
+  [ -f /etc/nginx/snippets/betazen-hsts.conf ] || printf '# Managed by BetaZen SIP Controller (bz-helper web-apply)\n' > /etc/nginx/snippets/betazen-hsts.conf
   write_managed /etc/nginx/conf.d/betazen-ratelimit.conf root:root 0644 <<'EOF'
 # Managed by BetaZen SIP Controller
 limit_req_zone $binary_remote_addr zone=betazen_auth:10m rate=20r/m;
