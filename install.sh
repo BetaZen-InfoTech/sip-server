@@ -1396,7 +1396,8 @@ health() {
   # ACME challenge path served on port 80 (needed for Let's Encrypt issuance and renewal).
   local probe="bz-health-$RUN_TS"
   install -d -m 0755 "$ACME_ROOT/.well-known/acme-challenge"
-  echo "$probe" > "$ACME_ROOT/.well-known/acme-challenge/$probe"
+  # World-readable like a certbot challenge file (the installer's umask is 077; Nginx runs as www-data).
+  (umask 022; echo "$probe" > "$ACME_ROOT/.well-known/acme-challenge/$probe")
   if [ "$(curl -s -m 5 "http://127.0.0.1/.well-known/acme-challenge/$probe" 2>/dev/null)" = "$probe" ]; then
     ok "ACME HTTP-01 challenge path served on port 80"
   else fail "ACME challenge path not served on port 80"; problems=$((problems+1)); fi
