@@ -194,4 +194,96 @@ export const MIGRATIONS: readonly Migration[] = [
       await ensureCollection(db, 'counters', { bsonType: 'object', required: ['_id'] });
     },
   },
+  {
+    id: '0002_domains_jobs_applications',
+    description: 'Domains & DNS, privileged jobs, applications, API credentials and tokens, webhooks',
+    async up(db) {
+      // ------------------------------------------------------------ domains (§6, §7)
+      // One document per service hostname (role = sip-admin, sip-api, sip, ...).
+      await ensureCollection(db, 'domain_hosts', {
+        bsonType: 'object',
+        required: ['_id', 'role', 'fqdn', 'enabled', 'updated_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: '^[a-z][a-z0-9-]{1,30}$' }, // = role
+          role: { bsonType: 'string' },
+          fqdn: { bsonType: 'string', pattern: '^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$' },
+          enabled: { bsonType: 'bool' },
+          dns_status: { enum: ['unknown', 'ok', 'missing', 'wrong_ip', 'proxied', 'partial', 'error'] },
+        },
+      });
+      await db.collection('domain_hosts').createIndex({ fqdn: 1 }, { unique: true });
+      await ensureCollection(db, 'dns_checks', { bsonType: 'object', required: ['_id', 'checked_at', 'results'] });
+      await db.collection('dns_checks').createIndex({ checked_at: -1 });
+
+      // ------------------------------------------------------------ privileged jobs (ADR-12)
+      await ensureCollection(db, 'privileged_jobs', {
+        bsonType: 'object',
+        required: ['_id', 'op', 'params', 'status', 'requested_by', 'created_at'],
+        properties: {
+          op: { bsonType: 'string', pattern: '^[a-z]+\\.[a-z_]+$' },
+          status: { enum: ['queued', 'running', 'succeeded', 'failed'] },
+          output: { bsonType: 'array', maxItems: 2000 },
+        },
+      });
+      await db.collection('privileged_jobs').createIndex({ created_at: -1 });
+      await db.collection('privileged_jobs').createIndex({ status: 1 });
+      // At most one unfinished job (active_lock is set on insert and removed when the job ends).
+      await db
+        .collection('privileged_jobs')
+        .createIndex({ active_lock: 1 }, { unique: true, partialFilterExpression: { active_lock: true }, name: 'one_active_job' });
+
+      // ------------------------------------------------------------ applications (§16, §19)
+      await ensureCollection(db, 'applications', {
+        bsonType: 'object',
+        required: ['_id', 'name', 'kind', 'status', 'scopes', 'mapping', 'created_at'],
+        properties: {
+          name: { bsonType: 'string', minLength: 2, maxLength: 80 },
+          kind: { enum: ['bizenly', 'waapi', 'meta_whatsapp', 'custom'] },
+          status: { enum: ['pending', 'configured', 'tested', 'active', 'disabled', 'error'] },
+          scopes: { bsonType: 'array', items: { bsonType: 'string', pattern: '^[a-z_]+:[a-z_]+$' } },
+          mapping: { bsonType: 'object' },
+        },
+      });
+      await db.collection('applications').createIndex({ name: 1 }, { unique: true });
+
+      await ensureCollection(db, 'app_credentials', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'client_id', 'secret_hash', 'created_at'],
+        properties: {
+          client_id: { bsonType: 'string', pattern: '^bzc_[A-Za-z0-9_-]{16,64}$' },
+          secret_hash: { bsonType: 'string', pattern: '^[0-9a-f]{64}$' },
+        },
+      });
+      await db.collection('app_credentials').createIndex({ client_id: 1 }, { unique: true });
+      await db.collection('app_credentials').createIndex({ app_id: 1 });
+
+      await ensureCollection(db, 'app_access_tokens', {
+        bsonType: 'object',
+        required: ['_id', 'token_hash', 'app_id', 'credential_id', 'scopes', 'expires_at', 'created_at'],
+      });
+      await db.collection('app_access_tokens').createIndex({ token_hash: 1 }, { unique: true });
+      // Expired tokens are useless: MongoDB removes them a while after expiry.
+      await db.collection('app_access_tokens').createIndex({ expires_at: 1 }, { expireAfterSeconds: 86_400 });
+
+      // ------------------------------------------------------------ webhooks (§20)
+      await ensureCollection(db, 'webhook_endpoints', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'url', 'events', 'secret_id', 'enabled', 'created_at'],
+        properties: {
+          url: { bsonType: 'string', pattern: '^https://', maxLength: 2048 },
+          events: { bsonType: 'array', items: { bsonType: 'string' } },
+          enabled: { bsonType: 'bool' },
+        },
+      });
+      await db.collection('webhook_endpoints').createIndex({ app_id: 1 });
+      await ensureCollection(db, 'webhook_deliveries', {
+        bsonType: 'object',
+        required: ['_id', 'endpoint_id', 'event', 'status', 'created_at'],
+        properties: { status: { enum: ['delivered', 'failed', 'blocked'] } },
+      });
+      await db.collection('webhook_deliveries').createIndex({ endpoint_id: 1, created_at: -1 });
+      // Delivery logs are kept for 30 days.
+      await db.collection('webhook_deliveries').createIndex({ created_at: 1 }, { expireAfterSeconds: 30 * 86_400, name: 'ttl_30d' });
+    },
+  },
 ];

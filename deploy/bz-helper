@@ -1,0 +1,187 @@
+#!/bin/bash
+# BetaZen SIP Controller - privileged helper (ADR-12).
+#
+# Installed root-owned at /usr/lib/betazen-sip/helpers/bz-helper and reachable ONLY through
+#   sudo -n /usr/lib/betazen-sip/helpers/bz-helper <op> <args...>
+# by the betazen-agent user (sudoers drop-in). Every argument is validated here again, whatever
+# the caller checked before. There is no generic "run a command" operation.
+#
+# Operations:
+#   tls-issue  <staging|production> <email|-> <fqdn> [fqdn...]   Let's Encrypt (HTTP-01, webroot)
+#   web-apply  <staging|production> <admin-fqdn> <api-fqdn|->    nginx sites for the hostnames
+#   web-reset                                                    remove the hostname sites
+#   tls-status                                                   certificate inventory (read-only)
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+ACME_ROOT=/var/www/betazen-acme
+LE_LIVE=/etc/letsencrypt/live
+SITE=/etc/nginx/sites-available/betazen-domains
+LINK=/etc/nginx/sites-enabled/betazen-domains
+SELF_CERT=/etc/betazen-sip/tls/server.crt
+
+die() { echo "ERROR: $*" >&2; exit 2; }
+say() { echo "$*"; }
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (through sudo)"
+
+valid_fqdn() {
+  local d="$1"
+  [ "${#d}" -ge 4 ] && [ "${#d}" -le 253 ] || return 1
+  [[ "$d" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
+}
+valid_email() { [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]] && [ "${#1}" -le 254 ]; }
+cert_name() { [ "$1" = staging ] && echo betazen-domains-staging || echo betazen-domains; }
+valid_mode() { [ "$1" = staging ] || [ "$1" = production ]; }
+
+op_tls_issue() {
+  [ "$#" -ge 3 ] && [ "$#" -le 12 ] || die "usage: tls-issue <staging|production> <email|-> <fqdn>..."
+  local mode="$1" email="$2"; shift 2
+  valid_mode "$mode" || die "mode must be staging or production"
+  [ "$email" = - ] || valid_email "$email" || die "invalid email"
+  local d args=()
+  for d in "$@"; do valid_fqdn "$d" || die "invalid hostname: $d"; args+=(-d "$d"); done
+  command -v certbot >/dev/null || die "certbot is not installed"
+  install -d -m 0755 "$ACME_ROOT/.well-known/acme-challenge"
+
+  # Pre-flight: the challenge directory must be reachable over HTTP on every name, exactly as
+  # Let's Encrypt will fetch it. A clear error here beats a failed (rate-limited) ACME order.
+  local probe token
+  token="bz-probe-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  echo "$token" > "$ACME_ROOT/.well-known/acme-challenge/$token"
+  for d in "$@"; do
+    probe="$(curl -s -m 10 --resolve "$d:80:127.0.0.1" "http://$d/.well-known/acme-challenge/$token" || true)"
+    if [ "$probe" != "$token" ]; then
+      rm -f "$ACME_ROOT/.well-known/acme-challenge/$token"
+      die "nginx does not serve the ACME challenge directory for $d (re-run the installer to update nginx)"
+    fi
+    say "challenge path OK on $d (local)"
+  done
+  rm -f "$ACME_ROOT/.well-known/acme-challenge/$token"
+
+  local cmd=(certbot certonly --webroot -w "$ACME_ROOT" --cert-name "$(cert_name "$mode")" --non-interactive --agree-tos
+             --key-type ecdsa --elliptic-curve secp256r1 --keep-until-expiring --no-eff-email "${args[@]}")
+  [ "$mode" = staging ] && cmd+=(--staging)
+  if [ "$email" = - ]; then cmd+=(--register-unsafely-without-email); else cmd+=(--email "$email"); fi
+  say "requesting a $mode certificate for: $*"
+  "${cmd[@]}" 2>&1
+  local live="$LE_LIVE/$(cert_name "$mode")"
+  [ -s "$live/fullchain.pem" ] || die "certbot reported success but $live/fullchain.pem is missing"
+  for d in "$@"; do
+    openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$d" | grep -q 'does match' || die "certificate does not cover $d"
+  done
+  say "certificate: $(openssl x509 -in "$live/fullchain.pem" -noout -issuer | sed 's/^issuer=//')"
+  say "valid until: $(openssl x509 -in "$live/fullchain.pem" -noout -enddate | cut -d= -f2)"
+}
+
+server_block() {
+  # $1 host  $2 live dir  $3 app snippet  $4 hsts (yes|no)
+  cat <<EOF
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name $1;
+    ssl_certificate     $2/fullchain.pem;
+    ssl_certificate_key $2/privkey.pem;
+    include snippets/betazen-server-common.conf;
+$( [ "$4" = yes ] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;' )
+    include snippets/$3;
+$( [ "$3" = betazen-public-api.conf ] && echo '    location / { return 404; }' )
+}
+
+EOF
+}
+
+op_web_apply() {
+  [ "$#" -eq 3 ] || die "usage: web-apply <staging|production> <admin-fqdn> <api-fqdn|->"
+  local mode="$1" admin="$2" api="$3"
+  valid_mode "$mode" || die "mode must be staging or production"
+  valid_fqdn "$admin" || die "invalid admin hostname"
+  [ "$api" = - ] || valid_fqdn "$api" || die "invalid API hostname"
+  [ "$api" != "$admin" ] || api=-
+  local live="$LE_LIVE/$(cert_name "$mode")" h
+  [ -s "$live/fullchain.pem" ] && [ -s "$live/privkey.pem" ] || die "no $mode certificate yet: issue it first"
+  for h in "$admin" $( [ "$api" = - ] || echo "$api" ); do
+    openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$h" | grep -q 'does match' || die "certificate does not cover $h"
+  done
+  for f in /etc/nginx/snippets/betazen-server-common.conf /etc/nginx/snippets/betazen-admin-app.conf /etc/nginx/snippets/betazen-public-api.conf; do
+    [ -f "$f" ] || die "$f missing: re-run the installer (v0.4.0 or later)"
+  done
+  local hsts=no; [ "$mode" = production ] && hsts=yes
+  local tmp; tmp="$(mktemp)"
+  {
+    echo "# Managed by BetaZen SIP Controller (bz-helper web-apply, $mode certificate)"
+    echo "# Generated $(date -u +%Y-%m-%dT%H:%M:%SZ). Do not edit: changes are overwritten."
+    echo
+    server_block "$admin" "$live" betazen-admin-app.conf "$hsts"
+    [ "$api" = - ] || server_block "$api" "$live" betazen-public-api.conf "$hsts"
+  } > "$tmp"
+  local backup=""
+  if [ -f "$SITE" ]; then backup="$(mktemp)"; cp -a "$SITE" "$backup"; fi
+  install -m 0644 -o root -g root "$tmp" "$SITE"; rm -f "$tmp"
+  ln -sfn "$SITE" "$LINK"
+  if ! nginx -t 2>&1; then
+    if [ -n "$backup" ]; then cp -a "$backup" "$SITE"; rm -f "$backup"; else rm -f "$SITE" "$LINK"; fi
+    die "nginx rejected the configuration; the previous configuration was restored"
+  fi
+  [ -z "$backup" ] || rm -f "$backup"
+  systemctl reload nginx
+  say "nginx: https://$admin/ serves the admin panel"
+  [ "$api" = - ] || say "nginx: https://$api/v1/ serves the application API"
+  # Verify through nginx itself with SNI, as a browser would.
+  for h in "$admin" $( [ "$api" = - ] || echo "$api" ); do
+    local served
+    served="$(echo | openssl s_client -connect 127.0.0.1:443 -servername "$h" 2>/dev/null | openssl x509 -noout -checkhost "$h" 2>/dev/null || true)"
+    grep -q 'does match' <<<"$served" && say "TLS check OK: $h presents its certificate" || die "TLS check failed for $h"
+  done
+}
+
+op_web_reset() {
+  [ "$#" -eq 0 ] || die "usage: web-reset"
+  if [ ! -e "$SITE" ] && [ ! -e "$LINK" ]; then say "no hostname sites configured"; return 0; fi
+  local backup; backup="$(mktemp)"
+  [ -f "$SITE" ] && cp -a "$SITE" "$backup"
+  rm -f "$LINK" "$SITE"
+  if ! nginx -t 2>&1; then
+    [ -s "$backup" ] && cp -a "$backup" "$SITE" && ln -sfn "$SITE" "$LINK"
+    rm -f "$backup"
+    die "nginx rejected the configuration; restored"
+  fi
+  rm -f "$backup"
+  systemctl reload nginx
+  say "hostname sites removed; the admin panel remains on the server IP (self-signed certificate)"
+}
+
+op_tls_status() {
+  [ "$#" -eq 0 ] || die "usage: tls-status"
+  local name f
+  for name in betazen-domains betazen-domains-staging; do
+    f="$LE_LIVE/$name/fullchain.pem"
+    if [ -s "$f" ]; then
+      say "[$name]"
+      say "  names:   $(openssl x509 -in "$f" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ' | sed 's/DNS://g')"
+      say "  issuer:  $(openssl x509 -in "$f" -noout -issuer | sed 's/^issuer=//')"
+      say "  expires: $(openssl x509 -in "$f" -noout -enddate | cut -d= -f2)"
+    else
+      say "[$name] not issued"
+    fi
+  done
+  if [ -s "$SELF_CERT" ]; then
+    say "[server IP certificate]"
+    say "  names:   $(openssl x509 -in "$SELF_CERT" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ')"
+    say "  expires: $(openssl x509 -in "$SELF_CERT" -noout -enddate | cut -d= -f2)"
+  fi
+  if [ -f "$SITE" ]; then say "[nginx hostname sites]"; grep -E '^\s*server_name' "$SITE" | sed 's/^\s*/  /'; else say "[nginx hostname sites] none"; fi
+  systemctl is-active --quiet certbot.timer && say "automatic renewal: certbot.timer active" || say "automatic renewal: certbot.timer NOT active"
+}
+
+op="${1:-}"; [ "$#" -gt 0 ] && shift
+case "$op" in
+  tls-issue) op_tls_issue "$@" ;;
+  web-apply) op_web_apply "$@" ;;
+  web-reset) op_web_reset "$@" ;;
+  tls-status) op_tls_status "$@" ;;
+  *) die "unknown operation" ;;
+esac

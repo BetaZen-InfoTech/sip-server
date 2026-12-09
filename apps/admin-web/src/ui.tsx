@@ -151,6 +151,64 @@ export function useTick(ms = 1000) {
   }, [ms]);
 }
 
+export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn-secondary px-2 py-1 text-xs"
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(() => {
+          setDone(true);
+          setTimeout(() => setDone(false), 1500);
+        });
+      }}
+    >
+      {done ? 'Copied' : label}
+    </button>
+  );
+}
+
+/** Pre-formatted text with a copy button (commands, records, code samples). */
+export function CodeBlock({ code, title }: { code: string; title?: string }) {
+  return (
+    <div className="my-3 overflow-hidden rounded-lg border border-slate-200">
+      <div className="flex items-center justify-between bg-slate-50 px-3 py-1.5 text-xs text-slate-600">
+        <span>{title ?? ''}</span>
+        <CopyButton text={code} />
+      </div>
+      <pre className="overflow-x-auto bg-slate-900 p-3 text-xs leading-relaxed text-slate-100">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+/** A secret that the server returns exactly once. */
+export function SecretOnce({ items, notice, onDone }: { items: { label: string; value: string }[]; notice: string; onDone: () => void }) {
+  return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 p-4" role="alert">
+      <p className="text-sm font-medium text-amber-900">{notice}</p>
+      <dl className="mt-3 space-y-2">
+        {items.map((i) => (
+          <div key={i.label}>
+            <dt className="text-xs font-medium text-amber-900">{i.label}</dt>
+            <dd className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 break-all rounded bg-white px-2 py-1 font-mono text-xs" data-testid={`secret-${i.label}`}>
+                {i.value}
+              </code>
+              <CopyButton text={i.value} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <button type="button" className="btn btn-primary mt-4" onClick={onDone}>
+        I have stored it safely
+      </button>
+    </div>
+  );
+}
+
 export function CodeInput(props: { value: string; onChange: (v: string) => void; autoFocus?: boolean; placeholder?: string; mode?: 'digits' | 'text' }) {
   const digits = props.mode !== 'text';
   return (

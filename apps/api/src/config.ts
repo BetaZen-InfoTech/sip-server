@@ -28,6 +28,11 @@ const schema = z.object({
   BETAZEN_MIGRATIONS_DIR: z.string().optional(),
   ADMIN_LISTEN_HOST: z.string().default('127.0.0.1'),
   ADMIN_LISTEN_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  /** Public application API (/v1), published by Nginx on the API hostname. */
+  PUBLIC_LISTEN_HOST: z.string().default('127.0.0.1'),
+  PUBLIC_LISTEN_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  /** Unix socket of the privileged agent (ADR-12). */
+  BETAZEN_AGENT_SOCKET: z.string().default('/run/betazen-sip/agent.sock'),
   /** Cookies carry the Secure flag and the __Host- prefix unless explicitly disabled (local HTTP dev only). */
   COOKIE_SECURE: z
     .enum(['true', 'false'])

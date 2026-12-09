@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, onAuthLost, type AuthState } from './api';
 import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
+import { Applications } from './pages/Applications';
 import { Audit } from './pages/Audit';
+import { Domains } from './pages/Domains';
+import { Guides } from './pages/Guides';
+import { Jobs } from './pages/Jobs';
 import { Overview } from './pages/Overview';
 import { Security } from './pages/Security';
 import { Sessions } from './pages/Sessions';
@@ -13,6 +17,10 @@ import { ErrorNote, Logo, Spinner, useTick } from './ui';
 const PAGES = [
   { id: 'overview', label: 'Overview' },
   { id: 'setup', label: 'Setup Center' },
+  { id: 'domains', label: 'Domains & SSL' },
+  { id: 'applications', label: 'Applications' },
+  { id: 'guides', label: 'Integration guides' },
+  { id: 'jobs', label: 'Jobs' },
   { id: 'sessions', label: 'Sessions' },
   { id: 'audit', label: 'Audit log' },
   { id: 'security', label: 'Security' },
@@ -150,6 +158,10 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
           {page === 'overview' && <Overview />}
           {page === 'setup' && <Setup />}
+          {page === 'domains' && <Domains />}
+          {page === 'applications' && <Applications />}
+          {page === 'guides' && <Guides />}
+          {page === 'jobs' && <Jobs />}
           {page === 'sessions' && <Sessions onSignedOut={onSignedOut} />}
           {page === 'audit' && <Audit />}
           {page === 'security' && <Security />}

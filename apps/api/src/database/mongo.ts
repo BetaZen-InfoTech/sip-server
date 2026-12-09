@@ -23,6 +23,15 @@ export const COLLECTIONS = [
   'audit_logs',
   'counters',
   'schema_migrations',
+  // 0002: domains, privileged jobs, applications, webhooks
+  'domain_hosts',
+  'dns_checks',
+  'privileged_jobs',
+  'applications',
+  'app_credentials',
+  'app_access_tokens',
+  'webhook_endpoints',
+  'webhook_deliveries',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

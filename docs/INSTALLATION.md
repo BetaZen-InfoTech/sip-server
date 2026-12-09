@@ -1,8 +1,9 @@
 # Installation
 
-> **Installer v0.3.0** installs the infrastructure layer plus the controller application: Node.js runtime,
-> MongoDB (local) or a connection to your MongoDB (remote), owner admin API and the admin panel, which is
-> served over HTTPS on the server IP. Signed online distribution
+> **Installer v0.4.0** installs the infrastructure layer plus the controller application: Node.js runtime,
+> MongoDB (local) or a connection to your MongoDB (remote), owner admin API, public `/v1` API, the privileged
+> agent and the admin panel, which is served over HTTPS on the server IP (and on `sip-admin.<your-domain>`
+> once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)). Signed online distribution
 > (`curl … && gpgv … && sudo bash`) is not published yet (INS-11). Until then, copy the release bundle to the
 > server yourself and check its SHA-256.
 
@@ -35,13 +36,13 @@ match the manifest. Production dependencies are installed on the server from the
 ## 3. Run (VPS SSH shell, as root)
 
 ```bash
-scp dist-release/betazen-sip-0.3.0.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.4.0.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.3.0.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.3.0.tar.gz
-sudo bash betazen-sip-0.3.0/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.3.0/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.3.0/install.sh
+sha256sum betazen-sip-0.4.0.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.4.0.tar.gz
+sudo bash betazen-sip-0.4.0/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.4.0/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.4.0/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
 
@@ -60,7 +61,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.3.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.4.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 
@@ -68,9 +69,15 @@ The database name is taken from the URI path (default `betazen_sip`). To rotate 
 the installer again with a new `--mongodb-uri-file`. Switching between local and remote on an existing
 installation is refused (data would be left behind).
 
+### Upgrading from v0.3
+
+Run the v0.4 bundle the same way. It adds the stage `s115_agent` (agent service, root helper, sudoers rule,
+certificate renewal hook), applies database migration `0002`, starts the public API on 127.0.0.1:3000 and
+adds the ACME webroot and `/v1` to Nginx. Nothing is asked; your data and sessions stay.
+
 ### Upgrading from v0.2 (PostgreSQL)
 
-Running the v0.3 installer on a v0.2 server installs MongoDB, then exports the v0.2 data from PostgreSQL into a
+Running the v0.3 (or newer) installer on a v0.2 server installs MongoDB, then exports the v0.2 data from PostgreSQL into a
 private directory and imports it **once**: settings, the owner (same password, same authenticator), the
 encrypted vault (same master key), recovery codes and the full audit log. The source audit chain is verified
 before anything is written; a broken chain aborts the upgrade with nothing switched. Sessions are not carried
@@ -117,10 +124,11 @@ descriptor opened by root.
 | `s85_wireguard` | Server key pair only (interfaces and peers come from the VPN wizard) |
 | `s90_fail2ban` | SSH jail: 5 failures in 10 minutes → 1 hour ban |
 | `s100_node_runtime` | Node.js **24.23.0** from nodejs.org, pinned SHA-256, in `/opt/betazen-sip/runtime` |
-| `s110_app_release` *(every run)* | New immutable release in `/opt/betazen-sip/releases/<version>-<digest>`. Then: production dependencies from the lockfile; MongoDB check (version, replica set), schema migrations and the service role/user from the new release; one-time import of v0.2 PostgreSQL data; atomic switch of `/opt/betazen-sip/current`; hardened `betazen-api.service` on 127.0.0.1:3001. If the new release fails its health check, the previous release is restored. The newest 3 releases are kept. |
+| `s110_app_release` *(every run)* | New immutable release in `/opt/betazen-sip/releases/<version>-<digest>`. Then: production dependencies from the lockfile; MongoDB check (version, replica set), schema migrations and the service role/user from the new release; one-time import of v0.2 PostgreSQL data; atomic switch of `/opt/betazen-sip/current`; hardened `betazen-api.service` (admin API on 127.0.0.1:3001, public API on 127.0.0.1:3000). If the new release fails its health check, the previous release is restored. The newest 3 releases are kept. |
+| `s115_agent` *(every run)* | `betazen-agent.service` (non-root) on `/run/betazen-sip/agent.sock` (0660, group `betazen-api`); root helper `/usr/lib/betazen-sip/helpers/bz-helper`; `/etc/sudoers.d/betazen-agent` allowing only that helper (checked with `visudo -c`); certbot renewal hook that reloads Nginx; `certbot.timer` enabled. |
 | `s120_tls_selfsigned` *(every run)* | Self-signed ECDSA certificate for the server's IP addresses (397 days, renewed 30 days before expiry). A certificate from a real CA is never replaced. |
-| `s130_admin_site` *(every run)* | Nginx: HTTPS admin panel as the default site; 80 → 443; CSP and security headers; rate limits on the auth endpoints; `/admin/v1` proxied to loopback. ufw opens 80/443 (owner decision ADR-13). A failing `nginx -t` restores the previous files. |
-| health | Services active, firewall on, private ports bound to loopback only, MongoDB reachable with the service user (schema current, audit chain intact), anonymous MongoDB access refused, real Redis/ARI logins, admin API and panel reachable over HTTPS with security headers, HTTP→HTTPS redirect |
+| `s130_admin_site` *(every run)* | Nginx: HTTPS admin panel as the default site; 80 → 443 except the ACME challenge path (`/var/www/betazen-acme`); `/v1` proxied to the public API; CSP and security headers; rate limits on the auth endpoints; `/admin/v1` proxied to loopback. ufw opens 80/443 (owner decision ADR-13). A failing `nginx -t` restores the previous files. |
+| health | Services active, firewall on, private ports bound to loopback only, MongoDB reachable with the service user (schema current, audit chain intact), anonymous MongoDB access refused, real Redis/ARI logins, admin API and panel reachable over HTTPS with security headers, HTTP→HTTPS redirect, `/v1/health`, ACME path served on port 80, agent socket permissions, the agent can run the helper and **nothing else** through sudo |
 
 Managed config files start with `Managed by BetaZen SIP Controller`. Before a managed file is changed its
 previous version is copied to `/var/lib/betazen-sip/config-backups/<timestamp>/`. Files without the marker
@@ -147,10 +155,12 @@ Secrets are generated on the server and are never printed or written to the inst
 - `/var/log/betazen-sip/asterisk-build.log`: full Asterisk configure/compile output
 - `/var/lib/betazen-sip/install-journal.log`: stage and release history
 - `journalctl -u betazen-api`: API service
+- `journalctl -u betazen-agent`: privileged agent; job logs are also in the panel under **Jobs**
 
-## 8. After installation (pending)
+## 8. After installation
 
 1. Give the owner's SSH public key, verify key login, then disable password and root password login (SEC-15).
 2. SMTP details, so email OTP replaces the console code.
-3. Domain and DNS, so a trusted certificate replaces the self-signed one.
+3. Domain and DNS: in the panel, **Domains & SSL** lists the records to create, checks them and issues a
+   Let's Encrypt certificate ([DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
 4. Management VPN, operator VPN, trunks: through the admin panel wizards in later releases.

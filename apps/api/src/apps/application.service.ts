@@ -1,0 +1,364 @@
+import { randomUUID } from 'node:crypto';
+import { isDuplicateKey, type Store } from '../database/mongo';
+import type { AuditLog } from '../security/audit-log';
+import { hmacSha256Hex, randomToken, safeEqualHex } from '../security/crypto-util';
+import { DEFAULT_SCOPES, parseMapping, type AppKind, type Scope } from './catalog';
+
+export type AppStatus = 'pending' | 'configured' | 'tested' | 'active' | 'disabled' | 'error';
+
+export interface ApplicationDoc {
+  _id: string;
+  name: string;
+  kind: AppKind;
+  status: AppStatus;
+  scopes: Scope[];
+  mapping: Record<string, unknown>;
+  notes?: string;
+  created_at: Date;
+  updated_at: Date;
+  last_token_at?: Date | null;
+}
+
+export interface CredentialDoc {
+  _id: string;
+  app_id: string;
+  client_id: string;
+  /** HMAC-SHA256 (server key) of the client secret; the secret itself is never stored. */
+  secret_hash: string;
+  label?: string;
+  created_at: Date;
+  revoked_at?: Date | null;
+  last_used_at?: Date | null;
+}
+
+export interface AccessTokenDoc {
+  _id: string;
+  token_hash: string;
+  app_id: string;
+  credential_id: string;
+  scopes: Scope[];
+  expires_at: Date;
+  created_at: Date;
+}
+
+export class AppError extends Error {
+  constructor(
+    readonly code: 'not_found' | 'name_taken' | 'invalid_client' | 'app_disabled' | 'invalid_token' | 'invalid_state' | 'invalid_scope',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface RequestMeta {
+  ip?: string | null;
+  requestId?: string | null;
+}
+
+export const TOKEN_TTL_SECONDS = 3600;
+const MAX_ACTIVE_CREDENTIALS = 5;
+
+/**
+ * Application clients (blueprint §16): Bizenly, WAapi, WhatsApp Business Calling and custom apps.
+ * Each authenticates with OAuth2 client credentials and receives a short-lived bearer token
+ * carrying only the application's scopes.
+ */
+export class ApplicationService {
+  constructor(
+    private readonly store: Store,
+    private readonly audit: AuditLog,
+    private readonly hmacKey: Buffer,
+    private readonly now: () => Date,
+  ) {}
+
+  private apps() {
+    return this.store.col<ApplicationDoc>('applications');
+  }
+  private creds() {
+    return this.store.col<CredentialDoc>('app_credentials');
+  }
+  private tokens() {
+    return this.store.col<AccessTokenDoc>('app_access_tokens');
+  }
+
+  private hash(value: string): string {
+    return hmacSha256Hex(this.hmacKey, value);
+  }
+
+  async list() {
+    return this.apps().find({}, { sort: { created_at: 1 } }).toArray();
+  }
+
+  async get(id: string): Promise<ApplicationDoc> {
+    const a = await this.apps().findOne({ _id: id });
+    if (!a) throw new AppError('not_found', 'application not found');
+    return a;
+  }
+
+  async credentials(appId: string) {
+    return this.creds().find({ app_id: appId }, { sort: { created_at: -1 }, projection: { secret_hash: 0 } }).toArray();
+  }
+
+  async create(input: { name: string; kind: AppKind; mapping: unknown; scopes?: Scope[]; notes?: string }, actorId: string, meta: RequestMeta = {}) {
+    const mapping = parseMapping(input.kind, input.mapping);
+    const now = this.now();
+    const doc: ApplicationDoc = {
+      _id: randomUUID(),
+      name: input.name.trim(),
+      kind: input.kind,
+      status: 'pending',
+      scopes: [...new Set(input.scopes ?? DEFAULT_SCOPES[input.kind])],
+      mapping,
+      ...(input.notes ? { notes: input.notes } : {}),
+      created_at: now,
+      updated_at: now,
+    };
+    try {
+      await this.store.transaction(async (tx) => {
+        await this.apps().insertOne(doc, { session: tx });
+        await this.audit.append(
+          {
+            actorType: 'owner',
+            actorId,
+            action: 'application.created',
+            result: 'success',
+            ip: meta.ip,
+            requestId: meta.requestId,
+            targetType: 'application',
+            targetId: doc._id,
+            details: { name: doc.name, kind: doc.kind, scopes: doc.scopes },
+          },
+          tx,
+        );
+      });
+    } catch (err) {
+      if (isDuplicateKey(err)) throw new AppError('name_taken', 'an application with this name already exists');
+      throw err;
+    }
+    return doc;
+  }
+
+  async update(id: string, input: { name?: string; mapping?: unknown; scopes?: Scope[]; notes?: string | null }, actorId: string, meta: RequestMeta = {}) {
+    const app = await this.get(id);
+    const set: Partial<ApplicationDoc> = { updated_at: this.now() };
+    if (input.name !== undefined) set.name = input.name.trim();
+    if (input.mapping !== undefined) set.mapping = parseMapping(app.kind, input.mapping);
+    if (input.scopes !== undefined) set.scopes = [...new Set(input.scopes)];
+    const unset = input.notes === null ? { notes: '' as const } : undefined;
+    if (typeof input.notes === 'string') set.notes = input.notes;
+    try {
+      await this.store.transaction(async (tx) => {
+        await this.apps().updateOne({ _id: id }, { $set: set, ...(unset ? { $unset: unset } : {}) }, { session: tx });
+        if (input.scopes !== undefined) {
+          // Narrowed scopes apply immediately: outstanding tokens carry the old set, so end them.
+          await this.tokens().deleteMany({ app_id: id }, { session: tx });
+        }
+        await this.audit.append(
+          {
+            actorType: 'owner',
+            actorId,
+            action: 'application.updated',
+            result: 'success',
+            ip: meta.ip,
+            requestId: meta.requestId,
+            targetType: 'application',
+            targetId: id,
+            details: { fields: Object.keys(input).filter((k) => (input as Record<string, unknown>)[k] !== undefined), scopes: set.scopes },
+          },
+          tx,
+        );
+      });
+    } catch (err) {
+      if (isDuplicateKey(err)) throw new AppError('name_taken', 'an application with this name already exists');
+      throw err;
+    }
+    return this.get(id);
+  }
+
+  /** Owner decisions: activate, or disable (immediately revokes all tokens). */
+  async setStatus(id: string, status: 'active' | 'disabled', actorId: string, meta: RequestMeta = {}) {
+    const app = await this.get(id);
+    if (status === 'active' && !(await this.creds().findOne({ app_id: id, revoked_at: null }))) {
+      throw new AppError('invalid_state', 'create a credential before activating the application');
+    }
+    await this.store.transaction(async (tx) => {
+      await this.apps().updateOne({ _id: id }, { $set: { status, updated_at: this.now() } }, { session: tx });
+      if (status === 'disabled') await this.tokens().deleteMany({ app_id: id }, { session: tx });
+      await this.audit.append(
+        {
+          actorType: 'owner',
+          actorId,
+          action: status === 'active' ? 'application.activated' : 'application.disabled',
+          result: 'success',
+          ip: meta.ip,
+          requestId: meta.requestId,
+          targetType: 'application',
+          targetId: id,
+          details: { name: app.name, previousStatus: app.status },
+        },
+        tx,
+      );
+    });
+    return this.get(id);
+  }
+
+  async remove(id: string, actorId: string, meta: RequestMeta = {}, extra?: (tx: import('../database/mongo').Tx) => Promise<void>) {
+    const app = await this.get(id);
+    await this.store.transaction(async (tx) => {
+      await this.tokens().deleteMany({ app_id: id }, { session: tx });
+      await this.creds().deleteMany({ app_id: id }, { session: tx });
+      if (extra) await extra(tx);
+      await this.apps().deleteOne({ _id: id }, { session: tx });
+      await this.audit.append(
+        {
+          actorType: 'owner',
+          actorId,
+          action: 'application.deleted',
+          result: 'success',
+          ip: meta.ip,
+          requestId: meta.requestId,
+          targetType: 'application',
+          targetId: id,
+          details: { name: app.name, kind: app.kind },
+        },
+        tx,
+      );
+    });
+  }
+
+  /** New client credential. The secret is returned exactly once. */
+  async createCredential(appId: string, label: string | undefined, actorId: string, meta: RequestMeta = {}) {
+    const app = await this.get(appId);
+    if ((await this.creds().countDocuments({ app_id: appId, revoked_at: null })) >= MAX_ACTIVE_CREDENTIALS) {
+      throw new AppError('invalid_state', `at most ${MAX_ACTIVE_CREDENTIALS} active credentials per application; revoke an old one first`);
+    }
+    const clientId = `bzc_${randomToken(18)}`;
+    const clientSecret = `bzs_${randomToken(32)}`;
+    const now = this.now();
+    const doc: CredentialDoc = {
+      _id: randomUUID(),
+      app_id: appId,
+      client_id: clientId,
+      secret_hash: this.hash(clientSecret),
+      ...(label ? { label } : {}),
+      created_at: now,
+      revoked_at: null,
+      last_used_at: null,
+    };
+    await this.store.transaction(async (tx) => {
+      await this.creds().insertOne(doc, { session: tx });
+      if (app.status === 'pending') await this.apps().updateOne({ _id: appId }, { $set: { status: 'configured', updated_at: now } }, { session: tx });
+      await this.audit.append(
+        {
+          actorType: 'owner',
+          actorId,
+          action: 'application.credential_created',
+          result: 'success',
+          ip: meta.ip,
+          requestId: meta.requestId,
+          targetType: 'app_credential',
+          targetId: doc._id,
+          details: { appId, clientId, label: label ?? null },
+        },
+        tx,
+      );
+    });
+    return { id: doc._id, clientId, clientSecret, createdAt: now };
+  }
+
+  async revokeCredential(appId: string, credentialId: string, actorId: string, meta: RequestMeta = {}) {
+    await this.store.transaction(async (tx) => {
+      const r = await this.creds().updateOne({ _id: credentialId, app_id: appId, revoked_at: null }, { $set: { revoked_at: this.now() } }, { session: tx });
+      if (r.matchedCount === 0) throw new AppError('not_found', 'credential not found or already revoked');
+      await this.tokens().deleteMany({ credential_id: credentialId }, { session: tx });
+      await this.audit.append(
+        {
+          actorType: 'owner',
+          actorId,
+          action: 'application.credential_revoked',
+          result: 'success',
+          ip: meta.ip,
+          requestId: meta.requestId,
+          targetType: 'app_credential',
+          targetId: credentialId,
+          details: { appId },
+        },
+        tx,
+      );
+    });
+  }
+
+  /** OAuth2 client_credentials grant. Failures are audited without revealing which part was wrong. */
+  async issueToken(clientId: string, clientSecret: string, requestedScopes: Scope[] | null, meta: RequestMeta = {}) {
+    const fail = async (reason: string, appId?: string): Promise<never> => {
+      await this.audit.append({
+        actorType: 'application',
+        actorId: appId ?? null,
+        action: 'api.token_denied',
+        result: 'denied',
+        ip: meta.ip,
+        requestId: meta.requestId,
+        targetType: 'app_credential',
+        targetId: /^bzc_[A-Za-z0-9_-]{16,64}$/.test(clientId) ? clientId : null,
+        details: { reason },
+      });
+      if (reason === 'app_disabled') throw new AppError('app_disabled', 'application is disabled');
+      if (reason === 'scope_not_granted') throw new AppError('invalid_scope', 'requested scope is not granted to this application');
+      throw new AppError('invalid_client', 'invalid client credentials');
+    };
+    const cred = /^bzc_[A-Za-z0-9_-]{16,64}$/.test(clientId) ? await this.creds().findOne({ client_id: clientId }) : null;
+    // Hash even when the client is unknown so timing does not reveal valid client IDs.
+    const presented = this.hash(clientSecret);
+    if (!cred || !safeEqualHex(presented, cred.secret_hash)) return fail('bad_credentials', cred?.app_id);
+    if (cred.revoked_at) return fail('revoked', cred.app_id);
+    const app = await this.apps().findOne({ _id: cred.app_id });
+    if (!app) return fail('bad_credentials');
+    if (app.status === 'disabled' || app.status === 'error') return fail('app_disabled', app._id);
+    const scopes = requestedScopes ? requestedScopes.filter((s) => app.scopes.includes(s)) : app.scopes;
+    if (requestedScopes && scopes.length !== requestedScopes.length) return fail('scope_not_granted', app._id);
+
+    const token = `bzt_${randomToken(32)}`;
+    const now = this.now();
+    const expiresAt = new Date(now.getTime() + TOKEN_TTL_SECONDS * 1000);
+    await this.tokens().insertOne({
+      _id: randomUUID(),
+      token_hash: this.hash(token),
+      app_id: app._id,
+      credential_id: cred._id,
+      scopes,
+      expires_at: expiresAt,
+      created_at: now,
+    });
+    await this.creds().updateOne({ _id: cred._id }, { $set: { last_used_at: now } });
+    await this.apps().updateOne(
+      { _id: app._id },
+      { $set: { last_token_at: now, ...(app.status === 'configured' || app.status === 'pending' ? { status: 'tested' as const } : {}) } },
+    );
+    await this.audit.append({
+      actorType: 'application',
+      actorId: app._id,
+      action: 'api.token_issued',
+      result: 'success',
+      ip: meta.ip,
+      requestId: meta.requestId,
+      targetType: 'app_credential',
+      targetId: cred._id,
+      details: { scopes },
+    });
+    return { accessToken: token, tokenType: 'Bearer' as const, expiresIn: TOKEN_TTL_SECONDS, scope: scopes.join(' ') };
+  }
+
+  /** Bearer token → application context. */
+  async authenticate(token: string): Promise<{ app: ApplicationDoc; scopes: Scope[]; tokenId: string }> {
+    if (!/^bzt_[A-Za-z0-9_-]{40,64}$/.test(token)) throw new AppError('invalid_token', 'invalid or expired token');
+    const t = await this.tokens().findOne({ token_hash: this.hash(token) });
+    if (!t || t.expires_at.getTime() <= this.now().getTime()) throw new AppError('invalid_token', 'invalid or expired token');
+    const app = await this.apps().findOne({ _id: t.app_id });
+    if (!app || app.status === 'disabled' || app.status === 'error') throw new AppError('invalid_token', 'invalid or expired token');
+    return { app, scopes: t.scopes, tokenId: t._id };
+  }
+
+  async markTested(appId: string) {
+    await this.apps().updateOne({ _id: appId, status: { $in: ['pending', 'configured'] } }, { $set: { status: 'tested', updated_at: this.now() } });
+  }
+}

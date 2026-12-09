@@ -29,7 +29,7 @@ describe('migrator (DB-01)', () => {
 
   it('serializes concurrent runners (installer and service starting together)', async () => {
     const results = await Promise.all([migrate(store), migrate(store), migrate(store)]);
-    expect(results.flatMap((r) => r.applied)).toEqual(['0001_security_foundation']);
+    expect(results.flatMap((r) => r.applied)).toEqual(MIGRATIONS.map((m) => m.id));
   });
 
   it('refuses to run when the database is newer than the code', async () => {

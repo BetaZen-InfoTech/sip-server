@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.3.0"
+INSTALLER_VERSION="0.4.0"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -337,7 +337,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s120_tls_selfsigned s130_admin_site)
+ALWAYS_STAGES=(s110_app_release s115_agent s120_tls_selfsigned s130_admin_site)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -854,6 +854,10 @@ NODE_HOME="$PREFIX/runtime/node"
 NODE_BIN="$NODE_HOME/bin/node"
 API_UNIT=/etc/systemd/system/betazen-api.service
 TLS_DIR="$ETC/tls"
+# Let's Encrypt HTTP-01 webroot, readable by nginx ($STATE is root-only).
+ACME_ROOT=/var/www/betazen-acme
+HELPER=/usr/lib/betazen-sip/helpers/bz-helper
+AGENT_UNIT=/etc/systemd/system/betazen-agent.service
 
 s100_node_runtime() {
   local dir="$PREFIX/runtime/node-v$NODE_VERSION-linux-x64"
@@ -1066,6 +1070,77 @@ EOF
   done
 }
 
+# Privileged agent (ADR-12): the only path from the web application to root.
+#   betazen-api --(Unix socket, group betazen-api)--> betazen-agent --(sudo, one fixed path)--> bz-helper
+# The agent accepts only the operations in apps/api/src/agent/ops.ts; the helper re-validates
+# every argument. sudoers allows exactly one command, for exactly one user.
+s115_agent() {
+  # Socket directory: setgid so the socket the agent creates belongs to group betazen-api.
+  cat > /etc/tmpfiles.d/betazen-sip.conf <<'EOF'
+d /run/betazen-sip 2750 betazen-agent betazen-api -
+EOF
+  systemd-tmpfiles --create /etc/tmpfiles.d/betazen-sip.conf
+
+  [ -f "$PREFIX/current/deploy/bz-helper" ] || die "release has no deploy/bz-helper"
+  install -d -m 0755 -o root -g root /usr/lib/betazen-sip /usr/lib/betazen-sip/helpers "$ACME_ROOT"
+  # A root-owned copy (not a link into a release directory): sudoers pins this exact file.
+  install -m 0755 -o root -g root "$PREFIX/current/deploy/bz-helper" "$HELPER.new"
+  mv -f "$HELPER.new" "$HELPER"
+
+  local sudoers=/etc/sudoers.d/betazen-agent tmp
+  tmp="$(mktemp)"
+  cat > "$tmp" <<EOF
+# Managed by BetaZen SIP Controller - the privileged agent may run the helper, nothing else.
+Defaults:betazen-agent !requiretty, !lecture, env_reset
+betazen-agent ALL=(root) NOPASSWD: $HELPER
+EOF
+  visudo -cqf "$tmp" || { rm -f "$tmp"; die "generated sudoers file failed validation"; }
+  install -m 0440 -o root -g root "$tmp" "$sudoers"; rm -f "$tmp"
+
+  # Renewals (certbot.timer) reload nginx so renewed certificates are served.
+  install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+  write_managed /etc/letsencrypt/renewal-hooks/deploy/betazen-reload-nginx root:root 0755 <<'EOF'
+#!/bin/sh
+# Managed by BetaZen SIP Controller
+nginx -t -q && systemctl reload nginx
+EOF
+  systemctl enable --now certbot.timer >/dev/null 2>&1 || warn "certbot.timer could not be enabled (renewals will not run automatically)"
+
+  # No NoNewPrivileges/ProtectSystem/capability limits here: the agent's child (sudo → helper)
+  # must become root and write /etc/nginx and /etc/letsencrypt. The agent itself is a small,
+  # unprivileged process with no network listener and no database access.
+  write_managed "$AGENT_UNIT" root:root 0644 <<EOF
+# Managed by BetaZen SIP Controller
+[Unit]
+Description=BetaZen SIP Controller - privileged agent (restricted operations only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=betazen-agent
+Group=betazen-agent
+WorkingDirectory=$PREFIX/current/apps/api
+ExecStart=$NODE_BIN dist/agent/main.js
+Restart=on-failure
+RestartSec=3
+UMask=0007
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable betazen-agent >/dev/null 2>&1
+  systemctl restart betazen-agent
+  local i
+  for i in $(seq 1 15); do [ -S /run/betazen-sip/agent.sock ] && break; sleep 1; done
+  [ -S /run/betazen-sip/agent.sock ] || { journalctl -u betazen-agent -n 20 --no-pager || true; die "betazen-agent did not create its socket"; }
+  ok "Privileged agent running (socket $(stat -c '%U:%G %a' /run/betazen-sip/agent.sock))"
+}
+
 # Server addresses for the certificate: all global IPs on this host (override: BETAZEN_PUBLIC_IP).
 server_ips() {
   if [ -n "${BETAZEN_PUBLIC_IP:-}" ]; then echo "$BETAZEN_PUBLIC_IP"; return; fi
@@ -1103,7 +1178,7 @@ s120_tls_selfsigned() {
 s130_admin_site() {
   # Snapshot so a failing `nginx -t` restores the previous working files instead of leaving
   # a broken config behind (nginx keeps serving the old one until a restart/reboot).
-  local nginx_files="/etc/nginx/sites-available/betazen-default /etc/nginx/snippets/betazen-headers.conf /etc/nginx/conf.d/betazen-ratelimit.conf"
+  local nginx_files="/etc/nginx/sites-available/betazen-default /etc/nginx/snippets/betazen-headers.conf /etc/nginx/conf.d/betazen-ratelimit.conf /etc/nginx/snippets/betazen-server-common.conf /etc/nginx/snippets/betazen-admin-app.conf /etc/nginx/snippets/betazen-public-api.conf"
   local snap; snap="$(mktemp -d)"
   local f; for f in $nginx_files; do [ -f "$f" ] && cp -a --parents "$f" "$snap/"; done
   # Same CSP as e2e/local-server.cjs (tested there in a real browser).
@@ -1122,13 +1197,59 @@ limit_req_zone $binary_remote_addr zone=betazen_auth:10m rate=20r/m;
 limit_req_zone $binary_remote_addr zone=betazen_api:10m rate=10r/s;
 limit_req_status 429;
 EOF
+  # Shared by the IP default site and the hostname sites written by bz-helper (web-apply).
+  write_managed /etc/nginx/snippets/betazen-server-common.conf root:root 0644 <<'EOF'
+# Managed by BetaZen SIP Controller
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_prefer_server_ciphers off;
+ssl_session_cache shared:betazen_tls:10m;
+ssl_session_timeout 1d;
+ssl_session_tickets off;
+client_max_body_size 64k;
+client_body_timeout 15s;
+client_header_timeout 15s;
+EOF
+  # The application API (/v1, 127.0.0.1:3000).
+  write_managed /etc/nginx/snippets/betazen-public-api.conf root:root 0644 <<'EOF'
+# Managed by BetaZen SIP Controller
+location /v1/ {
+    limit_req zone=betazen_api burst=40 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+}
+location = /v1/auth/token {
+    limit_req zone=betazen_auth burst=10 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+}
+EOF
   # Replaces the v0.1 catch-all: the admin panel is the default site on the server IP (ADR-13).
+  # Port 80 serves only ACME HTTP-01 challenges (Let's Encrypt) and redirects everything else.
   write_managed /etc/nginx/sites-available/betazen-default root:root 0644 <<EOF
 # Managed by BetaZen SIP Controller
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
     server_name _;
+    location ^~ /.well-known/acme-challenge/ {
+        root $ACME_ROOT;
+        default_type text/plain;
+        try_files \$uri =404;
+    }
     location / { return 301 https://\$host\$request_uri; }
 }
 
@@ -1140,53 +1261,52 @@ server {
 
     ssl_certificate     $TLS_DIR/server.crt;
     ssl_certificate_key $TLS_DIR/server.key;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers off;
-    ssl_session_cache shared:betazen_tls:10m;
-    ssl_session_timeout 1d;
-    ssl_session_tickets off;
-
-    client_max_body_size 64k;
-    client_body_timeout 15s;
-    client_header_timeout 15s;
-    root $PREFIX/current/web;
-
-    location /admin/v1/ {
-        limit_req zone=betazen_api burst=40 nodelay;
-        include snippets/betazen-headers.conf;
-        proxy_pass http://127.0.0.1:3001;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Request-Id \$request_id;
-        proxy_set_header Connection "";
-        proxy_read_timeout 30s;
-    }
-    location ~ ^/admin/v1/(auth/(login|possession|second-factor|resend|step-up/start)|enrollment/) {
-        limit_req zone=betazen_auth burst=10 nodelay;
-        include snippets/betazen-headers.conf;
-        proxy_pass http://127.0.0.1:3001;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Request-Id \$request_id;
-        proxy_set_header Connection "";
-        proxy_read_timeout 30s;
-    }
-    location /assets/ {
-        include snippets/betazen-headers.conf;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
-        try_files \$uri =404;
-    }
-    location / {
-        include snippets/betazen-headers.conf;
-        add_header Cache-Control "no-store" always;
-        try_files \$uri /index.html;
-    }
+    include snippets/betazen-server-common.conf;
+    include snippets/betazen-public-api.conf;
+    include snippets/betazen-admin-app.conf;
 }
 EOF
+  # The admin panel and its API (also served on the admin hostname once a domain is active).
+  write_managed /etc/nginx/snippets/betazen-admin-app.conf root:root 0644 <<EOF
+# Managed by BetaZen SIP Controller
+root $PREFIX/current/web;
+
+location /admin/v1/ {
+    limit_req zone=betazen_api burst=40 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id \$request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+}
+location ~ ^/admin/v1/(auth/(login|possession|second-factor|resend|step-up/start)|enrollment/) {
+    limit_req zone=betazen_auth burst=10 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id \$request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+}
+location /assets/ {
+    include snippets/betazen-headers.conf;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    try_files \$uri =404;
+}
+location / {
+    include snippets/betazen-headers.conf;
+    add_header Cache-Control "no-store" always;
+    try_files \$uri /index.html;
+}
+EOF
+  install -d -m 0755 -o root -g root "$ACME_ROOT"
   ln -sfn /etc/nginx/sites-available/betazen-default /etc/nginx/sites-enabled/betazen-default
   if ! nginx -t >/dev/null 2>&1; then
     nginx -t || true
@@ -1210,8 +1330,8 @@ health() {
   echo
   info "Health check"
   local problems=0 svc
-  local services="asterisk redis-server nginx fail2ban betazen-api"
-  [ "$DB_MODE" = local ] && services="asterisk mongod redis-server nginx fail2ban betazen-api"
+  local services="asterisk redis-server nginx fail2ban betazen-api betazen-agent"
+  [ "$DB_MODE" = local ] && services="asterisk mongod redis-server nginx fail2ban betazen-api betazen-agent"
   for svc in $services; do
     if systemctl is-active --quiet "$svc"; then ok "service $svc active"; else fail "service $svc NOT active"; problems=$((problems+1)); fi
   done
@@ -1219,7 +1339,7 @@ health() {
 
   # Private ports must never listen on a public address (SEC-20).
   local port line
-  for port in 27017 5432 6379 8088 5038 5060 3001; do
+  for port in 27017 5432 6379 8088 5038 5060 3001 3000; do
     while read -r line; do
       [ -z "$line" ] && continue
       case "$line" in
@@ -1270,6 +1390,28 @@ health() {
   if [ "$(curl -s -o /dev/null -m 5 -w '%{http_code} %{redirect_url}' http://127.0.0.1/ 2>/dev/null)" = "301 https://127.0.0.1/" ]; then
     ok "HTTP redirects to HTTPS"
   else fail "HTTP does not redirect to HTTPS"; problems=$((problems+1)); fi
+  if [ "$(curl -sk -m 5 https://127.0.0.1/v1/health 2>/dev/null)" = '{"status":"ok"}' ]; then
+    ok "application API (/v1) reachable through HTTPS"
+  else fail "application API (/v1) not reachable through HTTPS"; problems=$((problems+1)); fi
+  # ACME challenge path served on port 80 (needed for Let's Encrypt issuance and renewal).
+  local probe="bz-health-$RUN_TS"
+  install -d -m 0755 "$ACME_ROOT/.well-known/acme-challenge"
+  echo "$probe" > "$ACME_ROOT/.well-known/acme-challenge/$probe"
+  if [ "$(curl -s -m 5 "http://127.0.0.1/.well-known/acme-challenge/$probe" 2>/dev/null)" = "$probe" ]; then
+    ok "ACME HTTP-01 challenge path served on port 80"
+  else fail "ACME challenge path not served on port 80"; problems=$((problems+1)); fi
+  rm -f "$ACME_ROOT/.well-known/acme-challenge/$probe"
+
+  # Privileged path end to end, exactly as the agent uses it (read-only operation).
+  if [ -S /run/betazen-sip/agent.sock ] && [ "$(stat -c '%G %a' /run/betazen-sip/agent.sock)" = "betazen-api 660" ]; then
+    ok "agent socket: group betazen-api, mode 0660"
+  else fail "agent socket missing or wrong permissions"; problems=$((problems+1)); fi
+  if setpriv --reuid=betazen-agent --regid=betazen-agent --init-groups sudo -n "$HELPER" tls-status >/dev/null 2>&1; then
+    ok "agent can run the helper through sudo (and nothing else is allowed)"
+  else fail "agent cannot run the helper through sudo"; problems=$((problems+1)); fi
+  if setpriv --reuid=betazen-agent --regid=betazen-agent --init-groups sudo -n /usr/bin/id >/dev/null 2>&1; then
+    fail "betazen-agent can run arbitrary commands through sudo"; problems=$((problems+1))
+  else ok "sudo refuses any other command for betazen-agent"; fi
 
   echo
   echo "${c_bld}================ BetaZen SIP Controller - installation summary ================${c_off}"
@@ -1292,7 +1434,7 @@ health() {
   echo "  Pending (later releases / owner input):"
   echo "    - SMTP for email OTP (until then sign-in uses 'betazen-sip login-token')"
   echo "    - Owner SSH public key, then disable password + root SSH login (SEC-15)"
-  echo "    - Domain + DNS records, TLS certificates (DNS/SSL wizard)"
+  echo "    - Domain: create the DNS records, verify, issue the certificate (admin panel > Domains & SSL)"
   echo "    - WireGuard management VPN peer, operator VPN to CCR2004"
   echo "    - SIP trunks (operator handoff data), Meta, AI providers"
   echo "${c_bld}================================================================================${c_off}"

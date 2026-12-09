@@ -260,6 +260,56 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('domains, applications (credential shown once), guides and jobs', async ({ page }) => {
+    test.skip(REMOTE, 'creates data; run against the local harness only');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await page.getByRole('link', { name: 'Domains & SSL' }).click();
+    await expect(page.getByRole('heading', { name: 'Domains & SSL' })).toBeVisible();
+    await page.getByLabel('Base domain').fill('Example.com');
+    await page.getByLabel('Public IPv4 override (optional)').fill('203.0.114.10');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('host-sip-admin')).toContainText('sip-admin');
+    await expect(page.getByTestId('host-sip-admin')).toContainText('203.0.114.10');
+    await expect(page.getByTestId('host-sip-admin')).toContainText('Not checked');
+    await expect(page.getByText(/must point to this server/)).toBeVisible();
+    await snap(page, '08-domains');
+
+    await page.getByRole('link', { name: 'Applications' }).click();
+    await page.getByRole('button', { name: 'New application' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Bizenly e2e');
+    await page.getByLabel('Bizenly application ID').fill('bz-e2e-1');
+    await page.getByLabel('Workstation IDs (comma separated)').fill('ws-1, ws-2');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Bizenly e2e' })).toBeVisible();
+    await expect(page.getByText('ws-1, ws-2')).toBeVisible();
+    await page.getByLabel('Credential label').fill('e2e');
+    await page.getByRole('button', { name: 'Create credential' }).click();
+    await expect(page.getByTestId('secret-client_secret')).toHaveText(/^bzs_[A-Za-z0-9_-]{40,}$/);
+    await snap(page, '09-application-credential');
+    await page.getByRole('button', { name: 'I have stored it safely' }).click();
+    await expect(page.getByTestId('secret-client_secret')).toHaveCount(0);
+    await expect(page.getByText('never used')).toBeVisible();
+    // Private targets are refused for webhooks.
+    await page.getByLabel('Endpoint URL (https)').fill('https://127.0.0.1/hook');
+    await page.getByRole('button', { name: 'Add webhook' }).click();
+    await expect(page.getByRole('alert')).toContainText(/private, loopback/i);
+    await page.getByRole('button', { name: 'Activate' }).click();
+    await expect(page.getByRole('button', { name: 'Activate' })).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Integration guides' }).click();
+    await page.getByRole('button', { name: 'WhatsApp Business Calling (Meta)' }).click();
+    await expect(page.getByText('wa.meta.vc')).toBeVisible();
+    await page.getByRole('button', { name: 'Verifying webhooks' }).click();
+    await expect(page.getByText('Python (Flask)')).toBeVisible();
+
+    await page.getByRole('link', { name: 'Jobs' }).click();
+    await expect(page.getByRole('heading', { name: 'Privileged jobs' })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
   test('signing out another session ends it; a revoked session returns to sign-in', async ({ browser }) => {
     const a = await browser.newContext({ ignoreHTTPSErrors: REMOTE });
     const b = await browser.newContext({ ignoreHTTPSErrors: REMOTE });

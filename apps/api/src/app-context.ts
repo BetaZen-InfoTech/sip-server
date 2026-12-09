@@ -1,7 +1,14 @@
 import { existsSync } from 'node:fs';
+import { AgentClient } from './agent/agent-client';
+import { ApplicationService } from './apps/application.service';
+import type { SafePostOptions } from './apps/safe-https';
+import { WebhookService } from './apps/webhook.service';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
 import type { AppConfig } from './config';
 import { MongoStore, type Store } from './database/mongo';
+import type { DnsTransport, ResolverSpec } from './domains/dns-check';
+import { DomainService } from './domains/domain.service';
+import { JobService } from './jobs/job.service';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
 import { SecretVault, deriveKey, loadKeyringFile, parseKeyring, generateKeyringJson, type MasterKeyring } from './security/secret-vault';
@@ -15,6 +22,10 @@ export interface AppContext {
   audit: AuditLog;
   throttle: LoginThrottle;
   auth: OwnerAuthService;
+  domains: DomainService;
+  jobs: JobService;
+  apps: ApplicationService;
+  webhooks: WebhookService;
   now: () => Date;
 }
 
@@ -47,10 +58,21 @@ async function loadKeyring(config: AppConfig): Promise<MasterKeyring> {
   return loadKeyringFile(config.BETAZEN_MASTER_KEY_FILE);
 }
 
-export async function createAppContext(
-  config: AppConfig,
-  opts: { store?: Store; admin?: boolean; keyring?: MasterKeyring; mailer?: Mailer; now?: () => Date } = {},
-): Promise<AppContext> {
+export interface AppContextOptions {
+  store?: Store;
+  admin?: boolean;
+  keyring?: MasterKeyring;
+  mailer?: Mailer;
+  now?: () => Date;
+  /** Tests: DNS transport/resolvers and interface IPs for the domain checks. */
+  dns?: { transport?: DnsTransport; resolvers?: readonly ResolverSpec[]; interfaceIps?: () => string[] };
+  /** Tests: agent socket path override. */
+  agentSocket?: string;
+  /** Tests: allow loopback webhook receivers with a private CA. */
+  webhookTesting?: SafePostOptions['testing'];
+}
+
+export async function createAppContext(config: AppConfig, opts: AppContextOptions = {}): Promise<AppContext> {
   const now = opts.now ?? (() => new Date());
   const store = opts.store ?? (await openStore(config, { admin: opts.admin }));
   const keyring = opts.keyring ?? (await loadKeyring(config));
@@ -66,5 +88,32 @@ export async function createAppContext(
     { otpHmacKey: deriveKey(keyring, 'email-otp-hmac'), recoveryHmacKey: deriveKey(keyring, 'recovery-code-hmac') },
     now,
   );
-  return { config, store, keyring, vault, audit, throttle, auth, now };
+  const domains = new DomainService(store, audit, now, opts.dns?.transport, { resolvers: opts.dns?.resolvers, interfaceIps: opts.dns?.interfaceIps });
+  const jobs = new JobService(store, audit, new AgentClient(opts.agentSocket ?? config.BETAZEN_AGENT_SOCKET), now);
+  const apps = new ApplicationService(store, audit, deriveKey(keyring, 'app-credential-hmac'), now);
+  const webhooks = new WebhookService(store, vault, audit, apps, now, opts.webhookTesting);
+  registerJobHooks(store, jobs, now);
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, now };
+}
+
+/** What a successful job changes in the recorded state. */
+function registerJobHooks(store: Store, jobs: JobService, now: () => Date) {
+  const settings = store.col<{ _id: string; value: unknown; updated_at: Date; updated_by: string }>('server_settings');
+  jobs.onSuccess('domains.activate', async (job) => {
+    const p = job.params as { adminHost: string; apiHost: string | null; staging: boolean };
+    await settings.updateOne(
+      { _id: 'domains.active' },
+      {
+        $set: {
+          value: { adminHost: p.adminHost, apiHost: p.apiHost, staging: p.staging, activatedAt: now().toISOString(), jobId: job._id },
+          updated_at: now(),
+          updated_by: job.requested_by,
+        },
+      },
+      { upsert: true },
+    );
+  });
+  jobs.onSuccess('domains.deactivate', async () => {
+    await settings.deleteOne({ _id: 'domains.active' });
+  });
 }

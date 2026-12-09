@@ -1,0 +1,192 @@
+import {
+  CanActivate,
+  Controller,
+  type DynamicModule,
+  ExecutionContext,
+  Get,
+  HttpCode,
+  Inject,
+  Injectable,
+  Module,
+  Post,
+  Req,
+  Res,
+  SetMetadata,
+  UseGuards,
+  type INestApplication,
+} from '@nestjs/common';
+import { NestFactory, Reflector } from '@nestjs/core';
+import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
+import type { AppContext } from '../app-context';
+import { AppError, type ApplicationDoc } from '../apps/application.service';
+import { SCOPE_NAMES, type Scope } from '../apps/catalog';
+import { ApiError, ApiExceptionFilter, RateLimiter, requestIdMiddleware, securityHeadersMiddleware, type AppRequest } from '../http/http-support';
+import { APP_CONTEXT } from '../http/tokens';
+
+/**
+ * Public application API (/v1, blueprint §19) on 127.0.0.1:3000, published by Nginx on the API
+ * hostname. Separate from the owner admin API: different port, authentication and module; it
+ * never exposes infrastructure operations.
+ */
+export const PUBLIC_PREFIX = 'v1';
+
+export interface PublicRequest extends AppRequest {
+  application?: { app: ApplicationDoc; scopes: Scope[]; tokenId: string };
+}
+
+const REQUIRED_SCOPE = 'betazen:required-scope';
+export const RequireScope = (scope: Scope) => SetMetadata(REQUIRED_SCOPE, scope);
+
+@Injectable()
+export class AppTokenGuard implements CanActivate {
+  constructor(
+    @Inject(APP_CONTEXT) private readonly ctx: AppContext,
+    private readonly reflector: Reflector,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<PublicRequest>();
+    const res = context.switchToHttp().getResponse<Response>();
+    const m = /^Bearer ([A-Za-z0-9_-]{1,200})$/.exec(req.get('authorization') ?? '');
+    if (!m) {
+      res.setHeader('WWW-Authenticate', 'Bearer realm="betazen"');
+      throw new ApiError(401, 'unauthenticated', 'bearer token required');
+    }
+    try {
+      req.application = await this.ctx.apps.authenticate(m[1]!);
+    } catch (err) {
+      if (err instanceof AppError) {
+        res.setHeader('WWW-Authenticate', 'Bearer realm="betazen", error="invalid_token"');
+        throw new ApiError(401, 'invalid_token', 'invalid or expired token');
+      }
+      throw err;
+    }
+    const scope = this.reflector.getAllAndOverride<Scope | undefined>(REQUIRED_SCOPE, [context.getHandler(), context.getClass()]);
+    if (scope && !req.application.scopes.includes(scope)) {
+      res.setHeader('WWW-Authenticate', `Bearer realm="betazen", error="insufficient_scope", scope="${scope}"`);
+      throw new ApiError(403, 'insufficient_scope', `this token lacks the ${scope} scope`);
+    }
+    return true;
+  }
+}
+
+const TokenRequest = z.object({
+  grant_type: z.literal('client_credentials'),
+  client_id: z.string().max(100).optional(),
+  client_secret: z.string().max(200).optional(),
+  scope: z.string().max(500).optional(),
+});
+
+@Controller()
+export class PublicController {
+  constructor(@Inject(APP_CONTEXT) private readonly ctx: AppContext) {}
+
+  @Get('health')
+  health() {
+    return { status: 'ok' };
+  }
+
+  /**
+   * OAuth 2.0 client credentials (RFC 6749 §4.4). Credentials in HTTP Basic or in the body;
+   * JSON or form-encoded. Errors use the OAuth error format.
+   */
+  @Post('auth/token')
+  @HttpCode(200)
+  async token(@Req() req: PublicRequest, @Res() res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    const oauthError = (status: number, error: string, description: string) => res.status(status).json({ error, error_description: description });
+    const parsed = TokenRequest.safeParse(req.body ?? {});
+    if (!parsed.success) return oauthError(400, 'unsupported_grant_type', 'grant_type must be client_credentials');
+    let clientId = parsed.data.client_id;
+    let clientSecret = parsed.data.client_secret;
+    const basic = /^Basic ([A-Za-z0-9+/=]{1,400})$/.exec(req.get('authorization') ?? '');
+    if (basic) {
+      const decoded = Buffer.from(basic[1]!, 'base64').toString('utf8');
+      const i = decoded.indexOf(':');
+      if (i > 0) {
+        clientId = decodeURIComponent(decoded.slice(0, i));
+        clientSecret = decodeURIComponent(decoded.slice(i + 1));
+      }
+    }
+    if (!clientId || !clientSecret) return oauthError(401, 'invalid_client', 'client authentication required');
+    let scopes: Scope[] | null = null;
+    if (parsed.data.scope) {
+      const requested = parsed.data.scope.split(/\s+/).filter(Boolean);
+      if (!requested.every((s) => (SCOPE_NAMES as readonly string[]).includes(s))) return oauthError(400, 'invalid_scope', 'unknown scope requested');
+      scopes = requested as Scope[];
+    }
+    try {
+      const t = await this.ctx.apps.issueToken(clientId, clientSecret, scopes, { ip: req.ip ?? null, requestId: req.requestId ?? null });
+      return res.status(200).json({ access_token: t.accessToken, token_type: t.tokenType, expires_in: t.expiresIn, scope: t.scope });
+    } catch (err) {
+      if (err instanceof AppError) {
+        if (err.code === 'app_disabled') return oauthError(400, 'unauthorized_client', 'application is disabled');
+        if (err.code === 'invalid_scope') return oauthError(400, 'invalid_scope', err.message);
+        return oauthError(401, 'invalid_client', 'invalid client credentials');
+      }
+      throw err;
+    }
+  }
+
+  /** Who am I: the application, its scopes and mapping (lets integrators verify their setup). */
+  @Get('me')
+  @UseGuards(AppTokenGuard)
+  me(@Req() req: PublicRequest) {
+    const { app, scopes } = req.application!;
+    return { application: { id: app._id, name: app.name, kind: app.kind, status: app.status, mapping: app.mapping }, scopes };
+  }
+
+  /** The application's own webhook endpoints (read-only here; managed by the owner). */
+  @Get('webhooks')
+  @UseGuards(AppTokenGuard)
+  @RequireScope('webhooks:manage')
+  async webhooks(@Req() req: PublicRequest) {
+    const rows = await this.ctx.webhooks.list(req.application!.app._id);
+    return { webhooks: rows.map((w) => ({ id: w._id, url: w.url, events: w.events, enabled: w.enabled })) };
+  }
+}
+
+@Module({})
+class PublicModule {
+  static forContext(ctx: AppContext): DynamicModule {
+    return {
+      module: PublicModule,
+      controllers: [PublicController],
+      providers: [{ provide: APP_CONTEXT, useValue: ctx }, AppTokenGuard],
+    };
+  }
+}
+
+function errorHandler(filter: ApiExceptionFilter) {
+  return (err: unknown, req: Request, res: Response, next: NextFunction) => {
+    filter.catch(err, { switchToHttp: () => ({ getRequest: () => req, getResponse: () => res, getNext: () => next }) } as never);
+  };
+}
+
+export async function createPublicApp(ctx: AppContext, opts: { tokenRatePerMinute?: number; generalRatePerMinute?: number; logger?: false | ('error' | 'warn' | 'log')[] } = {}): Promise<INestApplication> {
+  const server = express();
+  server.disable('x-powered-by');
+  server.set('trust proxy', 'loopback');
+  const filter = new ApiExceptionFilter();
+  server.use(requestIdMiddleware as express.RequestHandler);
+  server.use(securityHeadersMiddleware);
+  server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? 1200, 60_000).middleware('v1'));
+  server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? 30, 60_000).middleware('token'));
+  server.use(express.json({ limit: '64kb', strict: true, type: 'application/json' }));
+  server.use(`/${PUBLIC_PREFIX}/auth/token`, express.urlencoded({ extended: false, limit: '4kb', type: 'application/x-www-form-urlencoded' }));
+  server.use(errorHandler(filter));
+
+  const app = await NestFactory.create<NestExpressApplication>(PublicModule.forContext(ctx), new ExpressAdapter(server), {
+    bodyParser: false,
+    logger: opts.logger ?? ['error', 'warn'],
+  });
+  app.setGlobalPrefix(PUBLIC_PREFIX);
+  app.useGlobalFilters(filter);
+  await app.init();
+  server.use((_req: Request, _res: Response, next: NextFunction) => next(new ApiError(404, 'not_found', 'not found')));
+  server.use(errorHandler(filter));
+  return app;
+}

@@ -4,12 +4,16 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.2.0, early development.** Done so far:
+> **Status: v0.4.0, early development.** Done so far:
 >
-> - The installer sets up the infrastructure and the controller application.
+> - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
 >   Center, sessions and the audit log.
-> - Telephony features (trunks, routing, calls, WhatsApp, AI) are later phases.
+> - Domains & SSL: DNS records for your domain, verification against public and authoritative DNS, and
+>   Let's Encrypt certificates issued through a restricted privileged agent.
+> - Applications: Bizenly, WAapi, Meta WhatsApp and custom apps get OAuth client credentials, a `/v1` API and
+>   signed webhooks, with step-by-step integration guides in the panel.
+> - Telephony features (trunks, routing, calls, WhatsApp calling, AI) are later phases.
 >
 > See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for the exact status of every requirement.
 
@@ -22,12 +26,19 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Architecture, audit findings, decisions (ADRs) |
 | [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) | Requirement matrix and progress tracker |
 | [docs/SECURITY.md](docs/SECURITY.md) | Authentication, secrets, audit, exposure rules |
+| [docs/DNS_SSL_SETUP.md](docs/DNS_SSL_SETUP.md) | Domain, DNS records and Let's Encrypt certificates |
+| [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) | Public `/v1` API and OAuth client credentials |
+| [docs/WEBHOOK_DOCUMENTATION.md](docs/WEBHOOK_DOCUMENTATION.md) | Webhook events, signatures, retries |
+| [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md) | Connecting Bizenly |
+| [docs/WAAPI_INTEGRATION.md](docs/WAAPI_INTEGRATION.md) | Connecting WAapi |
+| [docs/META_WHATSAPP_SETUP.md](docs/META_WHATSAPP_SETUP.md) | Official Meta WhatsApp Business Calling over SIP |
 | [CHANGELOG.md](CHANGELOG.md) | Changes per release |
 
 ## Repository layout
 
 ```text
-apps/api/                  NestJS owner admin API (/admin/v1) + console CLI (betazen-sip)
+apps/api/                  NestJS owner admin API (/admin/v1), public API (/v1), privileged agent, console CLI (betazen-sip)
+deploy/bz-helper           Root helper the agent may run through sudo (certificates, Nginx)
 apps/admin-web/            React admin panel (static, served by Nginx)
 e2e/                       Playwright browser tests (local harness or real server)
 scripts/build-release.sh   Builds the installable release bundle

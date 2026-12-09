@@ -119,11 +119,40 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     evidence: ari.reachable ? `Asterisk ${ari.version ?? ''} reachable, ${ari.activeChannels ?? 0} active channels` : (ari.error ?? 'unreachable'),
   });
 
+  const domains = await ctx.domains.overview();
+  const enabledHosts = domains.hosts.filter((h) => h.enabled && h.configured);
+  const okHosts = enabledHosts.filter((h) => h.dnsStatus === 'ok');
+  items.push({
+    id: 'platform.domains',
+    group: 'platform',
+    title: 'Domains & DNS (DNS only, no proxy)',
+    status: !domains.baseDomain ? 'action_required' : okHosts.length === enabledHosts.length ? 'done' : 'warning',
+    evidence: !domains.baseDomain
+      ? 'no base domain saved'
+      : `${domains.baseDomain}: ${okHosts.length}/${enabledHosts.length} hostnames point here${domains.lastCheckedAt ? ` (checked ${domains.lastCheckedAt})` : ' (not checked yet)'}`,
+    action: !domains.baseDomain
+      ? 'Open Domains & SSL, enter your domain and create the A records shown there.'
+      : okHosts.length === enabledHosts.length
+        ? undefined
+        : 'Create the missing A records (grey cloud on Cloudflare) and run the DNS check again.',
+  });
+
+  const apps = await ctx.apps.list();
+  const live = apps.filter((a) => a.status === 'active');
+  items.push({
+    id: 'integrations.applications',
+    group: 'integrations',
+    title: 'Applications (Bizenly, WAapi, custom) with API credentials',
+    status: live.length ? 'done' : apps.length ? 'warning' : 'action_required',
+    evidence: apps.length ? apps.map((a) => `${a.name} (${a.kind}): ${a.status}`).join(', ') : 'no applications registered',
+    action: live.length ? undefined : 'Open Applications, register your app, create a credential, test the webhook and activate it.',
+  });
+
   // Later phases: reported honestly as not yet available in this release.
   for (const [id, group, title] of [
     ['telephony.trunks', 'telephony', 'Operator SIP trunks (Jio / Airtel / Vi)'],
     ['telephony.vpn', 'telephony', 'MikroTik / WireGuard site link'],
-    ['integrations.whatsapp', 'integrations', 'WhatsApp Business calling (Meta)'],
+    ['integrations.whatsapp', 'integrations', 'WhatsApp Business calling (Meta SIP media)'],
     ['integrations.ai', 'integrations', 'AI voice agent'],
   ] as const) {
     items.push({ id, group, title, status: 'not_available', evidence: 'arrives in a later release of the controller' });

@@ -24,6 +24,9 @@ cp -r apps/api/dist "$OUT/release/apps/api/dist"
 find "$OUT/release/apps/api/dist" -name '*.map' -delete
 cp apps/admin-web/package.json "$OUT/release/apps/admin-web/"
 cp -r apps/admin-web/dist "$OUT/release/web"
+# Root helper for the privileged agent (installed to /usr/lib/betazen-sip/helpers by install.sh).
+mkdir -p "$OUT/release/deploy"
+cp deploy/bz-helper "$OUT/release/deploy/bz-helper"
 
 # Nothing that looks like a secret or local state may ship.
 if find "$OUT" \( -name '*.env' -o -name '*.key' -o -name '*.pem' -o -name '.data' \) | grep -q .; then

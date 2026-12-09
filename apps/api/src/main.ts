@@ -4,13 +4,16 @@ import { createAppContext } from './app-context';
 import { loadConfig } from './config';
 import { assertSchemaCurrent, migrate } from './database/migrator';
 import { createAdminApp } from './http/admin-app';
+import { createPublicApp } from './public-api/public-app';
 
 /**
- * Owner admin API process. Listens on loopback only (127.0.0.1:3001); Nginx terminates TLS and
- * is the only public entry point (ADR-13).
+ * Controller API process. Both listeners are loopback only; Nginx terminates TLS and is the only
+ * public entry point (ADR-13): the owner admin API on 127.0.0.1:3001 (/admin/v1) and the
+ * application API on 127.0.0.1:3000 (/v1).
  */
 async function bootstrap() {
   const config = loadConfig();
+  const log = new Logger('betazen-api');
   const ctx = await createAppContext(config);
   if (config.NODE_ENV === 'production') {
     // The service's database user cannot change the schema; the installer migrates first.
@@ -18,11 +21,18 @@ async function bootstrap() {
   } else {
     await migrate(ctx.store);
   }
-  const app = await createAdminApp(ctx);
-  await app.listen(config.ADMIN_LISTEN_PORT, config.ADMIN_LISTEN_HOST);
-  new Logger('betazen-api').log(`admin API listening on ${config.ADMIN_LISTEN_HOST}:${config.ADMIN_LISTEN_PORT}`);
+  const interrupted = await ctx.jobs.recoverInterrupted();
+  if (interrupted) log.warn(`${interrupted} privileged job(s) were interrupted by a restart and marked failed`);
+
+  const admin = await createAdminApp(ctx);
+  await admin.listen(config.ADMIN_LISTEN_PORT, config.ADMIN_LISTEN_HOST);
+  log.log(`admin API listening on ${config.ADMIN_LISTEN_HOST}:${config.ADMIN_LISTEN_PORT}`);
+  const pub = await createPublicApp(ctx);
+  await pub.listen(config.PUBLIC_LISTEN_PORT, config.PUBLIC_LISTEN_HOST);
+  log.log(`application API listening on ${config.PUBLIC_LISTEN_HOST}:${config.PUBLIC_LISTEN_PORT}`);
+
   const shutdown = async () => {
-    await app.close();
+    await Promise.allSettled([admin.close(), pub.close()]);
     await ctx.store.close();
     process.exit(0);
   };

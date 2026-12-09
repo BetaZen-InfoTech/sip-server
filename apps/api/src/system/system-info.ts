@@ -14,7 +14,7 @@ const execFileP = promisify(execFile);
  * measured is reported as `null` / "unknown" with the reason).
  */
 
-export const MANAGED_SERVICES = ['asterisk', 'mongod', 'redis-server', 'nginx', 'fail2ban', 'betazen-api'] as const;
+export const MANAGED_SERVICES = ['asterisk', 'mongod', 'redis-server', 'nginx', 'fail2ban', 'betazen-api', 'betazen-agent'] as const;
 
 /** Services this server runs: mongod only when MongoDB is installed locally. */
 export function managedServices(config: { BETAZEN_MONGODB_MODE: 'local' | 'remote' }): string[] {

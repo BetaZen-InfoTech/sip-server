@@ -33,14 +33,15 @@ export function onAuthLost(fn: Listener): () => void {
 }
 
 export async function api<T>(
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   opts: { background?: boolean; quiet401?: boolean } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
+  const hasBody = method !== 'GET' && method !== 'DELETE';
   if (method !== 'GET') {
-    headers['Content-Type'] = 'application/json';
+    if (hasBody) headers['Content-Type'] = 'application/json';
     const csrf = csrfToken();
     if (csrf) headers['X-CSRF-Token'] = csrf;
   }
@@ -52,7 +53,7 @@ export async function api<T>(
       headers,
       credentials: 'same-origin',
       cache: 'no-store',
-      body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+      body: hasBody ? JSON.stringify(body ?? {}) : undefined,
     });
   } catch {
     throw new ApiFailure(0, 'network_error', 'Cannot reach the server. Check your connection.');
@@ -156,6 +157,127 @@ export interface AuditEntry {
   ip: string | null;
   requestId: string | null;
   details: Record<string, unknown>;
+}
+
+// ------------------------------------------------------------------ domains, TLS, jobs
+
+export type DnsStatus = 'unknown' | 'ok' | 'missing' | 'wrong_ip' | 'proxied' | 'partial' | 'error';
+
+export interface DomainHost {
+  role: string;
+  title: string;
+  purpose: string;
+  ports: string;
+  required: boolean;
+  fqdn: string | null;
+  configured: boolean;
+  enabled: boolean;
+  dnsStatus: DnsStatus;
+  problems: string[];
+  warnings: string[];
+  lastCheckedAt: string | null;
+}
+
+export interface DomainsOverview {
+  baseDomain: string | null;
+  publicIpv4: { detected: string[]; override: string | null; effective: string | null };
+  lastCheckedAt: string | null;
+  hosts: DomainHost[];
+}
+
+export interface ResolverAnswer {
+  resolver: string;
+  authoritative: boolean;
+  a: string[];
+  aaaa: string[];
+  error?: string;
+}
+
+export interface DnsCheckResult {
+  checkedAt: string;
+  expectedIpv4: string;
+  results: { role: string; fqdn: string; status: DnsStatus; problems: string[]; warnings: string[]; answers: ResolverAnswer[] }[];
+}
+
+export interface Job {
+  id: string;
+  op: string;
+  params: Record<string, unknown>;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  requestedBy: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  exitCode: number | null;
+  error: string | null;
+  output?: { t: string; s: 'stdout' | 'stderr' | 'info'; l: string }[];
+}
+
+export interface TlsState {
+  ipCertificate: Overview['tls'];
+  activeDomains: { adminHost: string; apiHost: string | null; staging: boolean; activatedAt: string; jobId: string } | null;
+  lastActivation: Job | null;
+}
+
+// ------------------------------------------------------------------ applications
+
+export type AppKind = 'bizenly' | 'waapi' | 'meta_whatsapp' | 'custom';
+export type AppStatus = 'pending' | 'configured' | 'tested' | 'active' | 'disabled' | 'error';
+
+export interface Application {
+  id: string;
+  name: string;
+  kind: AppKind;
+  status: AppStatus;
+  scopes: string[];
+  mapping: Record<string, unknown>;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastTokenAt: string | null;
+}
+
+export interface Credential {
+  id: string;
+  clientId: string;
+  label: string | null;
+  createdAt: string;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  description: string | null;
+  createdAt: string;
+  lastDeliveryAt: string | null;
+  lastStatus: 'delivered' | 'failed' | 'blocked' | null;
+}
+
+export interface Delivery {
+  id: string;
+  event: string;
+  eventId: string;
+  status: 'delivered' | 'failed' | 'blocked';
+  httpStatus: number | null;
+  error: string | null;
+  durationMs: number;
+  responseSnippet: string;
+  createdAt: string;
+}
+
+export interface ApplicationDetail extends Application {
+  credentials: Credential[];
+  webhooks: WebhookEndpoint[];
+}
+
+export interface AppCatalog {
+  kinds: { kind: AppKind; defaultScopes: string[] }[];
+  scopes: { scope: string; description: string }[];
+  events: string[];
 }
 
 export interface SessionRow {

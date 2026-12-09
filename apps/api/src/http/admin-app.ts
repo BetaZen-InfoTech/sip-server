@@ -5,7 +5,10 @@ import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { AppContext } from '../app-context';
 import { AdminController, HealthController } from './admin.controller';
+import { ApplicationsController } from './applications.controller';
 import { AuthController } from './auth.controller';
+import { DomainsController } from './domains.controller';
+import { OperationsController } from './operations.controller';
 import {
   ApiError,
   ApiExceptionFilter,
@@ -25,7 +28,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }

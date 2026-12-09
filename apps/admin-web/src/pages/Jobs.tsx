@@ -1,0 +1,121 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, type Job } from '../api';
+import { Badge, ErrorNote, PageHeader, Spinner, formatTime } from '../ui';
+
+const OP_LABEL: Record<string, string> = {
+  'domains.activate': 'Issue certificate & serve hostnames',
+  'domains.deactivate': 'Remove hostname sites',
+  'tls.status': 'Certificate inventory',
+};
+
+export function JobStatusBadge({ status }: { status: Job['status'] }) {
+  const tone = status === 'succeeded' ? 'green' : status === 'failed' ? 'red' : 'blue';
+  return <Badge tone={tone}>{status}</Badge>;
+}
+
+/** Live log of one privileged job (polls until it finishes). */
+export function JobLog({ id, onFinished }: { id: string; onFinished?: (j: Job) => void }) {
+  const [job, setJob] = useState<Job | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const finished = useRef(onFinished);
+  finished.current = onFinished;
+  const bottom = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const j = await api<Job>('GET', `/jobs/${id}`, undefined, { background: true });
+        if (stop) return;
+        setJob(j);
+        setError(null);
+        if (j.status === 'succeeded' || j.status === 'failed') {
+          finished.current?.(j);
+          return;
+        }
+      } catch (e) {
+        if (!stop) setError(e);
+      }
+      timer = setTimeout(poll, 1000);
+    };
+    void poll();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [id]);
+
+  useEffect(() => bottom.current?.scrollIntoView({ block: 'nearest' }), [job?.output?.length]);
+
+  return (
+    <div className="mt-3" data-testid="job-log">
+      <ErrorNote error={error} />
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">{OP_LABEL[job?.op ?? ''] ?? job?.op ?? 'Job'}</span>
+        {job && <JobStatusBadge status={job.status} />}
+        {job && (job.status === 'queued' || job.status === 'running') && <Spinner className="h-4 w-4 text-slate-400" />}
+      </div>
+      {job?.error && <p className="mt-2 text-sm text-rose-700">{job.error}</p>}
+      <div className="mt-2 max-h-80 overflow-y-auto rounded-lg bg-slate-900 p-3 font-mono text-xs leading-relaxed">
+        {(job?.output ?? []).map((o, i) => (
+          <div key={i} className={o.s === 'stderr' ? 'text-amber-300' : o.s === 'info' ? 'text-sky-300' : 'text-slate-100'}>
+            {o.l || ' '}
+          </div>
+        ))}
+        {!job?.output?.length && <div className="text-slate-400">Waiting for output…</div>}
+        <div ref={bottom} />
+      </div>
+    </div>
+  );
+}
+
+export function Jobs() {
+  const [jobs, setJobs] = useState<Job[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [open, setOpen] = useState<string | null>(null);
+
+  async function load() {
+    try {
+      setJobs((await api<{ jobs: Job[] }>('GET', '/jobs')).jobs);
+      setError(null);
+    } catch (e) {
+      setError(e);
+    }
+  }
+  useEffect(() => {
+    void load();
+  }, []);
+
+  return (
+    <>
+      <PageHeader
+        title="Privileged jobs"
+        description="Server changes that need root run through the restricted agent. Each job, its exact parameters and its full output are recorded here and in the audit log."
+        actions={
+          <button className="btn btn-secondary" onClick={() => void load()}>
+            Refresh
+          </button>
+        }
+      />
+      <ErrorNote error={error} />
+      <div className="card divide-y divide-slate-100">
+        {jobs?.length === 0 && <p className="p-5 text-sm text-slate-600">No jobs yet. They appear when you issue a certificate or change the web configuration.</p>}
+        {jobs?.map((j) => (
+          <div key={j.id} className="p-4">
+            <button className="flex w-full flex-wrap items-center justify-between gap-2 text-left" onClick={() => setOpen(open === j.id ? null : j.id)} aria-expanded={open === j.id}>
+              <span>
+                <span className="font-medium">{OP_LABEL[j.op] ?? j.op}</span>
+                <span className="ml-2 text-xs text-slate-500">{formatTime(j.createdAt)}</span>
+              </span>
+              <JobStatusBadge status={j.status} />
+            </button>
+            <p className="mt-1 font-mono text-xs text-slate-500">{JSON.stringify(j.params)}</p>
+            {j.error && open !== j.id && <p className="mt-1 text-sm text-rose-700">{j.error}</p>}
+            {open === j.id && <JobLog id={j.id} onFinished={() => void load()} />}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}

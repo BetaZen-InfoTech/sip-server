@@ -2,6 +2,47 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- **Domains & SSL** page in the admin panel:
+  - enter a base domain and the server's public IPv4 (detected automatically, can be overridden);
+  - the panel lists the A records to create (8 roles; `sip-admin` and `sip-api` on by default) and exports
+    them as a BIND zone, CSV or JSON, with help for common DNS providers;
+  - verification asks 4 public resolvers and the domain's authoritative name servers, and reports
+    missing, wrong-IP, partial and Cloudflare-proxied records;
+  - certificate activation through Let's Encrypt (staging or production), then Nginx serves the admin panel
+    on `sip-admin.<domain>` and the public API on `sip-api.<domain>`.
+- **Privileged agent** (`betazen-agent`, ADR-17): a separate non-root service on a Unix socket that only the
+  API can reach. It accepts a fixed list of typed operations and runs one root helper
+  (`/usr/lib/betazen-sip/helpers/bz-helper`) through a one-line sudoers rule. No shell; one job at a time.
+- **Jobs** page: every privileged operation is a job with a live log, kept in MongoDB and audited.
+- **Applications** page (ADR-19):
+  - kinds Bizenly, WAapi, Meta WhatsApp and custom, each with a validated mapping;
+  - OAuth 2.0 client credentials (`bzc_` / `bzs_`, the secret is shown once and stored as an HMAC);
+  - scopes, revocation, enable/disable, status flow pending → configured → tested → active;
+  - webhook endpoints with signed deliveries (`X-BetaZen-Signature: v1=…`), secret rotation, test event and
+    delivery history.
+- **Public API** `/v1` on its own listener (127.0.0.1:3000 behind Nginx): `/v1/health`, `/v1/auth/token`,
+  `/v1/me`, `/v1/webhooks`.
+- **Integration guides** in the panel and in `docs/`: API quick start, webhooks (Node, Python and PHP
+  signature checks), Bizenly, WAapi, Meta WhatsApp Business Calling over SIP, DNS & SSL.
+
+### Changed
+- Installer 0.4.0:
+  - new stage `s115_agent`: agent user and unit, helper, sudoers rule (checked with `visudo -c`),
+    certificate renewal hook and `certbot.timer`;
+  - Nginx gains an ACME webroot on port 80 and routes `/v1` to the public API;
+  - health checks cover the agent socket permissions, that the agent can run the helper and nothing else
+    through sudo, `/v1/health` and the ACME path.
+- Critical actions (domain changes, certificate activation, deleting an application, creating credentials,
+  webhook create/rotate/URL change) require a recent MFA step-up.
+- Webhook deliveries refuse private, loopback and link-local targets, connect to the address that was
+  checked, never follow redirects and time out after 10 s.
+
+### Tests
+- 120 API tests (1 live DNS test is opt-in with `BZ_LIVE_DNS=1`) and 6 browser E2E tests.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed

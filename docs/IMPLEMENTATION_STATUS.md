@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) with MFA; installer deploys the application; browser E2E passing locally and on the real server).
+Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt through the privileged agent, applications with OAuth client credentials, signed webhooks, `/v1` basics, integration guides).
 
 ## Phase summary
 
@@ -18,15 +18,15 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 |---|---|---|
 | 1 | Audit, architecture, requirement matrix, tracker | IMPLEMENTED |
 | 2 | Foundation, database, security architecture | IN PROGRESS |
-| 3 | Frontend and backend core | IN PROGRESS (admin API + panel: auth, overview, setup center, sessions, audit verified on real server) |
-| 4 | Online installer and server management | IN PROGRESS (installer 0.2.0 deploys infrastructure + application; verified on real server) |
-| 5 | DNS, SSL, networking, VPN, hardware wizard | NOT STARTED |
+| 3 | Frontend and backend core | IN PROGRESS (admin API + panel, privileged agent, job runner) |
+| 4 | Online installer and server management | IN PROGRESS (installer 0.4.0: infrastructure, MongoDB, application, agent, ACME webroot) |
+| 5 | DNS, SSL, networking, VPN, hardware wizard | IN PROGRESS (domains, DNS verification, Let's Encrypt done; VPN and hardware pending) |
 | 6 | SIP infrastructure, operator management | NOT STARTED |
 | 7 | Call control, DID, channels, recording, conference | NOT STARTED |
-| 8 | API gateway, application integration, webhooks | NOT STARTED |
+| 8 | API gateway, application integration, webhooks | IN PROGRESS (applications, OAuth client credentials, `/v1` basics, signed webhooks) |
 | 9 | WebRTC and mobile incoming calls | NOT STARTED |
 | 10 | IVR, AI calling, voice translation | NOT STARTED |
-| 11 | Bizenly, WAapi, official Meta | NOT STARTED |
+| 11 | Bizenly, WAapi, official Meta | IN PROGRESS (application kinds and guides; live adapters pending) |
 | 12 | Monitoring, billing, backup, recovery | NOT STARTED |
 | 13 | Security hardening, testing, performance | NOT STARTED |
 | 14 | Documentation, production readiness | NOT STARTED |
@@ -56,7 +56,7 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 | DB-04 | Network/hardware tables §40 (hardware_devices/ports, cable_links, network_interfaces, ip_allocations, vlan_profiles, route_plans, vpn_peers, dns_zones/records, certificate_deployments) | 5 | NOT STARTED | | | | — |
 | DB-05 | Telephony tables §21 (operators, trunks, did_numbers, did_assignments, channel_pools/reservations, sip_endpoints) | 6 | NOT STARTED | | | | — |
 | DB-06 | Call tables §21 (call_sessions, call_legs, call_events, bridges, conferences, participants, recordings, recording_tracks, consent_records) | 7 | NOT STARTED | | | | — |
-| DB-07 | App/tenant tables §21 (applications, api_clients, api_scopes, tenants, voice_accounts, tenant_mappings, meta_accounts, webhook_endpoints, event_outbox, webhook_deliveries, devices) | 8 | NOT STARTED | | | | — |
+| DB-07 | App/tenant tables §21 (applications, api_clients, api_scopes, tenants, voice_accounts, tenant_mappings, meta_accounts, webhook_endpoints, event_outbox, webhook_deliveries, devices) | 8 | IN PROGRESS | migration `0002`: applications, app_credentials, app_tokens (TTL), webhook_endpoints, webhook_deliveries (TTL 30 d), domain_hosts, dns_checks, privileged_jobs | migrator + service specs | `$jsonSchema` validators; secrets hashed or in the vault | tenants, voice_accounts, event_outbox, devices arrive with calls |
 | DB-08 | AI tables §21 (ivr_flows/versions, ai_providers, ai_agents, ai_sessions, translation_sessions, transcripts, segments, summaries) | 10 | NOT STARTED | | | | — |
 | DB-09 | Billing tables §21 (rate_cards, usage_records, usage_ledger) with decimal money, idempotent ledger | 12 | NOT STARTED | | | | No fabricated provider rates |
 | DB-10 | `docs/DATABASE_SCHEMA.md` generated/maintained | 2+ | NOT STARTED | | | | — |
@@ -90,11 +90,11 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 
 | ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
-| AGT-01 | Agent process as non-root user on Unix socket, authenticated caller | 3 | NOT STARTED | `apps/system-agent` | | | — |
-| AGT-02 | Typed operation allowlist (discover_network, render_pjsip, validate_config, reload_asterisk, apply_vpn, issue_certificate, backup_database, rotate_secret, update_service, rollback_config …) | 3+ | NOT STARTED | | | | — |
-| AGT-03 | No shell: argument arrays, fixed executable paths, timeouts, output limits, atomic writes, symlink/path-traversal protection | 3 | NOT STARTED | | | | — |
-| AGT-04 | Root-owned helper scripts reached via sudoers allowlist | 4 | NOT STARTED | `provisioning/agent-helpers` | | | — |
-| AGT-05 | Durable job queue + live redacted progress (SSE + polling fallback) | 3 | NOT STARTED | | | | — |
+| AGT-01 | Agent process as non-root user on Unix socket, authenticated caller | 3 | TESTED | `src/agent/agent-server.ts`, `src/agent/main.ts`, unit `betazen-agent.service` | `test/agent/agent.spec.ts` | runs as `betazen-agent`, refuses root; socket 0660 in a 2750 dir, group `betazen-api` (only the API can connect) | — |
+| AGT-02 | Typed operation allowlist (discover_network, render_pjsip, validate_config, reload_asterisk, apply_vpn, issue_certificate, backup_database, rotate_secret, update_service, rollback_config …) | 3+ | IN PROGRESS | `src/agent/ops.ts`: strict zod schemas for `domains.activate`, `domains.deactivate`, `tls.status` | agent spec (unknown op, extra field, bad FQDN all rejected) | params validated before anything runs | More ops per phase (pjsip, vpn, backup) |
+| AGT-03 | No shell: argument arrays, fixed executable paths, timeouts, output limits, atomic writes, symlink/path-traversal protection | 3 | TESTED | `agent-server.ts` (`spawn` with `shell:false`, fixed helper path, restricted env, step timeout, line cap); `deploy/bz-helper` (fixed paths, `nginx -t` + rollback) | agent spec with a fake helper (argv exact, timeout, busy) | no caller-controlled paths | — |
+| AGT-04 | Root-owned helper scripts reached via sudoers allowlist | 4 | TESTED | `deploy/bz-helper` → `/usr/lib/betazen-sip/helpers/bz-helper` (root 0755); `/etc/sudoers.d/betazen-agent` (one command, `visudo -c`) | installer health check (agent can run the helper, any other sudo refused) | — | — |
+| AGT-05 | Durable job queue + live redacted progress (SSE + polling fallback) | 3 | TESTED | `src/jobs/job.service.ts` (`privileged_jobs`, one active job via partial unique index, output capped, interrupted jobs recovered on start), `pages/Jobs.tsx` (polling) | job + HTTP specs, browser E2E | job requested/finished audited | SSE stream later (polling works) |
 
 ### INS — Installer, release, updates (§8, §36)
 
@@ -104,7 +104,7 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 | INS-02 | Deployment lock, install journal, timestamped backups of touched configs | 4 | TESTED | `install.sh` (flock, journal, stage markers, config backups) | interrupted/re-run on real server | — | — |
 | INS-03 | Pinned packages; Asterisk 22 LTS source build with checksum + module verification | 4 | TESTED | `install.sh` s60 (Asterisk 22.12.0, pinned SHA-256) | built + modules verified on real server | checksum pinned | GPG signature check: Asterisk release key fingerprint to be confirmed |
 | INS-04 | MongoDB (local: loopback, auth, keyfile, replica set, 3 users / remote: URI via file or hidden prompt, TLS, 7.0+ replica set) + Redis on loopback, generated secrets, least-privilege service role, migrations; one-time v0.2 PostgreSQL import | 4 | TESTED | `install.sh` s40_mongodb/s50/s110, `cli.ts` db-check/migrate/db-provision-user/import-legacy-pg | role + import specs; server deployment pending | key fingerprint pinned, secrets via fd only | Server upgrade to 0.3.0 pending (needs root SSH) |
-| INS-05 | App bundle deploy, systemd units, Nginx, health checks | 4 | VERIFIED | `install.sh` s100 (Node 24.23.0, pinned SHA-256), s110 (release dir, `npm ci --omit=dev --ignore-scripts`, atomic `current` switch, auto-rollback on failed health), s120 (self-signed cert for the IP), s130 (Nginx HTTPS + 80→443); `scripts/build-release.sh` (MANIFEST of SHA-256 per file) | 3 deploys + browser E2E on the real server | hardened unit (`systemd-analyze security` 3.0 OK); manifest verified in preflight | — |
+| INS-05 | App bundle deploy, systemd units, Nginx, health checks | 4 | VERIFIED | `install.sh` s100 (Node 24.23.0, pinned SHA-256), s110 (release dir, `npm ci --omit=dev --ignore-scripts`, atomic `current` switch, auto-rollback on failed health), s115 (agent, helper, sudoers, renewal hook), s120 (self-signed cert for the IP), s130 (Nginx HTTPS, ACME webroot on port 80, `/v1` → 127.0.0.1:3000); `scripts/build-release.sh` (MANIFEST of SHA-256 per file) | 3 deploys + browser E2E on the real server | hardened units; manifest verified in preflight | — |
 | INS-06 | Staged firewall that preserves SSH; never flush existing rules blindly | 4 | TESTED | `install.sh` s15 (ufw) | external scan: only 22/tcp open | SSH allowed before enable | — |
 | INS-07 | Owner bootstrap: one-time local-console enrollment token, no default password | 4 | VERIFIED | `betazen-sip enroll-token` / `login-token` / `owner reset --confirm` (root wrapper drops to `betazen-api`) | browser enrollment on the real server via console token | tokens shown on the console only, never over HTTP | — |
 | INS-08 | Flags: `--version --check --resume --dry-run --upgrade --rollback --repair`, noninteractive config file | 4 | IN PROGRESS | `install.sh` (`--check --dry-run --version`) | check/dry-run on real server | — | --upgrade/--rollback/--repair pending |
@@ -128,18 +128,18 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 | UI-08 | Software / Update Center | 12 | NOT STARTED | | | | — |
 | UI-09 | Network Planner, Network & VPN, VPN Manager | 5 | NOT STARTED | | | | — |
 | UI-10 | Hardware Connection Center + MikroTik Manager | 5 | NOT STARTED | | | | — |
-| UI-11 | DNS Center + SSL Center | 5 | NOT STARTED | | | | — |
+| UI-11 | DNS Center + SSL Center | 5 | TESTED | `pages/Domains.tsx` (records, zone export, provider help, verification detail, certificate activation) | browser E2E | step-up for domain changes and activation | Provider API mode (DNS-03) |
 | UI-12 | Firewall page (preview, staged apply, timed rollback) | 5 | NOT STARTED | | | | — |
 | UI-13 | Configuration Center (structured editor, diff, history, apply, rollback) | 5–6 | NOT STARTED | | | | — |
-| UI-14 | Command Center (approved jobs, live redacted output) | 3 | NOT STARTED | | | | — |
+| UI-14 | Command Center (approved jobs, live redacted output) | 3 | IN PROGRESS | `pages/Jobs.tsx` (job list, live log) | browser E2E | only allowlisted operations exist | More operations per phase |
 | UI-15 | Downloads Center (artifacts, checksums, expiry) | 5 | NOT STARTED | | | | — |
 | UI-16 | Operators, SIP trunks, DID inventory, Channels, SIP endpoints, Routing | 6 | NOT STARTED | | | | — |
 | UI-17 | Live calls, Conferences, Recordings, CDR/CEL | 7 | NOT STARTED | | | | — |
 | UI-18 | IVR, AI providers, AI agents, Translation | 10 | NOT STARTED | | | | — |
-| UI-19 | Applications, Integration Center, Webhooks, Push, API explorer | 8–9 | NOT STARTED | | | | — |
-| UI-20 | Meta Calling, WebRTC pages | 9–11 | NOT STARTED | | | | — |
+| UI-19 | Applications, Integration Center, Webhooks, Push, API explorer | 8–9 | IN PROGRESS | `pages/Applications.tsx` (create, mapping, credentials shown once, webhooks, test, deliveries, curl quick start), `pages/Guides.tsx` | browser E2E | secrets shown once | Push, API explorer |
+| UI-20 | Meta Calling, WebRTC pages | 9–11 | IN PROGRESS | Meta WhatsApp application kind + step-by-step guide | browser E2E (guides) | — | Live Meta adapter (Phase 11), WebRTC (Phase 9) |
 | UI-21 | Billing, Email & OTP, Security, Backup, Recovery, Audit & logs, Diagnostics | 3–12 | IN PROGRESS | `pages/Security.tsx` (recovery codes), `pages/Audit.tsx` (filters, integrity check), `pages/Sessions.tsx` | browser E2E | — | Billing, Email, Backup, Diagnostics pending |
-| UI-22 | Help & Runbooks: rendered, searchable, sanitized, contextual links | 3+ | NOT STARTED | `docs/runbooks` | | | — |
+| UI-22 | Help & Runbooks: rendered, searchable, sanitized, contextual links | 3+ | IN PROGRESS | `pages/Guides.tsx` (API, webhooks, Bizenly, WAapi, Meta, DNS & SSL) | browser E2E | static content, no HTML injection | Search, full runbooks |
 
 ### SET / NET / HW / MTK / VPN / DNS / SSL / CFG — Infrastructure (§6, §7, §30–§35, §37)
 
@@ -159,11 +159,11 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 | VPN-01 | Owner management VPN + office carrier VPN profiles | 5 | NOT STARTED | | | | — |
 | VPN-02 | Key handling: server keys local, peer-local private keys preferred, secret-bearing downloads once with step-up | 5 | NOT STARTED | | | | — |
 | VPN-03 | Diagnostics: handshake age, bytes, route lookup, SIP OPTIONS, RTP test; revoke/rotate peer | 5 | NOT STARTED | | | | CCR2004 on site |
-| DNS-01 | Generate the 8 DNS-only A records; AAAA only with verified IPv6 | 5 | NOT STARTED | | | | Domain ownership confirmation |
-| DNS-02 | Verify authoritative + recursive answers, detect proxy/stale/missing | 5 | NOT STARTED | | | | — |
-| DNS-03 | Manual mode + Cloudflare API adapter + optional PowerDNS adapter (scoped tokens) | 5 | NOT STARTED | | | | DNS provider token |
-| SSL-01 | ACME issuance (DNS-01 preferred), SAN check, deploy to Nginx/Asterisk/coturn, safe reload | 5 | NOT STARTED | | | | DNS records live |
-| SSL-02 | Renewal scheduler, expiry alerts, real TLS handshake tests per service | 5 | NOT STARTED | | | | — |
+| DNS-01 | Generate the 8 DNS-only A records; AAAA only with verified IPv6 | 5 | TESTED | `src/domains/domain-roles.ts`, `domain.service.ts` (records, BIND/CSV/JSON zone export), `public-ip.ts` | `test/domains/*` | records only for enabled roles; no AAAA offered | — |
+| DNS-02 | Verify authoritative + recursive answers, detect proxy/stale/missing | 5 | TESTED | `src/domains/dns-check.ts` (4 public resolvers + authoritative NS; Cloudflare-proxy detection; AAAA warning) | unit with fake DNS + opt-in live test (`BZ_LIVE_DNS=1`) | read-only queries | — |
+| DNS-03 | Manual mode + Cloudflare API adapter + optional PowerDNS adapter (scoped tokens) | 5 | IN PROGRESS | manual mode with provider instructions and zone export | — | — | Cloudflare/PowerDNS adapters need a scoped token from the owner |
+| SSL-01 | ACME issuance (DNS-01 preferred), SAN check, deploy to Nginx/Asterisk/coturn, safe reload | 5 | TESTED | `bz-helper tls-issue` (certbot HTTP-01 webroot, ECDSA, staging/production, local challenge probe) + `web-apply` (`nginx -t`, rollback, reload, SNI check); ADR-18 | agent spec with fake helper; installer ACME probe | HTTP-01 chosen because no DNS token exists (ADR-18); HSTS only in production | Asterisk/coturn deploy with Phase 6/9 |
+| SSL-02 | Renewal scheduler, expiry alerts, real TLS handshake tests per service | 5 | IN PROGRESS | `certbot.timer` + deploy hook reloads Nginx; `tls-status` shows expiry in the panel | — | — | Expiry alert email (SMTP) |
 | CFG-01 | Versioned templates for all 15 Asterisk config files (§12) | 6 | NOT STARTED | `telephony/asterisk/templates` | | | — |
 | CFG-02 | Validate → diff → atomic replace → reload → health check → rollback on failure | 5–6 | NOT STARTED | | | | — |
 | CFG-03 | Drift detection and import of unmanaged files | 6 | NOT STARTED | | | | — |
@@ -207,10 +207,10 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 
 | ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
-| APP-01 | Application registration, OAuth2 client credentials, scopes, rotation, revocation | 8 | NOT STARTED | | | | — |
-| APP-02 | Tenant identity from authenticated mapping only; Bizenly agency/workstation/voice-account enforcement | 8 | NOT STARTED | | | | Bizenly API contract |
+| APP-01 | Application registration, OAuth2 client credentials, scopes, rotation, revocation | 8 | TESTED | `src/apps/application.service.ts`, `applications.controller.ts`, `/v1/auth/token`; ADR-19 | `test/apps/applications.spec.ts`, `test/http/integrations-api.spec.ts` | secret HMAC-hashed, shown once; tokens 1 h, hashed, revoked on disable/scope change | — |
+| APP-02 | Tenant identity from authenticated mapping only; Bizenly agency/workstation/voice-account enforcement | 8 | IN PROGRESS | `src/apps/catalog.ts` (validated mapping per kind: Bizenly, WAapi, Meta WhatsApp, custom); identity comes only from the token | service specs | mapping never taken from request bodies | Enforcement on call APIs (Phase 7–8) |
 | APP-03 | Quotas, rate limits, app-specific usage/billing | 8 | NOT STARTED | | | | — |
-| API-01 | `/v1` public REST per §19 with OpenAPI 3.1 generated from code | 8 | NOT STARTED | | | | — |
+| API-01 | `/v1` public REST per §19 with OpenAPI 3.1 generated from code | 8 | IN PROGRESS | `src/public-api/public-app.ts` on 127.0.0.1:3000: `/v1/health`, `/v1/auth/token`, `/v1/me`, `/v1/webhooks`; `docs/API_DOCUMENTATION.md` | HTTP specs | scope guard; separate rate limits | Call APIs, OpenAPI generation |
 | API-02 | `/admin/v1` owner API per §40 on separate listener | 3+ | IN PROGRESS | `src/http/*` on 127.0.0.1:3001 behind Nginx | `test/http/admin-api.spec.ts` (15) | session + CSRF + step-up guards | More endpoints per phase |
 | API-03 | Idempotency keys, error envelope, request IDs, pagination | 3 | IN PROGRESS | `http-support.ts` (error envelope, X-Request-Id), audit pagination | HTTP tests | internal errors never sent to clients | Idempotency keys arrive with `/v1` |
 | API-04 | SDK + examples (TS, Flutter) generated from the contract | 8 | NOT STARTED | `packages/contracts` | | | — |
@@ -228,10 +228,10 @@ Last updated: 2026-12-09 (v0.2.0: owner admin panel live on HTTPS (server IP) wi
 | ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
 | META-01 | Official Meta Calling adapter with states pending/verified/configured/tested/active/error | 11 | NOT STARTED | | | | Eligible WABA, phone number ID, Meta access |
-| META-02 | Separate official Meta Calling from QR (whatsapp-web.js) sessions | 11 | NOT STARTED | | | | — |
+| META-02 | Separate official Meta Calling from QR (whatsapp-web.js) sessions | 11 | IN PROGRESS | separate application kinds and mapping (`waapi` connection type vs `meta_whatsapp`); `docs/META_WHATSAPP_SETUP.md` | service spec | — | Adapter (Phase 11) |
 | META-03 | SIP TLS/SRTP per verified current Meta docs | 11 | BLOCKED | | | | Must verify current Meta Calling docs + account |
-| INT-01 | Bizenly integration guide + SDK usage | 11 | NOT STARTED | | | | Bizenly webhook contract |
-| INT-02 | WAapi integration guide + SDK usage | 11 | NOT STARTED | | | | WAapi contract |
+| INT-01 | Bizenly integration guide + SDK usage | 11 | IN PROGRESS | `docs/BIZENLY_INTEGRATION.md`, in-panel guide, Bizenly application kind | — | — | Bizenly webhook contract |
+| INT-02 | WAapi integration guide + SDK usage | 11 | IN PROGRESS | `docs/WAAPI_INTEGRATION.md`, in-panel guide, WAapi application kind (QR vs official Cloud API kept apart) | — | — | WAapi contract |
 
 ### OPS / BIL — Operations and billing (§21, §23, §24)
 

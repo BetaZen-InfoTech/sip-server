@@ -96,12 +96,46 @@ Counters are stored in MongoDB, so restarting the service does not reset them.
 ## 7. Network exposure (SEC-10, SEC-20)
 
 Never public: MongoDB 27017 (local install), Redis 6379, ARI 8088, AMI 5038, the API listeners (loopback only), and the
-agent Unix socket. The admin vhost is reachable only through the management VPN. Firewall baseline:
-blueprint §22.
+agent Unix socket. Until the management VPN exists, the admin panel is open on HTTPS with MFA (owner decision
+ADR-13). Public ports: 22, 80 (redirect + ACME challenge only), 443. Firewall baseline: blueprint §22.
 
-## 8. Privileged operations
+## 8. Privileged operations (AGT-01..05, ADR-17)
 
-The web application never runs as root and never offers a shell. See ARCHITECTURE.md §3–§5 and ADR-06/ADR-12.
+The web application never runs as root and never offers a shell. Anything that needs root goes through
+three narrow steps:
+
+1. **API → agent.** The API sends a typed request over `/run/betazen-sip/agent.sock`. The socket is 0660
+   in a 2750 directory owned by group `betazen-api`, so only the API user can connect. The agent
+   (`betazen-agent`, not root, refuses to start as root) validates the request against a strict schema per
+   operation (`domains.activate`, `domains.deactivate`, `tls.status`); unknown operations and extra fields
+   are rejected. One job runs at a time.
+2. **Agent → helper.** The agent maps a valid request to a fixed argument list and runs
+   `sudo -n /usr/lib/betazen-sip/helpers/bz-helper …` with `shell:false`, a minimal environment, a time limit
+   per step and an output line cap. `/etc/sudoers.d/betazen-agent` allows only that one root-owned file.
+   The installer checks on every run that the agent can run the helper and that any other sudo command
+   is refused.
+3. **Helper.** The helper validates its arguments again (host names, mode, email), writes only fixed paths,
+   runs `nginx -t` before reloading and restores the previous config if the test fails.
+
+Jobs (requested, steps, output, result) are kept in `privileged_jobs`, shown in the panel and written to the
+audit log. Requests that change domains or certificates need a recent MFA step-up.
+
+## 8a. Application credentials and webhooks (APP-01, ADR-19)
+
+- **Client secrets** (`bzs_…`) are shown once and stored as HMAC-SHA256 with a key derived from the
+  master keyring. Access tokens (`bzt_…`, 1 hour) are stored hashed, and are deleted when a credential is
+  revoked, the application is disabled or its scopes change.
+- **Tenant identity** comes from the authenticated application and its saved mapping, never from request
+  bodies.
+- **Public API** runs on its own listener (127.0.0.1:3000) with separate rate limits; the token endpoint
+  has a stricter limit. Admin routes are not reachable from it.
+- **Webhook secrets** (`whsec_…`) are kept in the encrypted vault. Each delivery is signed:
+  `X-BetaZen-Signature: v1=HMAC-SHA256(secret, "<timestamp>.<body>")`; receivers should reject timestamps
+  older than 5 minutes.
+- **SSRF protection** for webhook URLs: HTTPS only; port 443 or 1024–65535; the host name is resolved and
+  any private, loopback, link-local, CGNAT, multicast or reserved address (IPv4, IPv6 and IPv4-mapped) is
+  refused; the connection goes to the address that was checked (no DNS rebinding); no redirects; 10 s
+  timeout; at most 4 KiB of the response is read.
 
 ## 9. Tests
 
@@ -112,5 +146,9 @@ The web application never runs as root and never offers a shell. See ARCHITECTUR
 | TOTP (RFC vectors), Argon2id, redaction | `apps/api/test/security/primitives.spec.ts` |
 | Vault tamper/value swap/key rotation, audit chain tamper/truncation/concurrency/rollback, throttle | `apps/api/test/security/storage.spec.ts` |
 | Enrollment, login, OTP limits, replay, concurrent TOTP/last-factor races, recovery codes, lockout, sessions, step-up | `apps/api/test/auth/owner-auth.spec.ts` |
+| Domain validation, DNS verification (missing, wrong IP, proxied, partial), zone export | `apps/api/test/domains/*.spec.ts` |
+| Agent: unknown op / extra field / bad host name rejected, exact helper argv, busy, timeout | `apps/api/test/agent/agent.spec.ts` |
+| Credentials (hashed, shown once, revoke), tokens, scopes, webhook signatures, SSRF blocklist, delivery | `apps/api/test/apps/applications.spec.ts` |
+| Step-up on critical routes, `/v1` token flow and scope guard, admin routes unreachable from `/v1` | `apps/api/test/http/integrations-api.spec.ts` |
 
 Run: `npm test -w @betazen/api`.
