@@ -289,7 +289,13 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByRole('heading', { name: 'Domains & SSL' })).toBeVisible();
     await page.getByLabel('Base domain').fill('Example.com');
     await page.getByLabel('Public IPv4 override (optional)').fill('203.0.114.10');
+    // The records to create show while typing, before saving: type, name, content, TTL, proxy status.
+    await expect(page.getByTestId('dns-records-unsaved')).toContainText('click Save');
+    const preview = page.getByTestId('host-sip-admin');
+    for (const text of ['sip-admin.example.com', '203.0.114.10', '300', 'DNS only', 'Save first']) await expect(preview).toContainText(text);
+    await expect(page.getByTestId('host-sip')).toHaveCount(0); // optional roles are off until ticked
     await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('dns-records-unsaved')).toHaveCount(0);
     await expect(page.getByTestId('host-sip-admin')).toContainText('sip-admin');
     await expect(page.getByTestId('host-sip-admin')).toContainText('203.0.114.10');
     await expect(page.getByTestId('host-sip-admin')).toContainText('Not checked');

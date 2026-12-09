@@ -18,6 +18,31 @@ function recordName(fqdn: string, base: string | null): string {
   return base && fqdn.endsWith(`.${base}`) ? fqdn.slice(0, -(base.length + 1)) : fqdn;
 }
 
+/** Same TTL the zone export and the DNS check advice use. */
+const RECORD_TTL = 300;
+const DOMAIN_SHAPE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const IPV4_SHAPE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/** One A record the owner has to create, built from what is typed in step 1 (saved or not). */
+interface PlannedRecord {
+  role: string;
+  title: string;
+  ports: string;
+  fqdn: string;
+  /** The saved host when it already has this hostname, so its DNS status applies. */
+  saved: DomainHost | null;
+}
+
+/**
+ * The hostname a role will get when step 1 is saved: a typed custom name, or the default label under the typed base
+ * domain. A hostname that is still the default under the saved base domain follows a new base domain (as the API does).
+ */
+function plannedFqdn(h: DomainHost, typed: string, savedBase: string | null, base: string): string {
+  const t = typed.trim().toLowerCase().replace(/\.$/, '');
+  if (!t || (savedBase && t === `${h.prefix}.${savedBase}`)) return `${h.prefix}.${base}`;
+  return t;
+}
+
 export function Domains() {
   return (
     <>
@@ -70,9 +95,17 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
     setSaving(true);
     setError(null);
     try {
+      // A name that is still the default under the saved base domain is not sent, so it follows a new base domain.
+      const followsBase = (role: string, fqdn: string) => {
+        const h = data?.hosts.find((x) => x.role === role);
+        return Boolean(h && data?.baseDomain && fqdn === `${h.prefix}.${data.baseDomain}`);
+      };
       const hosts = editing
         ? Object.fromEntries(
-            Object.entries(hostEdits).map(([role, h]) => [role, { ...(h.fqdn.trim() ? { fqdn: h.fqdn.trim().toLowerCase() } : {}), enabled: h.enabled }]),
+            Object.entries(hostEdits).map(([role, h]) => {
+              const fqdn = h.fqdn.trim().toLowerCase();
+              return [role, { ...(fqdn && !followsBase(role, fqdn) ? { fqdn } : {}), enabled: h.enabled }];
+            }),
           )
         : undefined;
       await withStepUp(() =>
@@ -101,8 +134,29 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
     }
   }
 
-  const ip = data?.publicIpv4.effective ?? '<server IP>';
-  const enabledHosts = data?.hosts.filter((h) => h.enabled && h.fqdn) ?? [];
+  // The record list follows the form as it is typed, so the owner sees what to create before saving.
+  const typedBase = base.trim().toLowerCase().replace(/\.$/, '');
+  const baseOk = DOMAIN_SHAPE.test(typedBase);
+  const typedIp = ipOverride.trim();
+  const ip = (IPV4_SHAPE.test(typedIp) ? typedIp : null) ?? data?.publicIpv4.detected[0] ?? data?.publicIpv4.effective ?? '<server IP>';
+  const records: PlannedRecord[] =
+    data && baseOk
+      ? data.hosts
+          .filter((h) => hostEdits[h.role]?.enabled ?? h.enabled)
+          .map((h) => {
+            const fqdn = plannedFqdn(h, hostEdits[h.role]?.fqdn ?? '', data.baseDomain, typedBase);
+            return { role: h.role, title: h.title, ports: h.ports, fqdn, saved: h.enabled && h.fqdn === fqdn ? h : null };
+          })
+      : [];
+  const savedKey = (data?.hosts ?? [])
+    .filter((h) => h.enabled && h.fqdn)
+    .map((h) => `${h.role}=${h.fqdn}`)
+    .join(',');
+  const unsaved =
+    !!data &&
+    (typedBase !== (data.baseDomain ?? '') ||
+      (typedIp || null) !== data.publicIpv4.override ||
+      records.map((r) => `${r.role}=${r.fqdn}`).join(',') !== savedKey);
 
   return (
     <>
@@ -117,7 +171,7 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
             <form onSubmit={save} className="mt-4">
               <div className="grid gap-4 md:grid-cols-2">
                 <Field label="Base domain" hint="Hostnames are created under it, e.g. sip-admin.<domain>. Your website and email records are not touched.">
-                  <input className="input" value={base} onChange={(e) => setBase(e.target.value)} placeholder="betazeninfotech.com" required />
+                  <input className="input" value={base} onChange={(e) => setBase(e.target.value)} placeholder="your-domain.com" required />
                 </Field>
                 <Field
                   label="Public IPv4 override (optional)"
@@ -178,46 +232,59 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
           </section>
 
           {/* ------------------------------------------------------------- step 2 */}
-          {data.baseDomain && (
-            <section className="card p-5">
+          {(data.baseDomain || records.length > 0) && (
+            <section className="card p-5" data-testid="dns-records">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="font-medium">2. Create these DNS records at your DNS provider</h2>
                   <p className="mt-1 text-sm text-slate-600">
-                    Type A, value <span className="font-mono">{ip}</span>, TTL 300. On Cloudflare set every one to <strong>DNS only (grey cloud)</strong>. Do not
-                    create AAAA records.
+                    One record per row, exactly as shown. On Cloudflare every one must be <strong>DNS only (grey cloud)</strong>. Do not create AAAA
+                    records, and leave your website and email (MX) records unchanged.
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=bind" download>
-                    BIND zone
-                  </a>
-                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=csv" download>
-                    CSV
-                  </a>
-                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=json" download>
-                    JSON
-                  </a>
+                {!unsaved && (
+                  <div className="flex flex-wrap gap-2">
+                    <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=bind" download>
+                      BIND zone
+                    </a>
+                    <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=csv" download>
+                      CSV
+                    </a>
+                    <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=json" download>
+                      JSON
+                    </a>
+                  </div>
+                )}
+              </div>
+              {unsaved && (
+                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="dns-records-unsaved">
+                  {records.length
+                    ? 'Preview of what you typed above: click Save in step 1 first, then create these records.'
+                    : 'Enter a valid base domain (for example betazeninfotech.com) and tick at least one role to see the records.'}
+                </p>
+              )}
+              {records.length > 0 && (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="border-b border-slate-200 text-left text-xs text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-3">Type</th>
+                        <th className="py-2 pr-3">Name</th>
+                        <th className="py-2 pr-3">Content (IPv4 address)</th>
+                        <th className="py-2 pr-3">TTL</th>
+                        <th className="py-2 pr-3">Proxy status</th>
+                        <th className="py-2 pr-3">Used for</th>
+                        <th className="py-2">DNS status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {records.map((r) => (
+                        <HostRow key={r.role} r={r} base={typedBase} ip={ip} unsaved={unsaved} />
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="border-b border-slate-200 text-left text-xs text-slate-500">
-                    <tr>
-                      <th className="py-2 pr-3">Name</th>
-                      <th className="py-2 pr-3">Type</th>
-                      <th className="py-2 pr-3">Value</th>
-                      <th className="py-2 pr-3">Purpose</th>
-                      <th className="py-2">DNS status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {enabledHosts.map((h) => (
-                      <HostRow key={h.role} h={h} base={data.baseDomain} ip={ip} />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              )}
               <ProviderHelp />
             </section>
           )}
@@ -249,32 +316,46 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
   );
 }
 
-function HostRow({ h, base, ip }: { h: DomainHost; base: string | null; ip: string }) {
-  const b = DNS_BADGE[h.dnsStatus];
-  const name = recordName(h.fqdn!, base);
+function HostRow({ r, base, ip, unsaved }: { r: PlannedRecord; base: string; ip: string; unsaved: boolean }) {
+  const h = unsaved ? null : r.saved;
+  const b = h ? DNS_BADGE[h.dnsStatus] : { tone: 'gray' as const, label: 'Save first' };
+  const name = recordName(r.fqdn, base);
   return (
-    <tr className="align-top" data-testid={`host-${h.role}`}>
+    <tr className="align-top" data-testid={`host-${r.role}`}>
+      <td className="py-2 pr-3 font-mono">A</td>
       <td className="py-2 pr-3">
         <div className="flex items-center gap-2">
           <span className="font-mono">{name}</span>
           <CopyButton text={name} />
         </div>
-        <div className="text-xs text-slate-500">{h.fqdn}</div>
+        <div className="text-xs text-slate-500">{r.fqdn}</div>
       </td>
-      <td className="py-2 pr-3 font-mono">A</td>
-      <td className="py-2 pr-3 font-mono">{ip}</td>
       <td className="py-2 pr-3">
-        <div>{h.title}</div>
-        <div className="text-xs text-slate-500">{h.ports}</div>
+        <div className="flex items-center gap-2">
+          <span className="font-mono">{ip}</span>
+          <CopyButton text={ip} />
+        </div>
+      </td>
+      <td className="py-2 pr-3">
+        <div className="font-mono">{RECORD_TTL}</div>
+        <div className="text-xs text-slate-500">Cloudflare: Auto</div>
+      </td>
+      <td className="py-2 pr-3">
+        <Badge tone="gray">DNS only</Badge>
+        <div className="mt-1 text-xs text-slate-500">grey cloud, not proxied</div>
+      </td>
+      <td className="py-2 pr-3">
+        <div>{r.title}</div>
+        <div className="text-xs text-slate-500">{r.ports}</div>
       </td>
       <td className="py-2">
         <Badge tone={b.tone}>{b.label}</Badge>
-        {h.problems.map((p) => (
+        {h?.problems.map((p) => (
           <p key={p} className="mt-1 max-w-sm text-xs text-rose-700">
             {p}
           </p>
         ))}
-        {h.warnings.map((w) => (
+        {h?.warnings.map((w) => (
           <p key={w} className="mt-1 max-w-sm text-xs text-amber-800">
             {w}
           </p>

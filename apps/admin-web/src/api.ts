@@ -165,6 +165,8 @@ export type DnsStatus = 'unknown' | 'ok' | 'missing' | 'wrong_ip' | 'proxied' | 
 
 export interface DomainHost {
   role: string;
+  /** Default left-most label under the base domain (sip-admin, sip-api, ...). */
+  prefix: string;
   title: string;
   purpose: string;
   ports: string;

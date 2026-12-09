@@ -2,6 +2,19 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [Unreleased]
+
+### Changed
+- **Domains & SSL: the DNS records to create are shown while typing**, before Save, as a preview
+  (marked "Save first"). The table uses the DNS provider's own fields: Type (A), Name (with the full
+  hostname below), Content (the server's IPv4), TTL (300, "Auto" on Cloudflare) and Proxy status
+  (DNS only, grey cloud), with copy buttons for Name and Content. The base-domain placeholder no
+  longer looks like a filled-in value.
+
+### Fixed
+- With the hostname editor open, changing the base domain kept the default hostnames on the old
+  domain (they were sent as custom names). Default names now follow the new base domain.
+
 ## [0.4.1] - 2026-12-09
 
 ### Fixed

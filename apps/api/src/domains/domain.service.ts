@@ -132,6 +132,7 @@ export class DomainService {
         const d = byRole.get(r.role);
         return {
           role: r.role,
+          prefix: r.prefix,
           title: r.title,
           purpose: r.purpose,
           ports: r.ports,
