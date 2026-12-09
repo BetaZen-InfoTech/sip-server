@@ -9,6 +9,11 @@ import { createHmac } from 'node:crypto';
  */
 
 const REMOTE = !!process.env.E2E_BASE_URL;
+/**
+ * A remote target with its own throw-away database (scripts/e2e-server.sh): every test runs,
+ * including those that create data. E2E_AGE_MFA_CMD ages the open sessions' MFA time there.
+ */
+const DISPOSABLE = !REMOTE || process.env.E2E_DISPOSABLE === '1';
 const CONSOLE = `http://127.0.0.1:${process.env.E2E_CONSOLE_PORT ?? 4199}`;
 const EMAIL = process.env.E2E_EMAIL ?? 'owner.e2e@betazeninfotech.com';
 const PASSWORD = process.env.E2E_PASSWORD ?? `E2e-${Date.now()}-Long-Passphrase!`;
@@ -65,6 +70,16 @@ async function consoleToken(purpose: 'enrollment' | 'console_login'): Promise<st
   return ((await r.json()) as { token: string }).token;
 }
 
+/** Moves every open session's last MFA time past the 5-minute step-up window. */
+async function ageMfa(): Promise<void> {
+  if (REMOTE) {
+    execSync(process.env.E2E_AGE_MFA_CMD!, { stdio: ['ignore', 'pipe', 'pipe'] });
+    return;
+  }
+  const r = await fetch(`${CONSOLE}/sessions/age-mfa`, { method: 'POST' });
+  if (!r.ok) throw new Error(`age-mfa: ${r.status}`);
+}
+
 const SHOTS = process.env.E2E_SCREENSHOTS;
 async function snap(page: Page, name: string) {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
@@ -77,6 +92,10 @@ function watchConsole(page: Page): string[] {
     if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) problems.push(m.text());
   });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  // A server error is a bug wherever it happens, even when the page hides it.
+  page.on('response', (r) => {
+    if (r.status() >= 500) problems.push(`HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+  });
   return problems;
 }
 
@@ -237,11 +256,11 @@ test.describe.serial('owner admin panel', () => {
   });
 
   test('sensitive action asks for step-up verification, then succeeds', async ({ page }) => {
-    test.skip(REMOTE, 'needs the local harness to age the session past the step-up window');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    await fetch(`${CONSOLE}/sessions/age-mfa`, { method: 'POST' });
+    await ageMfa();
 
     await page.getByRole('link', { name: 'Security' }).click();
     await page.getByRole('button', { name: 'Generate new recovery codes' }).click();
@@ -261,7 +280,7 @@ test.describe.serial('owner admin panel', () => {
   });
 
   test('domains, applications (credential shown once), guides and jobs', async ({ page }) => {
-    test.skip(REMOTE, 'creates data; run against the local harness only');
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
@@ -275,7 +294,15 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('host-sip-admin')).toContainText('203.0.114.10');
     await expect(page.getByTestId('host-sip-admin')).toContainText('Not checked');
     await expect(page.getByText(/must point to this server/)).toBeVisible();
+    // Real DNS from wherever the API runs: the example names do not point here.
+    await page.getByRole('button', { name: 'Check DNS now' }).click();
+    await expect(page.getByTestId('host-sip-admin')).not.toContainText('Not checked', { timeout: 45_000 });
+    const [zone] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'BIND zone' }).click()]);
+    expect(zone.suggestedFilename()).toBe('betazen-dns.zone');
     await snap(page, '08-domains');
+    // Reload: the saved domain comes back from the server.
+    await page.reload();
+    await expect(page.getByTestId('host-sip-admin')).toContainText('sip-admin.example.com');
 
     await page.getByRole('link', { name: 'Applications' }).click();
     await page.getByRole('button', { name: 'New application' }).click();
@@ -321,6 +348,23 @@ test.describe.serial('owner admin panel', () => {
 
     await page.getByRole('link', { name: 'Jobs' }).click();
     await expect(page.getByRole('heading', { name: 'Privileged jobs' })).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('every page loads without an error, also straight from its address', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const nav = page.getByRole('navigation').first();
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'Applications', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+      await nav.getByRole('link', { name, exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      await page.reload();
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      await expect(page.locator('[role="alert"].bg-rose-50'), `error banner on ${name}`).toHaveCount(0);
+    }
     expect(problems).toEqual([]);
   });
 

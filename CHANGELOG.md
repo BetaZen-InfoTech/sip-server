@@ -2,6 +2,33 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.4.1] - 2026-12-09
+
+### Fixed
+- **Domains & SSL showed "Internal error."** on the real server (`GET /admin/v1/domains` → 500). The
+  API's systemd sandbox (`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`) refuses the netlink
+  socket that `os.networkInterfaces()` needs ("uv_interface_addresses returned Unknown system
+  error 97"), and the error was not caught. Now:
+  - interface listing failures are caught and the public IP falls back to a resolver lookup
+    (OpenDNS); a failed detection is retried after 30 s instead of being cached for 10 minutes;
+  - the `betazen-api` unit allows `AF_NETLINK` (read-only interface listing; the service has no
+    capabilities, so it cannot change anything).
+
+### Added
+- `betazen-sip self-test`: reads every data source the admin panel uses (database, host facts,
+  service states, certificates, domains and public IP, TLS state, jobs, applications, setup status,
+  audit chain) and exits 2 if any check fails.
+- The installer runs the self-test after each deploy as a transient unit with **exactly the
+  `[Service]` sandbox settings of `betazen-api`**, and rolls back to the previous release if it
+  fails. Errors that only happen inside the sandbox now stop the install instead of reaching the panel.
+
+### Tests
+- Unit tests: interface listing refused by the sandbox (resolver fallback, and no source at all); self-test.
+- E2E: every response ≥ 500 fails the test; a new test opens every page and reloads it; the domains
+  test also runs a real DNS check, downloads the BIND zone and reloads. With `E2E_DISPOSABLE=1` and
+  `E2E_AGE_MFA_CMD` the full suite (including the data-creating tests) runs against a throw-away
+  instance on the real server, inside the real sandbox.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

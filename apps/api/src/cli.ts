@@ -6,6 +6,7 @@ import { importLegacyPostgres } from './database/legacy-import';
 import { migrate, migrationState } from './database/migrator';
 import { redactMongoUri, type Store } from './database/mongo';
 import { APP_ROLE, ensureAppRole } from './database/roles';
+import { selfTest } from './system/self-test';
 
 /**
  * Local console CLI (run as root through /usr/local/sbin/betazen-sip, which drops to the
@@ -17,6 +18,8 @@ const USAGE = `Usage: betazen-sip <command>
   enroll-token           One-time token to create the owner account in the admin panel (1 h)
   login-token            One-time sign-in token used instead of email OTP until SMTP is set up (10 min)
   verify-audit           Recompute the audit-log hash chain
+  self-test              Read every data source the admin panel uses (run by the installer
+                         inside the service sandbox); exit 2 if any check fails
   owner reset --confirm  Delete the owner account (sessions, MFA, recovery codes) to re-enroll
 
   Installer / maintenance (need the schema-owner connection, MONGODB_ADMIN_URI):
@@ -137,6 +140,14 @@ async function main(argv: string[]): Promise<number> {
         console.log(`schema:         ${schema.pending.length ? `PENDING ${schema.pending.join(', ')}` : `current (${schema.applied.length} migrations)`}`);
         console.log(`audit chain:    ${chain.ok ? `intact (${chain.checked} entries)` : `BROKEN at entry ${chain.brokenAtId}`}`);
         return chain.ok ? 0 : 2;
+      });
+    case 'self-test':
+      return withContext(async (ctx) => {
+        const results = await selfTest(ctx);
+        for (const r of results) console.log(`${r.ok ? 'ok  ' : 'FAIL'}  ${r.name}${r.detail ? `: ${r.detail}` : ''}`);
+        const failed = results.filter((r) => !r.ok).length;
+        console.log(failed ? `${failed} check(s) failed` : `all ${results.length} checks passed`);
+        return failed ? 2 : 0;
       });
     case 'verify-audit':
       return withContext(async (ctx) => {

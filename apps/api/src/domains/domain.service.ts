@@ -89,8 +89,15 @@ export class DomainService {
    * then what OpenDNS reports as our source address (servers behind 1:1 NAT). Cached for 10 minutes.
    */
   async detectPublicIpv4(): Promise<string[]> {
-    if (this.detectedCache && Date.now() - this.detectedCache.at < 600_000) return this.detectedCache.ips;
-    let ips = (this.opts.interfaceIps ?? interfacePublicIpv4)();
+    // A failed detection is retried after 30 s, a successful one is kept for 10 minutes.
+    const ttl = this.detectedCache?.ips.length ? 600_000 : 30_000;
+    if (this.detectedCache && Date.now() - this.detectedCache.at < ttl) return this.detectedCache.ips;
+    let ips: string[];
+    try {
+      ips = (this.opts.interfaceIps ?? interfacePublicIpv4)();
+    } catch {
+      ips = [];
+    }
     if (!ips.length) {
       try {
         ips = (await this.dns.query('208.67.222.222', 'myip.opendns.com', 'A')).filter(isPublicIpv4);

@@ -26,10 +26,22 @@ export function isPublicIpv4(ip: string): boolean {
   return isIPv4(ip) && !NON_PUBLIC_V4.check(ip, 'ipv4');
 }
 
-/** Public IPv4 addresses configured on this host's interfaces. */
-export function interfacePublicIpv4(): string[] {
+/**
+ * Public IPv4 addresses configured on this host's interfaces.
+ *
+ * Never throws: listing interfaces needs a netlink socket, which a sandbox (systemd
+ * RestrictAddressFamilies without AF_NETLINK, containers, seccomp) can refuse with EAFNOSUPPORT.
+ * The caller then falls back to asking a public resolver for our address.
+ */
+export function interfacePublicIpv4(list: () => ReturnType<typeof networkInterfaces> = networkInterfaces): string[] {
+  let ifaces: ReturnType<typeof networkInterfaces>;
+  try {
+    ifaces = list();
+  } catch {
+    return [];
+  }
   const out: string[] = [];
-  for (const addrs of Object.values(networkInterfaces())) {
+  for (const addrs of Object.values(ifaces)) {
     for (const a of addrs ?? []) {
       if (a.family === 'IPv4' && !a.internal && isPublicIpv4(a.address)) out.push(a.address);
     }

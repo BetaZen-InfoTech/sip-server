@@ -1,5 +1,6 @@
 import type { DnsTransport } from '../../src/domains/dns-check';
 import { DomainService } from '../../src/domains/domain.service';
+import { interfacePublicIpv4 } from '../../src/domains/public-ip';
 import { AuditLog } from '../../src/security/audit-log';
 import { createTestStore, type TestStore } from '../support/mongo-db';
 
@@ -74,6 +75,23 @@ describe('DomainService', () => {
     await expect(svc.update({ baseDomain: 'not a domain' }, 'o')).rejects.toMatchObject({ code: 'invalid_domain' });
     await expect(svc.update({ baseDomain: 'example.com', publicIpv4: '192.168.1.10' }, 'o')).rejects.toMatchObject({ code: 'invalid_ip' });
     await expect(svc.update({ baseDomain: 'example.com', hosts: { sip: { fqdn: 'sip-admin.example.com' } } }, 'o')).rejects.toMatchObject({ code: 'duplicate_fqdn' });
+  });
+
+  it('still answers when the sandbox refuses interface listing, using the resolver fallback', async () => {
+    // Real failure seen on the server: systemd RestrictAddressFamilies without AF_NETLINK makes
+    // os.networkInterfaces() throw "uv_interface_addresses returned Unknown system error 97".
+    const sandboxError = () => {
+      throw Object.assign(new Error('A system error occurred: uv_interface_addresses returned Unknown system error 97'), { code: 'ERR_SYSTEM_ERROR' });
+    };
+    records['myip.opendns.com'] = IP;
+    const sandboxed = new DomainService(db, audit, () => new Date(), dnsWith(records), { interfaceIps: sandboxError });
+    const o = await sandboxed.overview();
+    expect(o.publicIpv4).toEqual({ detected: [IP], override: null, effective: IP });
+    expect(interfacePublicIpv4(sandboxError)).toEqual([]);
+
+    // Neither source available: no 500, the owner is asked to enter the IP.
+    const offline = new DomainService(db, audit, () => new Date(), dnsWith({}), { interfaceIps: sandboxError });
+    expect((await offline.overview()).publicIpv4).toEqual({ detected: [], override: null, effective: null });
   });
 
   it('an IP override is used for checks and the zone export, and can be cleared', async () => {

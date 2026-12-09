@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.4.0"
+INSTALLER_VERSION="0.4.1"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -939,6 +939,21 @@ legacy_pg_retire() {
   ok "PostgreSQL stopped and disabled (data kept; remove later with: apt purge postgresql*)"
 }
 
+# Runs `cli.js self-test` as a transient unit with exactly the [Service] sandbox settings of
+# betazen-api (user, env file, RestrictAddressFamilies, ProtectSystem, ...), so a call the sandbox
+# refuses fails the install here, not later as an "internal error" in the admin panel.
+api_self_test() {
+  local props=() line
+  while IFS= read -r line; do
+    props+=(-p "$line")
+  done < <(sed -n '/^\[Service\]/,/^\[/p' "$API_UNIT" | grep -E '^[A-Za-z]+=' | grep -vE '^(Type|ExecStart|Restart|RestartSec|TimeoutStopSec)=')
+  systemctl reset-failed betazen-api-selftest >/dev/null 2>&1 || true
+  # Read-only checks; 120 s covers slow DNS fallbacks.
+  timeout 120 systemd-run --quiet --wait --pipe --collect --unit=betazen-api-selftest "${props[@]}" \
+    "$NODE_BIN" dist/cli.js self-test </dev/null 2>&1 | sed 's/^/    self-test: /'
+  return "${PIPESTATUS[0]}"
+}
+
 # Deploys the release bundle as a new immutable release directory and switches
 # $PREFIX/current atomically. Runs on every installer run; unchanged bundles are no-ops.
 s110_app_release() {
@@ -1035,7 +1050,8 @@ RestrictRealtime=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_NETLINK: read-only interface listing (public IP detection); no capabilities, so no changes.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=$LOGDIR /run/betazen-sip
 
 [Install]
@@ -1049,16 +1065,22 @@ EOF
     curl -fs -m 2 http://127.0.0.1:3001/admin/v1/health >/dev/null 2>&1 && break
     sleep 1
   done
+  local problem=""
   if ! curl -fs -m 2 http://127.0.0.1:3001/admin/v1/health >/dev/null 2>&1; then
     journalctl -u betazen-api -n 30 --no-pager || true
+    problem="betazen-api did not become healthy"
+  elif ! api_self_test; then
+    problem="betazen-api self-test failed inside its sandbox (output above)"
+  fi
+  if [ -n "$problem" ]; then
     if [ -n "$previous" ] && [ "$previous" != "$dest" ]; then
-      warn "new release failed to start: rolling back to $previous"
+      warn "new release is not working: rolling back to $previous"
       ln -sfn "$previous" "$PREFIX/current.new" && mv -Tf "$PREFIX/current.new" "$PREFIX/current"
       systemctl restart betazen-api || true
     fi
-    die "betazen-api did not become healthy"
+    die "$problem"
   fi
-  ok "Controller API $version running on 127.0.0.1:3001"
+  ok "Controller API $version running on 127.0.0.1:3001 (self-test passed in the service sandbox)"
   legacy_pg_retire
 
   # Keep the three newest releases (and always the current one).
