@@ -31,6 +31,7 @@ AST_DIR=/etc/asterisk/betazen
 AST_STATE=/var/lib/betazen-sip
 AST_STAGING=$AST_STATE/asterisk-staging
 AST_KEEP=$AST_STATE/asterisk-config
+AST_LOG=/var/log/asterisk/messages.log
 FW_TAG=betazen-sip
 
 die() { echo "ERROR: $*" >&2; exit 2; }
@@ -382,6 +383,10 @@ op_asterisk_apply() {
   ast_alive || restart=yes
 
   ast_try() {
+    # Asterisk keeps the previous object in memory when a new one fails to parse, so "loaded"
+    # alone does not prove the new file was accepted: its log is checked as well (found live).
+    local logoff=0
+    [ -f "$AST_LOG" ] && logoff="$(stat -c %s "$AST_LOG")"
     ast_put "$stage/pjsip.conf" pjsip.conf || { FAIL="could not install pjsip.conf"; return 1; }
     ast_put "$stage/extensions.conf" extensions.conf || { FAIL="could not install extensions.conf"; return 1; }
     if [ "$restart" = yes ]; then
@@ -401,6 +406,14 @@ op_asterisk_apply() {
       ast_expect "dialplan show $ctx" "Context '${ctx//./\\.}'" || { FAIL="dialplan context $ctx is not loaded"; return 1; }
       NCTX=$((NCTX + 1))
     done < <(grep -oE '^\[bz-[a-z0-9_.-]+\]' "$stage/extensions.conf" | tr -d '[]' | sort -u)
+    if [ -f "$AST_LOG" ]; then
+      local errs
+      [ "$(stat -c %s "$AST_LOG")" -ge "$logoff" ] || logoff=0   # rotated meanwhile: read it all
+      errs="$(tail -c +"$((logoff + 1))" "$AST_LOG" | grep -E '(ERROR|WARNING)\[' | grep -E "$AST_DIR/|Could not create an object" | head -n 3 || true)"
+      if [ -n "$errs" ]; then FAIL="Asterisk reported errors in the new configuration: ${errs//$'\n'/ | }"; return 1; fi
+    else
+      say "WARNING: $AST_LOG not found; Asterisk's own parse errors could not be checked"
+    fi
     return 0
   }
   if ! ast_try; then
