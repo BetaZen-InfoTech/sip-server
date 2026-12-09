@@ -28,7 +28,8 @@ const PAGES = [
 type PageId = (typeof PAGES)[number]['id'];
 
 function pageFromHash(): PageId {
-  const id = window.location.hash.replace(/^#\/?/, '');
+  // "#/guides/dns" → page "guides" (the rest selects a tab inside the page).
+  const id = window.location.hash.replace(/^#\/?/, '').split('/')[0];
   return (PAGES.find((p) => p.id === id)?.id ?? 'overview') as PageId;
 }
 

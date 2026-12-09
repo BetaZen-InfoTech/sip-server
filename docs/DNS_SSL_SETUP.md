@@ -1,6 +1,7 @@
 # Domains, DNS and SSL
 
-Admin panel → **Domains & SSL**. Everything below can be done from the browser. Nothing is assumed:
+Admin panel → **Domains & SSL**, or **Integration guides → Domain & SSL setup** (the same live setup next to the
+guides). Everything below can be done from the browser. Nothing is assumed:
 each status shown is the result of a live check.
 
 ## 1. Choose the hostnames

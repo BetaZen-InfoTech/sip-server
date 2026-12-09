@@ -19,6 +19,22 @@ function recordName(fqdn: string, base: string | null): string {
 }
 
 export function Domains() {
+  return (
+    <>
+      <PageHeader
+        title="Domains & SSL"
+        description="Point your hostnames at this server (DNS only, no proxy), verify them from several resolvers, then get a trusted certificate."
+      />
+      <DomainSetup />
+    </>
+  );
+}
+
+/**
+ * The whole domain workflow (domain + IP, records, DNS check, Let's Encrypt). Used on the Domains & SSL page and
+ * inside the DNS & SSL integration guide, so the owner can finish setup from either place.
+ */
+export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) => void } = {}) {
   const withStepUp = useStepUp();
   const [data, setData] = useState<DomainsOverview | null>(null);
   const [tls, setTls] = useState<TlsState | null>(null);
@@ -36,6 +52,7 @@ export function Domains() {
       const [d, t] = await Promise.all([api<DomainsOverview>('GET', '/domains'), api<TlsState>('GET', '/tls')]);
       setData(d);
       setTls(t);
+      onTlsChanged?.(t);
       setBase(d.baseDomain ?? '');
       setIpOverride(d.publicIpv4.override ?? '');
       setHostEdits(Object.fromEntries(d.hosts.map((h) => [h.role, { fqdn: h.fqdn ?? '', enabled: h.enabled }])));
@@ -89,10 +106,6 @@ export function Domains() {
 
   return (
     <>
-      <PageHeader
-        title="Domains & SSL"
-        description="Point your hostnames at this server (DNS only, no proxy), verify them from several resolvers, then get a trusted certificate."
-      />
       <ErrorNote error={error} />
       {!data ? (
         <Spinner className="h-6 w-6 text-slate-400" />

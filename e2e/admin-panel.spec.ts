@@ -299,10 +299,24 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('button', { name: 'Activate' }).click();
     await expect(page.getByRole('button', { name: 'Activate' })).toHaveCount(0);
 
+    // Without a trusted hostname the guides open on the live domain setup (same workflow as Domains & SSL).
     await page.getByRole('link', { name: 'Integration guides' }).click();
-    await page.getByRole('button', { name: 'WhatsApp Business Calling (Meta)' }).click();
+    await expect(page.getByTestId('domain-status')).toContainText('No domain yet');
+    await expect(page.getByTestId('host-sip-admin')).toContainText('203.0.114.10');
+    await expect(page.getByRole('button', { name: 'Check DNS now' })).toBeVisible();
+    await expect(page).toHaveURL(/#\/guides$/);
+    const guideNav = page.getByRole('navigation', { name: 'Guides' });
+    await guideNav.getByRole('button', { name: 'API quick start' }).click();
+    await expect(page).toHaveURL(/#\/guides\/api$/);
+    await expect(page.getByText(/whose certificate is self-signed, so HTTPS clients reject it/)).toBeVisible();
+    await page.getByRole('button', { name: 'Set up domain & SSL' }).click();
+    await expect(page.getByTestId('host-sip-admin')).toBeVisible();
+    await snap(page, '10-guides-domain-setup');
+    await page.reload();
+    await expect(page.getByTestId('host-sip-admin')).toBeVisible(); // #/guides/dns survives a reload
+    await guideNav.getByRole('button', { name: 'WhatsApp Business Calling (Meta)' }).click();
     await expect(page.getByText('wa.meta.vc')).toBeVisible();
-    await page.getByRole('button', { name: 'Verifying webhooks' }).click();
+    await guideNav.getByRole('button', { name: 'Verifying webhooks' }).click();
     await expect(page.getByText('Python (Flask)')).toBeVisible();
 
     await page.getByRole('link', { name: 'Jobs' }).click();

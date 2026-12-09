@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, type AppCatalog, type AppKind, type Application, type ApplicationDetail, type Delivery, type WebhookEndpoint } from '../api';
 import { useStepUp } from '../StepUp';
 import { Badge, CodeBlock, ErrorNote, Field, PageHeader, SecretOnce, Spinner, SubmitButton, formatTime } from '../ui';
+import { usePublicEndpoint } from '../public-endpoint';
 
 export const KIND_LABEL: Record<AppKind, string> = {
   bizenly: 'Bizenly',
@@ -271,6 +272,7 @@ function CreateApp({ catalog, onCancel, onCreated }: { catalog: AppCatalog; onCa
 
 function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog: AppCatalog; onChanged: () => void; onDeleted: () => void }) {
   const withStepUp = useStepUp();
+  const endpoint = usePublicEndpoint();
   const [app, setApp] = useState<ApplicationDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [secret, setSecret] = useState<{ items: { label: string; value: string }[]; notice: string } | null>(null);
@@ -300,7 +302,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
   }
 
   if (!app) return error ? <ErrorNote error={error} /> : <Spinner className="h-6 w-6 text-slate-400" />;
-  const apiBase = `${window.location.origin}/v1`;
+  const apiBase = endpoint.url;
 
   return (
     <div className="space-y-6">

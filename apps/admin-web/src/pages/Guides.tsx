@@ -1,15 +1,60 @@
-import { useState, type ReactNode } from 'react';
-import { CodeBlock, PageHeader } from '../ui';
+import { useEffect, useState, type ReactNode } from 'react';
+import { api as request, type TlsState } from '../api';
+import { Badge, CodeBlock, PageHeader } from '../ui';
+import { publicEndpoint } from '../public-endpoint';
+import { DomainSetup } from './Domains';
 
 const GUIDES = [
+  { id: 'dns', title: 'Domain & SSL setup' },
   { id: 'api', title: 'API quick start' },
   { id: 'webhooks', title: 'Verifying webhooks' },
   { id: 'bizenly', title: 'Bizenly' },
   { id: 'waapi', title: 'WAapi' },
   { id: 'meta', title: 'WhatsApp Business Calling (Meta)' },
-  { id: 'dns', title: 'DNS & SSL' },
 ] as const;
 type GuideId = (typeof GUIDES)[number]['id'];
+
+function guideFromHash(): GuideId | null {
+  const sub = window.location.hash.replace(/^#\/?/, '').split('/')[1];
+  return GUIDES.find((g) => g.id === sub)?.id ?? null;
+}
+
+function DomainStatusBar({ tls, onSetup }: { tls: TlsState | null; onSetup: () => void }) {
+  if (!tls) return null;
+  const d = tls.activeDomains;
+  if (d && !d.staging) {
+    return (
+      <div className="card mb-6 flex flex-wrap items-center gap-3 p-4 text-sm" data-testid="domain-status">
+        <Badge tone="green">Domain & SSL active</Badge>
+        <span>
+          Admin panel <span className="font-mono">{d.adminHost}</span>
+          {d.apiHost && (
+            <>
+              {' '}
+              · API <span className="font-mono">{d.apiHost}</span>
+            </>
+          )}
+          . The commands below use the trusted hostname.
+        </span>
+        <button className="btn btn-secondary ml-auto" onClick={onSetup}>
+          Manage
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="card mb-6 flex flex-wrap items-center gap-3 border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" data-testid="domain-status">
+      <Badge tone="amber">{d?.staging ? 'Staging certificate only' : 'No domain yet'}</Badge>
+      <span>
+        Applications should call this server on a hostname with a trusted certificate. Until then the commands below use the server IP, whose certificate is
+        self-signed.
+      </span>
+      <button className="btn btn-primary ml-auto" onClick={onSetup}>
+        Set up domain & SSL
+      </button>
+    </div>
+  );
+}
 
 function Steps({ children }: { children: ReactNode }) {
   return <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-700">{children}</ol>;
@@ -22,11 +67,36 @@ function Note({ tone = 'info', children }: { tone?: 'info' | 'warn'; children: R
 }
 
 export function Guides() {
-  const [id, setId] = useState<GuideId>('api');
-  const api = `${window.location.origin}/v1`;
+  const [tls, setTls] = useState<TlsState | null>(null);
+  const [id, setIdState] = useState<GuideId>(() => guideFromHash() ?? 'api');
+  const setId = (g: GuideId) => {
+    setIdState(g);
+    window.history.replaceState(null, '', `#/guides/${g}`);
+  };
+  useEffect(() => {
+    request<TlsState>('GET', '/tls')
+      .then((t) => {
+        setTls(t);
+        // Without a trusted hostname the first thing to do is the domain setup.
+        if (!guideFromHash() && !publicEndpoint(t).trusted) setIdState('dns');
+      })
+      .catch(() => setTls(null));
+    const onHash = () => {
+      const g = guideFromHash();
+      if (g) setIdState(g);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const base = publicEndpoint(tls);
+  const api = base.url;
   return (
     <>
-      <PageHeader title="Integration guides" description="Step-by-step setup for the applications that use this server. Commands use this server's own address." />
+      <PageHeader
+        title="Integration guides"
+        description="Set up the domain and certificate, then connect your applications. Commands use this server's own address."
+      />
+      <DomainStatusBar tls={tls} onSetup={() => setId('dns')} />
       <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
         <nav className="card self-start p-2" aria-label="Guides">
           {GUIDES.map((g) => (
@@ -40,9 +110,18 @@ export function Guides() {
             </button>
           ))}
         </nav>
-        <article className="card p-6">
+        <article className={id === 'dns' ? 'min-w-0' : 'card p-6'}>
           {id === 'api' && (
             <>
+              {!base.trusted && (
+                <Note tone="warn">
+                  These commands use the server IP, whose certificate is self-signed, so HTTPS clients reject it unless told to trust it. Finish{' '}
+                  <button className="underline" onClick={() => setId('dns')}>
+                    Domain & SSL setup
+                  </button>{' '}
+                  first; the commands then switch to the trusted API hostname.
+                </Note>
+              )}
               <H>1. Register the application</H>
               <Steps>
                 <li>Applications → New application. Choose the kind and fill in its mapping (who the app is on its own side).</li>
@@ -188,17 +267,24 @@ export function Guides() {
 
           {id === 'dns' && (
             <>
-              <Steps>
-                <li>Domains & SSL → enter your base domain → Save. The page lists one A record per service.</li>
-                <li>Create the records at your DNS provider with this server's public IPv4, TTL 300. On Cloudflare: DNS only (grey cloud). No AAAA records.</li>
-                <li>Check DNS now. Every hostname must show "Points here" (public resolvers and your own name servers agree).</li>
-                <li>
-                  Run the Let's Encrypt <strong>staging</strong> test first, then issue the trusted certificate. Port 80 must stay open: Let's Encrypt validates through
-                  it and renewals use it every ~60 days (automatic).
-                </li>
-                <li>Open <code>https://sip-admin.&lt;domain&gt;/</code>. The panel stays reachable on the server IP as a fallback.</li>
-              </Steps>
-              <Note>Your website, email (MX, SPF, DKIM) and other existing records are never changed by this server.</Note>
+              <div className="card mb-6 p-6">
+                <H>How it works</H>
+                <Steps>
+                  <li>Enter your base domain below and press Save. One A record per service appears (admin panel, API, SIP, Meta, WebRTC …).</li>
+                  <li>Create those records at your DNS provider with this server's public IPv4, TTL 300. On Cloudflare: DNS only (grey cloud). No AAAA records.</li>
+                  <li>Press "Check DNS now". Every hostname must show "Points here" (public resolvers and your own name servers agree).</li>
+                  <li>
+                    Run the Let's Encrypt <strong>staging</strong> test first, then issue the trusted certificate. Port 80 must stay open: Let's Encrypt validates
+                    through it, and renewals use it every ~60 days (automatic).
+                  </li>
+                  <li>
+                    Open <code>https://sip-admin.&lt;domain&gt;/</code>. The panel stays reachable on the server IP as a fallback, and the guides switch to the API
+                    hostname.
+                  </li>
+                </Steps>
+                <Note>Your website, email (MX, SPF, DKIM) and other existing records are never changed by this server.</Note>
+              </div>
+              <DomainSetup onTlsChanged={setTls} />
             </>
           )}
         </article>

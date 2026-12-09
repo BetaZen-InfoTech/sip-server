@@ -27,6 +27,10 @@ All notable changes to this project. Dates are UTC.
   `/v1/me`, `/v1/webhooks`.
 - **Integration guides** in the panel and in `docs/`: API quick start, webhooks (Node, Python and PHP
   signature checks), Bizenly, WAapi, Meta WhatsApp Business Calling over SIP, DNS & SSL.
+  - The guides page shows whether a domain and trusted certificate are active and contains the full domain
+    setup (domain entry, records, DNS check, certificate activation), the same as Domains & SSL.
+  - Until a trusted certificate is active the guides open on that setup; afterwards every command uses the
+    trusted API hostname (also on the Applications page). Tabs have links, e.g. `#/guides/dns`.
 
 ### Changed
 - Installer 0.4.0:
