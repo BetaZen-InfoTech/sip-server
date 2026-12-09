@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,12 +28,97 @@ function raw(path: string, line: string): Promise<AgentEvent[]> {
 describe('privileged agent (ADR-12)', () => {
   it('maps operations to fixed helper argv, never a shell string', () => {
     expect(helperSteps('domains.activate', { adminHost: 'sip-admin.example.com', apiHost: 'sip-api.example.com', staging: true, email: null })).toEqual([
-      ['tls-issue', 'staging', '-', 'sip-admin.example.com', 'sip-api.example.com'],
-      ['web-apply', 'staging', 'sip-admin.example.com', 'sip-api.example.com'],
+      { argv: ['tls-issue', 'staging', '-', 'sip-admin.example.com', 'sip-api.example.com'] },
+      { argv: ['web-apply', 'staging', 'sip-admin.example.com', 'sip-api.example.com'] },
     ]);
     expect(() => helperSteps('domains.activate', { adminHost: 'x.com; rm -rf /', apiHost: null, staging: false, email: null })).toThrow();
     expect(() => helperSteps('domains.activate', { adminHost: 'a.example.com', apiHost: null, staging: false, email: null, extra: 1 })).toThrow();
     expect(() => helperSteps('tls.status', { anything: true })).toThrow();
+  });
+
+  describe('asterisk operations', () => {
+    const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+    const files = { pjsip: '; pjsip \u00e9\n[transport-udp]\ntype = transport\n', dialplan: '[bz-internal]\nexten => 600,1,Answer()\n' };
+    const params = (over: Record<string, unknown> = {}) => ({ revision: 4, sha256: { pjsip: sha(files.pjsip), dialplan: sha(files.dialplan) }, firewallCidrs: ['203.0.113.0/28', '198.51.100.7'], ...over });
+
+    it('asterisk.apply maps to the apply step (files on stdin) and the firewall step', () => {
+      const steps = helperSteps('asterisk.apply', params(), files);
+      expect(steps).toEqual([
+        {
+          argv: ['asterisk-apply', '4', String(Buffer.byteLength(files.pjsip)), sha(files.pjsip), String(Buffer.byteLength(files.dialplan)), sha(files.dialplan)],
+          stdin: files.pjsip + files.dialplan,
+        },
+        { argv: ['firewall-sip', '203.0.113.0/28', '198.51.100.7'] },
+      ]);
+      // byte count is UTF-8 bytes, not characters
+      expect(Buffer.byteLength(files.pjsip)).toBeGreaterThan(files.pjsip.length);
+    });
+
+    it('asterisk.apply with no networks clears the firewall list with "-" and deduplicates', () => {
+      expect(helperSteps('asterisk.apply', params({ firewallCidrs: [] }), files)[1]).toEqual({ argv: ['firewall-sip', '-'] });
+      expect(helperSteps('asterisk.apply', params({ firewallCidrs: ['10.0.0.0/8', '10.0.0.0/8'] }), files)[1]).toEqual({ argv: ['firewall-sip', '10.0.0.0/8'] });
+    });
+
+    it('asterisk.apply rejects a payload that does not match its hashes, or no payload', () => {
+      expect(() => helperSteps('asterisk.apply', params(), { ...files, dialplan: `${files.dialplan}exten => 1,1,Hangup()\n` })).toThrow(/hashes/);
+      expect(() => helperSteps('asterisk.apply', params(), { ...files, pjsip: 'tampered' })).toThrow();
+      expect(() => helperSteps('asterisk.apply', params())).toThrow();
+      expect(() => helperSteps('asterisk.apply', params(), { ...files, extra: 1 })).toThrow();
+    });
+
+    it('asterisk.apply rejects invalid CIDRs, revisions and unknown parameters', () => {
+      for (const bad of ['0.0.0.0/0', '10.0.0.0/7', '10.0.0.0/33', '10.0.0.0/8; reboot', '999.1.1.1', 'example.com', '10.0.0.1/', '-', '::1']) {
+        expect(() => helperSteps('asterisk.apply', params({ firewallCidrs: [bad] }), files)).toThrow();
+      }
+      expect(() => helperSteps('asterisk.apply', params({ revision: 0 }), files)).toThrow();
+      expect(() => helperSteps('asterisk.apply', params({ revision: 1.5 }), files)).toThrow();
+      expect(() => helperSteps('asterisk.apply', params({ extra: true }), files)).toThrow();
+      expect(() => helperSteps('asterisk.apply', params({ sha256: { pjsip: 'abc', dialplan: sha(files.dialplan) } }), files)).toThrow();
+    });
+
+    it('other operations never need a payload; asterisk.status takes no parameters', () => {
+      expect(helperSteps('tls.status', {})).toEqual([{ argv: ['tls-status'] }]);
+      expect(helperSteps('asterisk.status', {})).toEqual([{ argv: ['asterisk-status'] }]);
+      expect(() => helperSteps('asterisk.status', { x: 1 })).toThrow();
+    });
+
+    describe('through the agent socket', () => {
+      let path: string;
+      let agent: AgentServer;
+      beforeEach(async () => {
+        path = sockPath();
+        agent = new AgentServer({ socketPath: path, helper: [process.execPath, FAKE_HELPER], log: () => undefined });
+        await agent.listen();
+      });
+      afterEach(async () => agent.close());
+
+      it('pipes the payload to the helper on stdin, byte for byte, then runs the firewall step', async () => {
+        const req = { v: 1, id: randomUUID(), op: 'asterisk.apply', params: params(), payload: files };
+        const events = await raw(path, `${JSON.stringify(req)}\n`);
+        expect(events[0]).toEqual({ type: 'accepted', steps: 2 });
+        const out = events.filter((e) => e.type === 'output').map((e) => (e as { line: string }).line);
+        const all = Buffer.from(files.pjsip + files.dialplan, 'utf8');
+        expect(out).toContain(`stdin bytes=${all.length} sha256=${createHash('sha256').update(all).digest('hex')}`);
+        expect(out).toContain('helper firewall-sip 203.0.113.0/28 198.51.100.7');
+        expect(events[events.length - 1]).toEqual({ type: 'done', ok: true, exitCode: 0 });
+      });
+
+      it('rejects apply requests with a missing or tampered payload before running anything', async () => {
+        const noPayload = { v: 1, id: randomUUID(), op: 'asterisk.apply', params: params() };
+        expect(await raw(path, `${JSON.stringify(noPayload)}\n`)).toEqual([{ type: 'rejected', error: 'invalid parameters' }]);
+        const tampered = { ...noPayload, id: randomUUID(), payload: { ...files, pjsip: `${files.pjsip}x` } };
+        expect(await raw(path, `${JSON.stringify(tampered)}\n`)).toEqual([{ type: 'rejected', error: 'invalid parameters' }]);
+      });
+
+      it('accepts a request line larger than the old 16 KiB limit (generated files)', async () => {
+        const big = { pjsip: `${'; filler\n'.repeat(60_000)}[transport-udp]\n`, dialplan: files.dialplan };
+        const p = { revision: 9, sha256: { pjsip: sha(big.pjsip), dialplan: sha(big.dialplan) }, firewallCidrs: [] };
+        const events = await raw(path, `${JSON.stringify({ v: 1, id: randomUUID(), op: 'asterisk.apply', params: p, payload: big })}\n`);
+        expect(events[events.length - 1]).toEqual({ type: 'done', ok: true, exitCode: 0 });
+        const out = events.filter((e) => e.type === 'output').map((e) => (e as { line: string }).line);
+        expect(out).toContain(`stdin bytes=${Buffer.byteLength(big.pjsip + big.dialplan)} sha256=${sha(big.pjsip + big.dialplan)}`);
+      });
+    });
   });
 
   describe('socket server', () => {

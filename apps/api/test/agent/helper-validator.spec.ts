@@ -1,0 +1,114 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { passwordMd5, renderAsterisk, type RenderInput } from '../../src/telephony/asterisk-render';
+
+/**
+ * The root helper (deploy/bz-helper) re-validates the generated Asterisk files line by line before
+ * installing them. These tests run its real validator functions (extracted between the BEGIN/END
+ * markers) in bash against what the renderer emits, and against hostile files. Skipped without bash.
+ */
+const HELPER = join(__dirname, '..', '..', '..', '..', 'deploy', 'bz-helper');
+const hasBash = spawnSync('bash', ['--version']).status === 0;
+const d = hasBash ? describe : describe.skip;
+
+const base = (): RenderInput => ({
+  revision: 3,
+  endpoints: [
+    { username: 'alice', extension: '1001', displayName: 'Alice (A), x@y & Co', codecs: ['alaw', 'ulaw'], maxContacts: 1, passwordMd5: passwordMd5('alice', 'p'), outbound: { trunkName: 'jio-main', callerE164: '+911140000001', allowedPrefixes: ['+91', '+1'] } },
+    { username: 'bob.b', extension: '1002', displayName: 'Bob', codecs: ['ulaw'], maxContacts: 2, passwordMd5: passwordMd5('bob.b', 'x'), outbound: null },
+  ],
+  trunks: [
+    { name: 'jio-main', operator: 'jio', authMode: 'register', host: '203.0.113.10', port: 5060, transport: 'udp', matchCidrs: ['203.0.113.0/28'], codecs: ['alaw'], dtmfMode: 'rfc4733', numberFormat: 'national0', maxChannels: 5, username: 'carrier.user', password: 'Carr1er!Pass$', fromDomain: 'sip.example.com', dids: [{ e164: '+911140000001', endpointUsername: 'alice', label: 'Main line' }, { e164: '+911140000002', endpointUsername: null, label: '' }] },
+    { name: 'ip-trunk', operator: 'generic', authMode: 'ip', host: 'sip.carrier.example', port: 5080, transport: 'tcp', matchCidrs: ['198.51.100.0/24'], codecs: ['ulaw'], dtmfMode: 'info', numberFormat: 'e164_noplus', maxChannels: 2, username: null, password: null, fromDomain: null, dids: [] },
+  ],
+});
+
+d('bz-helper content validators', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bz-validate-'));
+  const src = readFileSync(HELPER, 'utf8');
+  const a = src.indexOf('# --- BEGIN content validators');
+  const b = src.indexOf('# --- END content validators');
+  writeFileSync(join(dir, 'validators.sh'), src.slice(a, b));
+
+  const run = (fn: 'validate_pjsip' | 'validate_dialplan', content: string) => {
+    writeFileSync(join(dir, 'in.conf'), content);
+    // relative names + cwd keep Windows (Git Bash) and Linux paths identical
+    const r = spawnSync('bash', ['-c', `. ./validators.sh; ${fn} ./in.conf`], { cwd: dir, encoding: 'utf8' });
+    return { ok: r.status === 0, why: r.stdout.trim() };
+  };
+
+  it('accepts everything the renderer emits (empty, endpoints, both trunk modes)', () => {
+    for (const input of [{ ...base(), endpoints: [], trunks: [] }, base()]) {
+      const r = renderAsterisk(input);
+      expect(run('validate_pjsip', r.pjsip)).toEqual({ ok: true, why: '' });
+      expect(run('validate_dialplan', r.dialplan)).toEqual({ ok: true, why: '' });
+    }
+  });
+
+  it.each([
+    ['#include /etc/passwd', 'pjsip'],
+    ['[x]\ntype = endpoint\nmystery = 1', 'pjsip'],
+    ['[x]\ntype = global', 'pjsip'],
+    ['[x]\ntype = endpoint\ncontext = a;b', 'pjsip'],
+    ['[x]\ntype = endpoint\ncontext = `id`', 'pjsip'],
+    ['[X]\ntype = endpoint', 'pjsip'],
+    ['[x]\ntype = endpoint\n;-- hidden\n', 'pjsip'],
+    ['[x]\ncontext = a', 'pjsip'],
+    ['type = endpoint', 'pjsip'],
+    ['[transport-udp]\ntype = transport\nbind = evil', 'pjsip'],
+  ])('rejects hostile pjsip %j', (content) => {
+    expect(run('validate_pjsip', content).ok).toBe(false);
+  });
+
+  it.each([
+    '#include /etc/asterisk/x.conf',
+    '[bz-x]\nexten => s,1,System(id)',
+    '[bz-x]\nexten => s,1,NoOp(${SHELL(id)})',
+    '[bz-x]\nexten => s,1,NoOp(${shell(id)})',
+    '[bz-x]\nexten => s,1,Set(BZ_DEST=${FILE(/etc/passwd)})',
+    '[bz-x]\nexten => s,1,Set(FOO=bar)',
+    '[bz-x]\nexten => s,1,Dial(PJSIP/a&PJSIP/b,30)',
+    '[bz-x]\nexten => s,1,Dial(Local/x@y,30)',
+    '[bz-x]\nexten => _X.,1,Hangup()',
+    '[x]\nexten => s,1,Hangup()',
+    'exten => s,1,Hangup()',
+    '[bz-x]\nexten => s,1,Hangup() ; trailing',
+    '[bz-x]\nexten => s,1,Goto(default,s,1)',
+    '[bz-x]\nexten => s,1,Gosub(other,s,1(a,1))',
+    '[bz-x]\nexten => s,1,Exec(Hangup)',
+    '[bz-x]\nexten => s,1,NoOp(${EXTEN})',
+    '[bz-x]\ninclude => default',
+    '[bz-x]\nexten => s,1,GotoIf($[${CURL(http://x)} > 1]?a)',
+    '[bz-x]\nexten => s,1,GotoIf($[ SHELL (id) ]?full)',
+    '[bz-x]\nexten => s,1,NoOp(x)\nexten => s,n,Set(CALLERID(num)=${SHELL (id)})',
+  ])('rejects hostile dialplan %j', (content) => {
+    expect(run('validate_dialplan', content).ok).toBe(false);
+  });
+
+  it('names that merely contain a dangerous word are fine (usernames, trunk names, labels)', () => {
+    const input = base();
+    input.endpoints[1]!.username = 'odbc';
+    input.trunks[1]!.name = 'realtime-main';
+    input.trunks[0]!.dids[0]!.label = 'Realtime originate line';
+    const r = renderAsterisk(input);
+    expect(run('validate_pjsip', r.pjsip)).toEqual({ ok: true, why: '' });
+    expect(run('validate_dialplan', r.dialplan)).toEqual({ ok: true, why: '' });
+  });
+
+  it('firewall CIDR check accepts /8../32 and rejects the rest; Asterisk endpoint line with caller ID matches', () => {
+    const fwStart = src.indexOf('valid_cidr() {');
+    const fwEnd = src.indexOf('op_firewall_sip() {');
+    writeFileSync(join(dir, 'fw.sh'), src.slice(fwStart, fwEnd));
+    const check = (c: string) => spawnSync('bash', ['-c', `. ./fw.sh; valid_cidr '${c}'`], { cwd: dir }).status === 0;
+    for (const c of ['10.0.0.0/8', '11.0.0.0/9', '10.0.0.0/10', '203.0.113.0/28', '1.2.3.4', '1.2.3.4/32']) expect(check(c)).toBe(true);
+    for (const c of ['10.0.0.0/7', '10.0.0.0/08', '10.0.0.0/33', '10.0.0.0/', '256.0.0.1']) expect(check(c)).toBe(false);
+    // the post-reload check must accept `Endpoint:  alice/100   Unavailable` (name followed by /callerid)
+    const line = ' Endpoint:  alice/1001                                          Unavailable   0 of inf';
+    const quoted = src.match(/(\"\^ \*Endpoint:.*?\)\")\s*\|\|/)![1]!; // the double-quoted pattern, exactly as written in the helper
+    const m = (n: string) => spawnSync('bash', ['-c', `name=${n}; pat=${quoted}; grep -Eq "$pat"`], { input: line }).status === 0;
+    expect(m('alice')).toBe(true);
+    expect(m('bob')).toBe(false);
+  });
+});

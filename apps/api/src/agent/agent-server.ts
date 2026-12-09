@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, unlinkSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
-import { AgentRequest, helperSteps, isOpName, type AgentEvent } from './ops';
+import { AgentRequest, helperSteps, isOpName, type AgentEvent, type HelperStep } from './ops';
 
 /**
  * The privileged agent (ADR-12): a small process running as `betazen-agent`, reachable only on a
@@ -20,7 +20,8 @@ export interface AgentOptions {
 }
 
 const MAX_LINE = 1000;
-const MAX_REQUEST = 16 * 1024;
+/** One request line; generated configuration files travel in it (see PAYLOAD_SCHEMAS in ops.ts). */
+const MAX_REQUEST = 5 * 1024 * 1024;
 
 export class AgentServer {
   private server: Server | null = null;
@@ -81,9 +82,9 @@ export class AgentServer {
         return reject('malformed request');
       }
       if (!isOpName(req.op)) return reject(`unknown operation ${req.op}`);
-      let steps: string[][];
+      let steps: HelperStep[];
       try {
-        steps = helperSteps(req.op, req.params);
+        steps = helperSteps(req.op, req.params, req.payload);
       } catch {
         return reject('invalid parameters');
       }
@@ -103,24 +104,28 @@ export class AgentServer {
     });
   }
 
-  private async run(steps: string[][], send: (e: AgentEvent) => void): Promise<{ ok: boolean; exitCode: number | null; error?: string }> {
+  private async run(steps: HelperStep[], send: (e: AgentEvent) => void): Promise<{ ok: boolean; exitCode: number | null; error?: string }> {
     for (let i = 0; i < steps.length; i++) {
-      const argv = steps[i]!;
-      send({ type: 'step', index: i, name: argv[0]! });
-      const r = await this.exec(argv, send);
-      if (r.exitCode !== 0) return { ok: false, exitCode: r.exitCode, error: r.error ?? `step ${argv[0]} failed` };
+      const step = steps[i]!;
+      send({ type: 'step', index: i, name: step.argv[0]! });
+      const r = await this.exec(step, send);
+      if (r.exitCode !== 0) return { ok: false, exitCode: r.exitCode, error: r.error ?? `step ${step.argv[0]} failed` };
     }
     return { ok: true, exitCode: 0 };
   }
 
-  private exec(argv: string[], send: (e: AgentEvent) => void): Promise<{ exitCode: number | null; error?: string }> {
+  private exec(step: HelperStep, send: (e: AgentEvent) => void): Promise<{ exitCode: number | null; error?: string }> {
     const [cmd, ...prefix] = this.opts.helper;
     return new Promise((resolve) => {
-      const child = spawn(cmd!, [...prefix, ...argv], {
-        stdio: ['ignore', 'pipe', 'pipe'],
+      const child = spawn(cmd!, [...prefix, ...step.argv], {
+        stdio: [step.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C.UTF-8' },
         shell: false,
       });
+      if (step.stdin !== undefined) {
+        child.stdin!.on('error', () => undefined); // the helper may exit early (validation failure)
+        child.stdin!.end(step.stdin, 'utf8');
+      }
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -131,7 +136,7 @@ export class AgentServer {
         [child.stdout, 'stdout'],
         [child.stderr, 'stderr'],
       ] as const) {
-        const rl = createInterface({ input: stream });
+        const rl = createInterface({ input: stream! }); // stdout/stderr are always piped
         rl.on('error', () => undefined);
         rl.on('line', (line) => send({ type: 'output', stream: name, line: line.slice(0, MAX_LINE) }));
       }

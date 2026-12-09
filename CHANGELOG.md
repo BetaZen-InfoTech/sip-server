@@ -2,6 +2,33 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.5.0] - 2026-12-09
+
+### Added
+- **SIP core (Phase 6), new "SIP" page in the panel.**
+  - SIP endpoints (extensions): generated 24-character password shown once, rotate, enable/disable, codecs, max contacts, outbound trunk with a fixed caller ID (a DID of that trunk), and an allowlist of dialled prefixes.
+  - SIP trunks: Jio, Airtel, Vi, BSNL or generic; IP-authenticated (`identify_by = ip`) or registration; UDP/TCP, codecs, DTMF, number format, channel limit. Carrier passwords are kept only in the encrypted vault.
+  - DID numbers (E.164) routed to an endpoint, or refused.
+  - Client networks allowed to reach SIP/RTP.
+- **Asterisk configuration from the panel:** preview (passwords redacted), apply, version history.
+  - The generated `pjsip.conf` and `extensions.conf` go to the privileged agent only over its socket, never into the database or the job record.
+  - The root helper (`asterisk-apply`) checks the sha256, then checks every line against an allowlist of what the generator writes. Only then does it replace the files atomically and reload, or restart when transports changed.
+  - The helper then checks that every endpoint and dialplan context is loaded. If any check fails, the previous files are restored.
+  - The last 10 revisions are kept (root only).
+- **Toll-fraud and injection guards:**
+  - Endpoint passwords are stored only as MD5 digests in `pjsip.conf`.
+  - The dialplan uses fixed-length digit patterns only (no `.` or `!`), runs dialled numbers through `FILTER()`, and refuses non-+91 national dialling.
+  - Per-trunk channel limits use `GROUP_COUNT`; caller ID cannot be spoofed; unknown DIDs are rejected.
+  - The root helper allows only a few dialplan applications and functions and refuses `SHELL`, `SYSTEM`, `EVAL` and similar, even with spaces before `(`.
+- **Firewall for SIP/RTP** (`firewall-sip`): UDP/TCP 5060 and RTP 10000–20000/UDP are opened only to trunk networks and configured client networks (at most 64). Only rules tagged by BetaZen are changed.
+- **Live status:** registered endpoints and contacts from ARI (loopback only); "Inspect Asterisk" job.
+- Database migration `0003_sip_core`: `sip_endpoints`, `sip_trunks`, `did_numbers`, `config_versions`.
+- `docs/SIP_TRUNK_SETUP.md`.
+
+### Changed
+- Asterisk now listens for SIP on `0.0.0.0:5060` (UDP+TCP) instead of loopback. Access is limited by the firewall rules above. The first upgrade from 0.4.x restarts Asterisk once.
+- The installer adds the `#include betazen/...` lines to `pjsip.conf` and `extensions.conf` without overwriting other content, and its health check confirms ufw denies incoming traffic by default.
+
 ## [0.4.2] - 2026-12-09
 
 ### Fixed

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AgentUnavailableError, type AgentClient } from '../agent/agent-client';
-import { OP_SCHEMAS, type OpName } from '../agent/ops';
+import { OP_SCHEMAS, PAYLOAD_SCHEMAS, type OpName } from '../agent/ops';
 import { isDuplicateKey, type Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
 
@@ -43,6 +43,7 @@ export interface RequestMeta {
 }
 
 type SuccessHook = (job: JobDoc) => Promise<void>;
+type FailureHook = (job: JobDoc, error: string | null) => Promise<void>;
 
 const MAX_LINES = 2000;
 
@@ -52,6 +53,7 @@ const MAX_LINES = 2000;
  */
 export class JobService {
   private readonly hooks = new Map<OpName, SuccessHook>();
+  private readonly failureHooks = new Map<OpName, FailureHook>();
 
   constructor(
     private readonly store: Store,
@@ -69,8 +71,14 @@ export class JobService {
     this.hooks.set(op, hook);
   }
 
+  /** Runs after a job of this op failed (also when it ran but recording its result failed). Errors are swallowed. */
+  onFailure(op: OpName, hook: FailureHook) {
+    this.failureHooks.set(op, hook);
+  }
+
   /** Jobs left running by a previous API process can never report back. */
   async recoverInterrupted(): Promise<number> {
+    const stuck = await this.col().find({ status: { $in: ['queued', 'running'] } }, { projection: { output: 0 } }).toArray();
     const r = await this.col().updateMany(
       { status: { $in: ['queued', 'running'] } },
       {
@@ -78,13 +86,26 @@ export class JobService {
         $unset: { active_lock: '' },
       },
     );
+    // Whatever depended on these jobs (e.g. a configuration version stuck in "applying") must hear of the failure.
+    const error = 'interrupted: the API restarted while the job was running; check the server and run it again';
+    for (const job of stuck) await this.failureHooks.get(job.op)?.(job, error).catch(() => undefined);
     return r.modifiedCount;
   }
 
   /** Validates, records and starts a job; returns immediately (poll get()). */
-  async start<N extends OpName>(op: N, params: unknown, actorId: string, meta: RequestMeta = {}): Promise<JobDoc> {
+  /**
+   * `payload` is data the operation needs but that must not be recorded (generated configuration
+   * files): it is validated, sent to the agent and dropped; the job document and audit log never see it.
+   */
+  async start<N extends OpName>(op: N, params: unknown, actorId: string, meta: RequestMeta = {}, payload?: unknown): Promise<JobDoc> {
     const parsed = OP_SCHEMAS[op].safeParse(params);
     if (!parsed.success) throw new JobError('invalid_params', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    const payloadSchema = PAYLOAD_SCHEMAS[op];
+    if (payloadSchema) {
+      if (!payloadSchema.safeParse(payload).success) throw new JobError('invalid_params', 'invalid job payload');
+    } else if (payload !== undefined) {
+      throw new JobError('invalid_params', `${op} takes no payload`);
+    }
     const job: JobDoc = {
       _id: randomUUID(),
       op,
@@ -113,12 +134,12 @@ export class JobService {
       targetId: job._id,
       details: { op, params: job.params },
     });
-    void this.execute(job, actorId);
+    void this.execute(job, actorId, payload);
     return job;
   }
 
   /** The background part. Never throws: every outcome is written to the job and the audit log. */
-  private async execute(job: JobDoc, actorId: string): Promise<void> {
+  private async execute(job: JobDoc, actorId: string, payload?: unknown): Promise<void> {
     let writes: Promise<unknown> = Promise.resolve();
     const append = (s: JobLine['s'], l: string) => {
       const line: JobLine = { t: this.now(), s, l };
@@ -133,7 +154,7 @@ export class JobService {
         if (e.type === 'output') append(e.stream, e.line);
         else if (e.type === 'step') append('info', `--- step ${e.index + 1}: ${e.name}`);
         else if (e.type === 'rejected') append('info', `rejected by the agent: ${e.error}`);
-      });
+      }, payload);
       if (final.type === 'rejected') error = final.error;
       else {
         ok = final.ok;
@@ -154,6 +175,10 @@ export class JobService {
           error = `job succeeded but recording its result failed: ${err instanceof Error ? err.message : String(err)}`;
         }
       }
+    }
+    if (!ok) {
+      const hook = this.failureHooks.get(job.op);
+      if (hook) await hook(job, error).catch(() => undefined);
     }
     const finishedAt = this.now();
     // Audit first: whoever sees the job as finished can rely on its audit entry being there.

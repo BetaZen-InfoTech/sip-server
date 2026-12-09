@@ -9,6 +9,7 @@ import { ApplicationsController } from './applications.controller';
 import { AuthController } from './auth.controller';
 import { DomainsController } from './domains.controller';
 import { OperationsController } from './operations.controller';
+import { SipController } from './sip.controller';
 import {
   ApiError,
   ApiExceptionFilter,
@@ -28,7 +29,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }

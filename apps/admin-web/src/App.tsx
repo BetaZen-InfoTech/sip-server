@@ -11,6 +11,7 @@ import { Overview } from './pages/Overview';
 import { Security } from './pages/Security';
 import { Sessions } from './pages/Sessions';
 import { Setup } from './pages/Setup';
+import { Sip } from './pages/Sip';
 import { StepUpProvider } from './StepUp';
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
@@ -18,6 +19,7 @@ const PAGES = [
   { id: 'overview', label: 'Overview' },
   { id: 'setup', label: 'Setup Center' },
   { id: 'domains', label: 'Domains & SSL' },
+  { id: 'sip', label: 'SIP' },
   { id: 'applications', label: 'Applications' },
   { id: 'guides', label: 'Integration guides' },
   { id: 'jobs', label: 'Jobs' },
@@ -160,6 +162,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'overview' && <Overview />}
           {page === 'setup' && <Setup />}
           {page === 'domains' && <Domains />}
+          {page === 'sip' && <Sip />}
           {page === 'applications' && <Applications />}
           {page === 'guides' && <Guides />}
           {page === 'jobs' && <Jobs />}

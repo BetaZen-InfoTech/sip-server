@@ -286,4 +286,69 @@ export const MIGRATIONS: readonly Migration[] = [
       await db.collection('webhook_deliveries').createIndex({ created_at: 1 }, { expireAfterSeconds: 30 * 86_400, name: 'ttl_30d' });
     },
   },
+  {
+    id: '0003_sip_core',
+    description: 'SIP endpoints, operator trunks, DID inventory, versioned Asterisk configuration',
+    async up(db) {
+      // ------------------------------------------------------------ SIP endpoints (§10 "SIP endpoints")
+      await ensureCollection(db, 'sip_endpoints', {
+        bsonType: 'object',
+        required: ['_id', 'username', 'extension', 'display_name', 'codecs', 'max_contacts', 'enabled', 'secret_id', 'allowed_prefixes', 'created_at', 'updated_at'],
+        properties: {
+          username: { bsonType: 'string', pattern: '^[a-z0-9][a-z0-9_.-]{2,31}$' },
+          extension: { bsonType: 'string', pattern: '^[1-9][0-9]{2,5}$' },
+          enabled: { bsonType: 'bool' },
+          max_contacts: { bsonType: 'int', minimum: 1, maximum: 5 },
+          outbound_trunk_id: { bsonType: ['string', 'null'] },
+          outbound_did: { bsonType: ['string', 'null'], pattern: '^\\+[1-9][0-9]{6,14}$' },
+          allowed_prefixes: { bsonType: 'array', maxItems: 20, items: { bsonType: 'string', pattern: '^\\+[1-9][0-9]{0,5}$' } },
+        },
+      });
+      await db.collection('sip_endpoints').createIndex({ username: 1 }, { unique: true });
+      await db.collection('sip_endpoints').createIndex({ extension: 1 }, { unique: true });
+
+      // ------------------------------------------------------------ trunks (§10 "SIP trunks", §11)
+      await ensureCollection(db, 'sip_trunks', {
+        bsonType: 'object',
+        required: ['_id', 'name', 'operator', 'auth_mode', 'host', 'port', 'transport', 'match_cidrs', 'codecs', 'number_format', 'max_channels', 'enabled', 'created_at', 'updated_at'],
+        properties: {
+          name: { bsonType: 'string', pattern: '^[a-z0-9][a-z0-9-]{1,30}$' },
+          operator: { enum: ['jio', 'airtel', 'vi', 'bsnl', 'generic'] },
+          auth_mode: { enum: ['ip', 'register'] },
+          transport: { enum: ['udp', 'tcp'] },
+          port: { bsonType: 'int', minimum: 1, maximum: 65535 },
+          max_channels: { bsonType: 'int', minimum: 1, maximum: 10000 },
+          enabled: { bsonType: 'bool' },
+        },
+      });
+      await db.collection('sip_trunks').createIndex({ name: 1 }, { unique: true });
+
+      // ------------------------------------------------------------ DID inventory (§10 "DID inventory")
+      await ensureCollection(db, 'did_numbers', {
+        bsonType: 'object',
+        required: ['_id', 'trunk_id', 'enabled', 'created_at', 'updated_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: '^\\+[1-9][0-9]{6,14}$' }, // E.164 is the identity
+          trunk_id: { bsonType: 'string' },
+          route_endpoint_id: { bsonType: ['string', 'null'] },
+          enabled: { bsonType: 'bool' },
+        },
+      });
+      await db.collection('did_numbers').createIndex({ trunk_id: 1 });
+
+      // ------------------------------------------------------------ configuration versions (§37)
+      // Desired configuration per revision. Secret values are stored redacted; the job that applied a
+      // revision and its outcome are linked, so history shows what ran and whether it worked.
+      await ensureCollection(db, 'config_versions', {
+        bsonType: 'object',
+        required: ['_id', 'kind', 'revision', 'sha256', 'files', 'created_at', 'created_by'],
+        properties: {
+          kind: { enum: ['asterisk'] },
+          revision: { bsonType: 'int', minimum: 1 },
+          status: { enum: ['applying', 'applied', 'failed', 'superseded'] },
+        },
+      });
+      await db.collection('config_versions').createIndex({ kind: 1, revision: -1 }, { unique: true });
+    },
+  },
 ];

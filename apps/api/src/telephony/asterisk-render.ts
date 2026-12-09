@@ -1,0 +1,300 @@
+import { createHash } from 'node:crypto';
+import { formatNumber, inboundForms, type Codec, type NumberFormat, type OperatorId } from './sip-model';
+
+/**
+ * Renders the generated part of the Asterisk configuration (blueprint §12): one PJSIP file and one
+ * dialplan file, included from the installer-managed pjsip.conf / extensions.conf. Pure function of
+ * validated input, so it is unit-tested and the same input always gives the same bytes.
+ *
+ * Safety rules applied here:
+ *  - every interpolated value was validated by sip-model.ts (no newlines, brackets, ;, quotes, &);
+ *  - dialplan patterns use fixed-length digit masks only, never "." (which matches any character
+ *    and would let a caller inject "&" into a Dial() target);
+ *  - dialled numbers are additionally passed through FILTER() before use;
+ *  - endpoint passwords appear only as MD5 digests (password_digest), never in plain text;
+ *  - each endpoint gets its own context: internal calls always, outbound only to allowlisted
+ *    prefixes through its assigned trunk, with a fixed caller ID (no spoofing);
+ *  - each trunk's concurrent calls are limited with GROUP_COUNT, inbound and outbound together;
+ *  - unknown inbound DIDs have no extension: Asterisk answers 404 and nothing runs.
+ */
+
+export const SIP_REALM = 'betazen';
+export const TRANSPORT_PORT = 5060;
+
+export interface RenderEndpoint {
+  username: string;
+  extension: string;
+  displayName: string;
+  codecs: Codec[];
+  maxContacts: number;
+  /** hex MD5 of "username:realm:password" */
+  passwordMd5: string;
+  outbound: { trunkName: string; callerE164: string; allowedPrefixes: string[] } | null;
+}
+
+export interface RenderTrunk {
+  name: string;
+  operator: OperatorId;
+  authMode: 'ip' | 'register';
+  host: string;
+  port: number;
+  transport: 'udp' | 'tcp';
+  matchCidrs: string[];
+  codecs: Codec[];
+  dtmfMode: 'rfc4733' | 'inband' | 'info';
+  numberFormat: NumberFormat;
+  maxChannels: number;
+  username: string | null;
+  /** Plain text: outbound digest authentication needs it. Only for register mode. */
+  password: string | null;
+  fromDomain: string | null;
+  dids: { e164: string; endpointUsername: string | null; label: string }[];
+}
+
+export interface RenderInput {
+  revision: number;
+  endpoints: RenderEndpoint[];
+  trunks: RenderTrunk[];
+}
+
+export interface RenderedConfig {
+  pjsip: string;
+  dialplan: string;
+  /** The PJSIP file with secret values masked, safe to store and show. */
+  pjsipRedacted: string;
+  sha256: { pjsip: string; dialplan: string };
+  /** Objects the helper must find loaded after the reload. */
+  expect: { endpoints: string[]; contexts: string[] };
+}
+
+export function passwordMd5(username: string, password: string, realm = SIP_REALM): string {
+  return createHash('md5').update(`${username}:${realm}:${password}`).digest('hex');
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+/** Patterns for E.164 numbers starting with `prefix`, totalling 8–15 digits, without wildcards. */
+export function prefixPatterns(prefix: string): string[] {
+  const digits = prefix.length - 1;
+  const out: string[] = [];
+  // India mobile/landline national numbers are 10 digits: the only valid length after +91.
+  if (prefix === '+91') return ['_+91XXXXXXXXXX'];
+  for (let total = Math.max(8, digits + 1); total <= 15; total++) out.push(`_${prefix}${'X'.repeat(total - digits)}`);
+  return out;
+}
+
+function header(kind: string, revision: number): string[] {
+  return [
+    `; Managed by BetaZen SIP Controller - generated ${kind}, revision ${revision}.`,
+    '; Do not edit: the admin panel (SIP > Apply configuration) overwrites this file.',
+    '',
+  ];
+}
+
+function renderPjsip(input: RenderInput, redact: boolean): string {
+  const L: string[] = header('PJSIP configuration', input.revision);
+  for (const proto of ['udp', 'tcp'] as const) {
+    L.push(`[transport-${proto}]`, 'type = transport', `protocol = ${proto}`, `bind = 0.0.0.0:${TRANSPORT_PORT}`, 'allow_reload = yes', '');
+  }
+
+  for (const e of input.endpoints) {
+    L.push(
+      `; ${e.extension} - ${e.displayName}`,
+      `[${e.username}]`,
+      'type = endpoint',
+      `context = bz-ep-${e.username}`,
+      'disallow = all',
+      `allow = ${e.codecs.join(',')}`,
+      `auth = ${e.username}-auth`,
+      `aors = ${e.username}`,
+      `callerid = "${e.displayName}" <${e.extension}>`,
+      'direct_media = no',
+      'rtp_symmetric = yes',
+      'force_rport = yes',
+      'rewrite_contact = yes',
+      'dtmf_mode = rfc4733',
+      'allow_subscribe = no',
+      'trust_id_inbound = no',
+      'send_pai = no',
+      '',
+      `[${e.username}]`,
+      'type = aor',
+      `max_contacts = ${e.maxContacts}`,
+      'remove_existing = yes',
+      'qualify_frequency = 60',
+      '',
+      `[${e.username}-auth]`,
+      'type = auth',
+      'auth_type = digest',
+      `username = ${e.username}`,
+      `realm = ${SIP_REALM}`,
+      `password_digest = MD5:${redact ? '<redacted>' : e.passwordMd5}`,
+      '',
+    );
+  }
+
+  for (const t of input.trunks) {
+    const id = `trunk-${t.name}`;
+    const peer = `sip:${t.host}:${t.port}`;
+    L.push(
+      `; trunk ${t.name} (${t.operator}, ${t.authMode === 'ip' ? 'IP-authenticated' : 'registration'})`,
+      `[${id}]`,
+      'type = endpoint',
+      `context = bz-in-${t.name}`,
+      `transport = transport-${t.transport}`,
+      'disallow = all',
+      `allow = ${t.codecs.join(',')}`,
+      `aors = ${id}`,
+      'direct_media = no',
+      `dtmf_mode = ${t.dtmfMode}`,
+      'trust_id_inbound = no',
+      // Match the carrier by source address only: otherwise anyone could pose as it by naming the endpoint in the From user.
+      ...(t.matchCidrs.length ? ['identify_by = ip'] : []),
+      ...(t.fromDomain ? [`from_domain = ${t.fromDomain}`] : []),
+      ...(t.authMode === 'register' ? [`outbound_auth = ${id}-auth`, `from_user = ${t.username}`] : []),
+      '',
+      `[${id}]`,
+      'type = aor',
+      `contact = ${peer}`,
+      'qualify_frequency = 30',
+      '',
+    );
+    if (t.matchCidrs.length) {
+      L.push(`[${id}-identify]`, 'type = identify', `endpoint = ${id}`, `match = ${t.matchCidrs.join(',')}`, '');
+    }
+    if (t.authMode === 'register') {
+      L.push(
+        `[${id}-auth]`,
+        'type = auth',
+        'auth_type = digest',
+        `username = ${t.username}`,
+        `password = ${redact ? '<redacted>' : (t.password ?? '')}`,
+        '',
+        `[${id}-reg]`,
+        'type = registration',
+        `transport = transport-${t.transport}`,
+        `outbound_auth = ${id}-auth`,
+        `server_uri = ${peer}`,
+        `client_uri = sip:${t.username}@${t.host}:${t.port}`,
+        `contact_user = ${t.username}`,
+        'retry_interval = 60',
+        'forbidden_retry_interval = 600',
+        'expiration = 3600',
+        'line = yes',
+        `endpoint = ${id}`,
+        '',
+      );
+    }
+  }
+  return L.join('\n');
+}
+
+/** Outbound number in the trunk's format, as a dialplan expression over ${BZ_DEST} (E.164). */
+function destExpr(f: NumberFormat): string {
+  switch (f) {
+    case 'e164':
+      return '${BZ_DEST}';
+    case 'e164_noplus':
+      return '${BZ_DEST:1}';
+    case 'national0':
+      return '0${BZ_DEST:3}';
+    case 'national':
+      return '${BZ_DEST:3}';
+  }
+}
+
+function renderDialplan(input: RenderInput): string {
+  const L: string[] = header('dialplan', input.revision);
+  const trunkByName = new Map(input.trunks.map((t) => [t.name, t]));
+
+  // Channel limit shared by inbound and outbound calls of a trunk. ARG1 trunk, ARG2 limit.
+  L.push(
+    '[bz-limit]',
+    'exten => s,1,Set(GROUP(bztrunk)=${ARG1})',
+    ' same => n,GotoIf($[${GROUP_COUNT(${ARG1}@bztrunk)} > ${ARG2}]?full)',
+    ' same => n,Return()',
+    ' same => n(full),NoOp(BetaZen: channel limit reached on trunk ${ARG1})',
+    ' same => n,Hangup(34)',
+    '',
+  );
+
+  // Internal numbers: every enabled endpoint, plus the echo test.
+  L.push('[bz-internal]', 'exten => 600,1,Answer()', ' same => n,Echo()', ' same => n,Hangup()');
+  for (const e of input.endpoints) {
+    L.push(`exten => ${e.extension},1,NoOp(BetaZen internal call to ${e.extension})`, ` same => n,Dial(PJSIP/${e.username},30)`, ' same => n,Hangup()');
+  }
+  L.push('');
+
+  // Outbound through a trunk: E.164 in BZ_DEST, caller ID fixed per endpoint.
+  for (const t of input.trunks) {
+    L.push(
+      `[bz-out-${t.name}]`,
+      `exten => s,1,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`,
+      ...(t.numberFormat === 'national' || t.numberFormat === 'national0'
+        ? [' same => n,GotoIf($["${BZ_DEST:0:3}" != "+91"]?reject)']
+        : []),
+      ` same => n,Dial(PJSIP/${destExpr(t.numberFormat)}@trunk-${t.name},60)`,
+      ' same => n,Hangup()',
+      ' same => n(reject),Hangup(21)',
+      '',
+    );
+  }
+
+  for (const e of input.endpoints) {
+    L.push(`[bz-ep-${e.username}]`);
+    const out = e.outbound;
+    const trunk = out ? trunkByName.get(out.trunkName) : undefined;
+    if (out && trunk) {
+      const caller = formatNumber(out.callerE164, trunk.numberFormat);
+      const route = (pattern: string, dest: string) => [
+        `exten => ${pattern},1,Set(BZ_DEST=\${FILTER(+0123456789,${dest})})`,
+        caller ? ` same => n,Set(CALLERID(num)=${caller})` : ' same => n,Hangup(21)',
+        ' same => n,Set(CALLERID(name)=)',
+        ` same => n,Goto(bz-out-${trunk.name},s,1)`,
+      ];
+      for (const prefix of out.allowedPrefixes) {
+        for (const p of prefixPatterns(prefix)) L.push(...route(p, '${EXTEN}'));
+        if (prefix === '+91') {
+          // Indian national dialling: 0 + 10 digits, or 10 digits starting 6-9 (mobile).
+          L.push(...route('_0XXXXXXXXXX', '+91${EXTEN:1}'), ...route('_[6-9]XXXXXXXXX', '+91${EXTEN}'));
+        }
+      }
+    }
+    L.push('include => bz-internal', '');
+  }
+
+  // Inbound per trunk: only listed DIDs, in every form the carrier may send.
+  for (const t of input.trunks) {
+    L.push(`[bz-in-${t.name}]`);
+    const seen = new Set<string>();
+    for (const d of t.dids) {
+      for (const form of inboundForms(d.e164)) {
+        if (seen.has(form)) continue; // two DIDs never share a form; first one wins if they did
+        seen.add(form);
+        L.push(`exten => ${form},1,NoOp(BetaZen DID ${d.e164}${d.label ? ` (${d.label})` : ''})`);
+        if (d.endpointUsername) {
+          L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ` same => n,Dial(PJSIP/${d.endpointUsername},30)`, ' same => n,Hangup()');
+        } else {
+          L.push(' same => n,Hangup(21)');
+        }
+      }
+    }
+    L.push('');
+  }
+  return L.join('\n');
+}
+
+export function renderAsterisk(input: RenderInput): RenderedConfig {
+  const pjsip = renderPjsip(input, false);
+  const dialplan = renderDialplan(input);
+  return {
+    pjsip,
+    dialplan,
+    pjsipRedacted: renderPjsip(input, true),
+    sha256: { pjsip: sha256(pjsip), dialplan: sha256(dialplan) },
+    expect: {
+      endpoints: [...input.endpoints.map((e) => e.username), ...input.trunks.map((t) => `trunk-${t.name}`)],
+      contexts: ['bz-internal', ...input.endpoints.map((e) => `bz-ep-${e.username}`), ...input.trunks.map((t) => `bz-in-${t.name}`)],
+    },
+  };
+}

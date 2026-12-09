@@ -293,3 +293,91 @@ export interface SessionRow {
   ip: string | null;
   userAgent: string | null;
 }
+
+// ------------------------------------------------------------------ SIP infrastructure (Phase 6)
+
+export type SipCodec = 'alaw' | 'ulaw' | 'g722' | 'opus';
+export type SipOperatorId = 'jio' | 'airtel' | 'vi' | 'bsnl' | 'generic';
+export type SipNumberFormat = 'e164' | 'e164_noplus' | 'national0' | 'national';
+
+export interface SipEndpoint {
+  id: string;
+  username: string;
+  extension: string;
+  displayName: string;
+  codecs: SipCodec[];
+  maxContacts: number;
+  enabled: boolean;
+  outboundTrunkId: string | null;
+  outboundDid: string | null;
+  allowedPrefixes: string[];
+  createdAt: string;
+  updatedAt: string;
+  secretRotatedAt: string | null;
+}
+
+export interface SipTrunk {
+  id: string;
+  name: string;
+  operator: SipOperatorId;
+  authMode: 'ip' | 'register';
+  host: string;
+  port: number;
+  transport: 'udp' | 'tcp';
+  matchCidrs: string[];
+  codecs: SipCodec[];
+  dtmfMode: 'rfc4733' | 'inband' | 'info';
+  numberFormat: SipNumberFormat;
+  maxChannels: number;
+  username: string | null;
+  hasPassword: boolean;
+  fromDomain: string | null;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SipDid {
+  number: string;
+  trunkId: string;
+  routeEndpointId: string | null;
+  label: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SipVersion {
+  revision: number;
+  status: 'applying' | 'applied' | 'failed' | 'superseded';
+  createdAt: string;
+  createdBy: string;
+  jobId: string | null;
+  error?: string;
+  sha256: { pjsip: string; dialplan: string };
+}
+
+export interface SipOverview {
+  endpoints: SipEndpoint[];
+  trunks: SipTrunk[];
+  dids: SipDid[];
+  operators: { id: SipOperatorId; title: string; note: string }[];
+  numberFormats: { id: SipNumberFormat; title: string }[];
+  clientNetworks: string[];
+  config: { appliedRevision: number | null; pendingChanges: boolean; lastVersion: SipVersion | null };
+}
+
+export interface SipStatus {
+  reachable: boolean;
+  error?: string;
+  endpoints: { resource: string; state: string; channelCount: number }[];
+}
+
+export interface SipConfigPreview {
+  revision: number;
+  pjsip: string;
+  dialplan: string;
+  sha256: { pjsip: string; dialplan: string };
+  firewallCidrs: string[];
+  pendingChanges: boolean;
+}

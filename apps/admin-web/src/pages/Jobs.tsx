@@ -6,6 +6,8 @@ const OP_LABEL: Record<string, string> = {
   'domains.activate': 'Issue certificate & serve hostnames',
   'domains.deactivate': 'Remove hostname sites',
   'tls.status': 'Certificate inventory',
+  'asterisk.apply': 'Apply SIP configuration',
+  'asterisk.status': 'Inspect Asterisk',
 };
 
 export function JobStatusBadge({ status }: { status: Job['status'] }) {

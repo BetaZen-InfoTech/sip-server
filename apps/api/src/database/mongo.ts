@@ -32,6 +32,11 @@ export const COLLECTIONS = [
   'app_access_tokens',
   'webhook_endpoints',
   'webhook_deliveries',
+  // 0003: SIP core
+  'sip_endpoints',
+  'sip_trunks',
+  'did_numbers',
+  'config_versions',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

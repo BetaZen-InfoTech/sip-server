@@ -11,6 +11,7 @@ import { DomainService } from './domains/domain.service';
 import { JobService } from './jobs/job.service';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
+import { SipService } from './telephony/sip.service';
 import { SecretVault, deriveKey, loadKeyringFile, parseKeyring, generateKeyringJson, type MasterKeyring } from './security/secret-vault';
 
 /** Everything the HTTP layer and the CLI need, built once per process. */
@@ -26,6 +27,7 @@ export interface AppContext {
   jobs: JobService;
   apps: ApplicationService;
   webhooks: WebhookService;
+  sip: SipService;
   now: () => Date;
 }
 
@@ -92,8 +94,11 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const jobs = new JobService(store, audit, new AgentClient(opts.agentSocket ?? config.BETAZEN_AGENT_SOCKET), now);
   const apps = new ApplicationService(store, audit, deriveKey(keyring, 'app-credential-hmac'), now);
   const webhooks = new WebhookService(store, vault, audit, apps, now, opts.webhookTesting);
+  const sip = new SipService(store, vault, audit, jobs, now, config.BETAZEN_RUNTIME_ENV_FILE);
   registerJobHooks(store, jobs, now);
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, now };
+  jobs.onSuccess('asterisk.apply', (job) => sip.onApplySucceeded(job));
+  jobs.onFailure('asterisk.apply', (job, error) => sip.onApplyFailed(job, error));
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, now };
 }
 
 /** What a successful job changes in the recorded state. */

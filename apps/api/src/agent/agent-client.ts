@@ -12,7 +12,7 @@ export class AgentUnavailableError extends Error {}
 export class AgentClient {
   constructor(private readonly socketPath: string) {}
 
-  run(id: string, op: OpName, params: unknown, onEvent: (e: AgentEvent) => void): Promise<Extract<AgentEvent, { type: 'done' | 'rejected' }>> {
+  run(id: string, op: OpName, params: unknown, onEvent: (e: AgentEvent) => void, payload?: unknown): Promise<Extract<AgentEvent, { type: 'done' | 'rejected' }>> {
     return new Promise((resolve, reject) => {
       const socket = connect(this.socketPath);
       let final: Extract<AgentEvent, { type: 'done' | 'rejected' }> | null = null;
@@ -33,7 +33,8 @@ export class AgentClient {
           if (e.type === 'done' || e.type === 'rejected') final = e;
           onEvent(e);
         });
-        socket.write(`${JSON.stringify({ v: 1, id, op, params })}\n`);
+        // The payload (generated files) travels only over this socket: it is never stored or logged.
+        socket.write(`${JSON.stringify({ v: 1, id, op, params, ...(payload === undefined ? {} : { payload }) })}\n`);
       });
       socket.on('error', (err: NodeJS.ErrnoException) => {
         if (!connected) reject(new AgentUnavailableError(`privileged agent not reachable (${err.code ?? err.message})`));

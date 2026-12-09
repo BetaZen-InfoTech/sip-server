@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 import { z } from 'zod';
 
 /**
@@ -24,7 +26,33 @@ export const OP_SCHEMAS = {
   'domains.deactivate': z.object({}).strict(),
   /** Certificate inventory (names, issuer, expiry); read-only. */
   'tls.status': z.object({}).strict(),
+  /**
+   * Installs a generated Asterisk configuration revision (PJSIP + dialplan), reloads, verifies
+   * every expected object is loaded and restores the previous files if not; then makes the
+   * firewall admit SIP/RTP from exactly these networks (carrier peers, owner test networks).
+   * The files travel as the job payload (never stored in the job record); params carry their hashes.
+   */
+  'asterisk.apply': z
+    .object({
+      revision: z.number().int().min(1),
+      sha256: z.object({ pjsip: z.string().regex(/^[0-9a-f]{64}$/), dialplan: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+      firewallCidrs: z.array(z.string().refine(isCidr, 'IPv4 address or CIDR')).max(64),
+    })
+    .strict(),
+  /** Endpoints, contacts, registrations and channel count as Asterisk sees them; read-only. */
+  'asterisk.status': z.object({}).strict(),
 } as const;
+
+/** Data an operation needs that must not be stored with the job (generated files). */
+export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>> = {
+  'asterisk.apply': z.object({ pjsip: z.string().max(2_000_000), dialplan: z.string().max(2_000_000) }).strict(),
+};
+
+export function isCidr(v: string): boolean {
+  const [ip, bits, extra] = v.split('/');
+  if (extra !== undefined || !ip || !isIPv4(ip)) return false;
+  return bits === undefined || (/^([89]|[12][0-9]|3[0-2])$/.test(bits));
+}
 
 export type OpName = keyof typeof OP_SCHEMAS;
 export type OpParams<N extends OpName> = z.infer<(typeof OP_SCHEMAS)[N]>;
@@ -34,24 +62,46 @@ export function isOpName(op: string): op is OpName {
   return Object.prototype.hasOwnProperty.call(OP_SCHEMAS, op);
 }
 
-/** Helper invocations for an operation: each entry is one argv for bz-helper, run in order. */
-export function helperSteps(op: OpName, raw: unknown): string[][] {
+/** One helper invocation: fixed argv, optionally with data on stdin. */
+export interface HelperStep {
+  argv: string[];
+  stdin?: string;
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+/** Helper invocations for an operation, run in order. Throws on any invalid parameter or payload. */
+export function helperSteps(op: OpName, raw: unknown, payload?: unknown): HelperStep[] {
   switch (op) {
     case 'domains.activate': {
       const p = OP_SCHEMAS['domains.activate'].parse(raw);
       const names = [p.adminHost, ...(p.apiHost && p.apiHost !== p.adminHost ? [p.apiHost] : [])];
       const mode = p.staging ? 'staging' : 'production';
-      return [
-        ['tls-issue', mode, p.email ?? '-', ...names],
-        ['web-apply', mode, p.adminHost, p.apiHost ?? '-'],
-      ];
+      return [{ argv: ['tls-issue', mode, p.email ?? '-', ...names] }, { argv: ['web-apply', mode, p.adminHost, p.apiHost ?? '-'] }];
     }
     case 'domains.deactivate':
       OP_SCHEMAS['domains.deactivate'].parse(raw);
-      return [['web-reset']];
+      return [{ argv: ['web-reset'] }];
     case 'tls.status':
       OP_SCHEMAS['tls.status'].parse(raw);
-      return [['tls-status']];
+      return [{ argv: ['tls-status'] }];
+    case 'asterisk.apply': {
+      const p = OP_SCHEMAS['asterisk.apply'].parse(raw);
+      const files = PAYLOAD_SCHEMAS['asterisk.apply']!.parse(payload) as { pjsip: string; dialplan: string };
+      // The payload must be exactly what the owner reviewed and the job records.
+      if (sha256(files.pjsip) !== p.sha256.pjsip || sha256(files.dialplan) !== p.sha256.dialplan) throw new Error('payload does not match its hashes');
+      const bytes = (s: string) => String(Buffer.byteLength(s, 'utf8'));
+      return [
+        {
+          argv: ['asterisk-apply', String(p.revision), bytes(files.pjsip), p.sha256.pjsip, bytes(files.dialplan), p.sha256.dialplan],
+          stdin: files.pjsip + files.dialplan,
+        },
+        { argv: ['firewall-sip', ...(p.firewallCidrs.length ? [...new Set(p.firewallCidrs)] : ['-'])] },
+      ];
+    }
+    case 'asterisk.status':
+      OP_SCHEMAS['asterisk.status'].parse(raw);
+      return [{ argv: ['asterisk-status'] }];
   }
 }
 
@@ -62,6 +112,7 @@ export const AgentRequest = z
     id: z.string().regex(/^[0-9a-f-]{36}$/),
     op: z.string().max(64),
     params: z.unknown(),
+    payload: z.unknown().optional(),
   })
   .strict();
 export type AgentRequest = z.infer<typeof AgentRequest>;

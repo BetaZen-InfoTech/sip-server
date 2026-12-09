@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt through the privileged agent, applications with OAuth client credentials, signed webhooks, `/v1` basics, integration guides; deployed and checked on the real server. v0.4.1: fixes found by running the full browser suite inside the real service sandbox: Domains page 500, blank panel on job logs; installer self-test in the sandbox. v0.4.2: DNS records listed before saving, CAA check, certificate readiness from the authoritative name servers, IP change resets DNS verdicts).
+Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt through the privileged agent, applications with OAuth client credentials, signed webhooks, `/v1` basics, integration guides; deployed and checked on the real server. v0.4.1: fixes found by running the full browser suite inside the real service sandbox: Domains page 500, blank panel on job logs; installer self-test in the sandbox. v0.4.2: DNS records listed before saving, CAA check, certificate readiness from the authoritative name servers, IP change resets DNS verdicts. v0.5.0: Phase 6 SIP core: endpoints, trunks, DIDs, Asterisk configuration apply with rollback, SIP/RTP firewall).
 
 ## Phase summary
 
@@ -21,7 +21,7 @@ Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt th
 | 3 | Frontend and backend core | IN PROGRESS (admin API + panel, privileged agent, job runner) |
 | 4 | Online installer and server management | IN PROGRESS (installer 0.4.0: infrastructure, MongoDB, application, agent, ACME webroot) |
 | 5 | DNS, SSL, networking, VPN, hardware wizard | IN PROGRESS (domains, DNS verification, Let's Encrypt done; VPN and hardware pending) |
-| 6 | SIP infrastructure, operator management | NOT STARTED |
+| 6 | SIP infrastructure, operator management | IN PROGRESS (endpoints, trunks, DIDs, Asterisk apply with rollback, SIP firewall; live trunk test blocked on a carrier) |
 | 7 | Call control, DID, channels, recording, conference | NOT STARTED |
 | 8 | API gateway, application integration, webhooks | IN PROGRESS (applications, OAuth client credentials, `/v1` basics, signed webhooks) |
 | 9 | WebRTC and mobile incoming calls | NOT STARTED |
@@ -54,7 +54,7 @@ Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt th
 | DB-02 | Security/owner collections: owner_account, admin_sessions, auth/otp challenges, recovery_codes, audit_logs, secrets, server_settings | 2 | TESTED | `apps/api/src/database/migrations.ts` (0001) | migrator + auth + storage specs | $jsonSchema validators, unique singleton owner, service role find+insert only on audit_logs | — |
 | DB-03 | Setup/ops tables §40 (setup_steps, privileged_jobs, job_events, generated_artifacts, config versions/drift, diagnostic_runs, release_manifests, runbook_versions, recovery_checks) | 2–5 | NOT STARTED | | | | — |
 | DB-04 | Network/hardware tables §40 (hardware_devices/ports, cable_links, network_interfaces, ip_allocations, vlan_profiles, route_plans, vpn_peers, dns_zones/records, certificate_deployments) | 5 | NOT STARTED | | | | — |
-| DB-05 | Telephony tables §21 (operators, trunks, did_numbers, did_assignments, channel_pools/reservations, sip_endpoints) | 6 | NOT STARTED | | | | — |
+| DB-05 | Telephony tables §21 (operators, trunks, did_numbers, did_assignments, channel_pools/reservations, sip_endpoints) | 6 | IN PROGRESS | migration `0003_sip_core`: `sip_endpoints`, `sip_trunks`, `did_numbers`, `config_versions` | migration + service specs | least-privilege role covers new collections | assignments, channel pools |
 | DB-06 | Call tables §21 (call_sessions, call_legs, call_events, bridges, conferences, participants, recordings, recording_tracks, consent_records) | 7 | NOT STARTED | | | | — |
 | DB-07 | App/tenant tables §21 (applications, api_clients, api_scopes, tenants, voice_accounts, tenant_mappings, meta_accounts, webhook_endpoints, event_outbox, webhook_deliveries, devices) | 8 | IN PROGRESS | migration `0002`: applications, app_credentials, app_tokens (TTL), webhook_endpoints, webhook_deliveries (TTL 30 d), domain_hosts, dns_checks, privileged_jobs | migrator + service specs | `$jsonSchema` validators; secrets hashed or in the vault | tenants, voice_accounts, event_outbox, devices arrive with calls |
 | DB-08 | AI tables §21 (ivr_flows/versions, ai_providers, ai_agents, ai_sessions, translation_sessions, transcripts, segments, summaries) | 10 | NOT STARTED | | | | — |
@@ -133,7 +133,7 @@ Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt th
 | UI-13 | Configuration Center (structured editor, diff, history, apply, rollback) | 5–6 | NOT STARTED | | | | — |
 | UI-14 | Command Center (approved jobs, live redacted output) | 3 | IN PROGRESS | `pages/Jobs.tsx` (job list, live log) | browser E2E | only allowlisted operations exist | More operations per phase |
 | UI-15 | Downloads Center (artifacts, checksums, expiry) | 5 | NOT STARTED | | | | — |
-| UI-16 | Operators, SIP trunks, DID inventory, Channels, SIP endpoints, Routing | 6 | NOT STARTED | | | | — |
+| UI-16 | Operators, SIP trunks, DID inventory, Channels, SIP endpoints, Routing | 6 | TESTED | `pages/Sip.tsx` (endpoints, trunks, DIDs, client networks, preview, apply, versions, live status) | browser E2E "SIP: endpoints, trunk, DID, preview and apply" | step-up prompts | Channels/routing screens with Phase 7 |
 | UI-17 | Live calls, Conferences, Recordings, CDR/CEL | 7 | NOT STARTED | | | | — |
 | UI-18 | IVR, AI providers, AI agents, Translation | 10 | NOT STARTED | | | | — |
 | UI-19 | Applications, Integration Center, Webhooks, Push, API explorer | 8–9 | IN PROGRESS | `pages/Applications.tsx` (create, mapping, credentials shown once, webhooks, test, deliveries, curl quick start), `pages/Guides.tsx` | browser E2E | secrets shown once | Push, API explorer |
@@ -164,20 +164,20 @@ Last updated: 2026-12-09 (v0.4.0: domains and DNS verification, Let's Encrypt th
 | DNS-03 | Manual mode + Cloudflare API adapter + optional PowerDNS adapter (scoped tokens) | 5 | IN PROGRESS | manual mode with provider instructions and zone export | — | — | Cloudflare/PowerDNS adapters need a scoped token from the owner |
 | SSL-01 | ACME issuance (DNS-01 preferred), SAN check, deploy to Nginx/Asterisk/coturn, safe reload | 5 | VERIFIED | `bz-helper tls-issue` (certbot HTTP-01 webroot, ECDSA, staging/production, local challenge probe) + `web-apply` (`nginx -t`, rollback, reload, SNI check); ADR-18 | real server: Let's Encrypt staging certificate for 2 hostnames issued, served with SNI, checked externally, then removed with `domains.deactivate` | HTTP-01 chosen because no DNS token exists (ADR-18); HSTS only in production | Asterisk/coturn deploy with Phase 6/9 |
 | SSL-02 | Renewal scheduler, expiry alerts, real TLS handshake tests per service | 5 | IN PROGRESS | `certbot.timer` + deploy hook reloads Nginx; `tls-status` shows expiry in the panel | — | — | Expiry alert email (SMTP) |
-| CFG-01 | Versioned templates for all 15 Asterisk config files (§12) | 6 | NOT STARTED | `telephony/asterisk/templates` | | | — |
-| CFG-02 | Validate → diff → atomic replace → reload → health check → rollback on failure | 5–6 | NOT STARTED | | | | — |
+| CFG-01 | Versioned templates for all 15 Asterisk config files (§12) | 6 | IN PROGRESS | `asterisk-render.ts` generates `betazen/pjsip.conf` + `betazen/extensions.conf`; `config_versions` (redacted copy + hashes) | render spec (deterministic, redacted) | no plaintext passwords stored | remaining files (rtp, http, ari, queues …) |
+| CFG-02 | Validate → diff → atomic replace → reload → health check → rollback on failure | 5–6 | TESTED | `bz-helper asterisk-apply` (sha256, line allowlist, atomic replace, reload/restart, endpoint+context check, restore) | `helper-validator.spec.ts`, agent spec with fake helper | root helper refuses anything the renderer does not emit | live run on server |
 | CFG-03 | Drift detection and import of unmanaged files | 6 | NOT STARTED | | | | — |
 
 ### SIP / CALL — Telephony (§11–§14)
 
 | ID | Requirement | Ph | Status | Source | Tests | Security | Ext / blockers |
 |---|---|---|---|---|---|---|---|
-| SIP-01 | Operator profiles Jio/Airtel/Vi/BSNL/Meta/generic | 6 | NOT STARTED | `packages/provider-adapters` | | | Operator handoff data |
-| SIP-02 | Trunk management: peer, transport, auth, codecs, RTP, qualify/health, inbound/outbound rules | 6 | NOT STARTED | | | | — |
-| SIP-03 | DID inventory: import, assign, release, ownership, caller ID restrictions, E.164 normalization | 6 | NOT STARTED | | | | Real DID ranges |
-| SIP-04 | Channel pools, CPS, atomic reservations, reconciliation after restart | 6 | NOT STARTED | | | | — |
-| SIP-05 | SIP endpoint credentials: generate, rotate, revoke, registration status | 6 | NOT STARTED | | | | — |
-| SIP-06 | Routing: DID mapping, time rules, fallback, permitted destinations; unknown DIDs rejected | 6 | NOT STARTED | | | | — |
+| SIP-01 | Operator profiles Jio/Airtel/Vi/BSNL/Meta/generic | 6 | IN PROGRESS | `src/telephony/sip-model.ts` (`OPERATORS`: notes only, no invented carrier values) | render + API specs | no fabricated operator settings | Meta profile (Phase 11); real handoff sheets |
+| SIP-02 | Trunk management: peer, transport, auth, codecs, RTP, qualify/health, inbound/outbound rules | 6 | TESTED | `sip.service.ts`, `sip.controller.ts`, `asterisk-render.ts` (identify_by=ip or registration, UDP/TCP, codecs, DTMF, number format, channel limit), `pages/Sip.tsx` | `test/telephony/*`, `test/http/sip-api.spec.ts`, browser E2E | carrier password in vault only; step-up on trunk changes | Real trunk test (SIP-09) |
+| SIP-03 | DID inventory: import, assign, release, ownership, caller ID restrictions, E.164 normalization | 6 | IN PROGRESS | `did_numbers` (E.164 id), route to endpoint, caller ID only from a DID of the endpoint's trunk | API + service specs | no caller-ID spoofing | Bulk import; tenant ownership (Phase 8) |
+| SIP-04 | Channel pools, CPS, atomic reservations, reconciliation after restart | 6 | IN PROGRESS | per-trunk `maxChannels` enforced in dialplan (`bz-limit`, GROUP_COUNT) | render spec | — | CPS limit, reservations (Phase 7) |
+| SIP-05 | SIP endpoint credentials: generate, rotate, revoke, registration status | 6 | TESTED | `sip.service.ts` (24-char random, shown once, vault), `password_digest` in pjsip, ARI `/endpoints` status | API spec (shown once, never in DB/audit), ARI stub | MD5 digest only in config; step-up on rotate | Live REGISTER test on server |
+| SIP-06 | Routing: DID mapping, time rules, fallback, permitted destinations; unknown DIDs rejected | 6 | IN PROGRESS | `bz-in-<trunk>` (DID → endpoint or Hangup 21), `bz-ep-<user>` (prefix allowlist, FILTER) | render spec (unknown DID has no extension, injection table) | fixed-length patterns only | Time rules, fallback |
 | SIP-07 | ARI call runtime (`apps/call-runtime`), Stasis app, state machine §13 | 6–7 | NOT STARTED | | | | — |
 | SIP-08 | CDR + CEL + runtime events to reconstruct legs | 6 | NOT STARTED | | | | — |
 | SIP-09 | One authorized test trunk: inbound/outbound two-way audio (§25.2) | 6 | BLOCKED | | | | Operator trunk or test SIP provider |

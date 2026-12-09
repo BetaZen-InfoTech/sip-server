@@ -11,6 +11,12 @@
 #   web-apply  <staging|production> <admin-fqdn> <api-fqdn|->    nginx sites for the hostnames
 #   web-reset                                                    remove the hostname sites
 #   tls-status                                                   certificate inventory (read-only)
+#   asterisk-apply <rev> <pjsipBytes> <pjsipSha256> <dialplanBytes> <dialplanSha256>
+#                                                                install a generated Asterisk config (pjsip +
+#                                                                dialplan concatenated on stdin), reload, verify,
+#                                                                restore the previous files on any failure
+#   asterisk-status                                              endpoints/contacts/registrations/channels (read-only)
+#   firewall-sip <cidr>... | -                                   sync the ufw rules tagged "betazen-sip" (SIP + RTP)
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -21,6 +27,11 @@ LE_LIVE=/etc/letsencrypt/live
 SITE=/etc/nginx/sites-available/betazen-domains
 LINK=/etc/nginx/sites-enabled/betazen-domains
 SELF_CERT=/etc/betazen-sip/tls/server.crt
+AST_DIR=/etc/asterisk/betazen
+AST_STATE=/var/lib/betazen-sip
+AST_STAGING=$AST_STATE/asterisk-staging
+AST_KEEP=$AST_STATE/asterisk-config
+FW_TAG=betazen-sip
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 say() { echo "$*"; }
@@ -182,11 +193,313 @@ op_tls_status() {
   systemctl is-active --quiet certbot.timer && say "automatic renewal: certbot.timer active" || say "automatic renewal: certbot.timer NOT active"
 }
 
+# ---------------------------------------------------------------------- Asterisk configuration
+# The generated files arrive on stdin, are verified against the hashes the owner reviewed, are
+# checked again line by line against an allowlist of exactly what the renderer
+# (apps/api/src/telephony/asterisk-render.ts) emits, and only then replace the live files.
+
+# --- BEGIN content validators (extracted by the local self-test; keep free of root-only code)
+PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line "
+PJSIP_TYPES=" endpoint aor auth transport identify registration "
+DIAL_APPS=" Answer Echo Hangup NoOp Dial Set GotoIf Goto Gosub Return "
+DIAL_FUNCS=" GROUP GROUP_COUNT CALLERID FILTER "
+DIAL_DANGER=('SHELL(' 'SYSTEM(' 'TRYSYSTEM(' 'FILE(' 'EVAL(' 'CURL(' 'STAT(' 'ENV(' 'DB(' 'AGI(' 'EXEC(' 'ARRAY(' 'HASH(' 'REALTIME(' 'MIXMONITOR(' 'ORIGINATE(')
+
+# Every line must be blank, a ';' comment, or one of the exact forms the renderer writes.
+# Prints the reason and returns 1 on the first line that is not.
+validate_pjsip() {
+  local f="$1" n=0 line key val sec="" sec_typed=1 LC_ALL=C
+  local re_sec='^\[([a-z0-9_.-]+)\]$' re_kv='^([a-z_]+) = (.+)$' re_bind='^[0-9.]+:[0-9]+$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n+1))
+    if [[ "$line" =~ [^[:print:]] ]]; then echo "pjsip line $n: control or non-ASCII character"; return 1; fi
+    if [[ "$line" == *'`'* ]]; then echo "pjsip line $n: backtick"; return 1; fi
+    if [[ -z "${line//[[:space:]]/}" ]]; then continue; fi
+    if [[ "$line" == ';'* ]]; then
+      if [[ "$line" == *';--'* || "$line" == *'--;'* ]]; then echo "pjsip line $n: block comment"; return 1; fi
+      continue
+    fi
+    if [[ "$line" =~ $re_sec ]]; then
+      [ "$sec_typed" -eq 1 ] || { echo "pjsip: section [$sec] has no type"; return 1; }
+      sec="${BASH_REMATCH[1]}"; sec_typed=0
+    elif [[ "$line" =~ $re_kv ]]; then
+      key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+      [ -n "$sec" ] || { echo "pjsip line $n: setting outside a section"; return 1; }
+      [[ "$PJSIP_KEYS" == *" $key "* ]] || { echo "pjsip line $n: setting '$key' is not allowed"; return 1; }
+      if [[ "$val" == *';'* || "$val" == *'\'* ]]; then echo "pjsip line $n: ';' or backslash in value"; return 1; fi
+      if [ "$key" = type ]; then
+        [[ "$PJSIP_TYPES" == *" $val "* ]] || { echo "pjsip line $n: type '$val' is not allowed"; return 1; }
+        sec_typed=1
+      fi
+      if [ "$key" = bind ] && ! [[ "$val" =~ $re_bind ]]; then echo "pjsip line $n: invalid bind"; return 1; fi
+    else
+      echo "pjsip line $n: not an allowed construct"; return 1
+    fi
+  done < "$f"
+  [ "$sec_typed" -eq 1 ] || { echo "pjsip: section [$sec] has no type"; return 1; }
+  return 0
+}
+
+validate_dialplan() {
+  local f="$1" n=0 line ctx="" rest app args d tok up LC_ALL=C
+  local re_ctx='^\[(bz-[a-z0-9_.-]+)\]$' re_inc='^include => bz-[a-z0-9_.-]+$'
+  local re_exten='^exten => ([]A-Za-z0-9_+[-]+),(1|n),(.+)$' re_same='^ same => n(\([a-z0-9_]+\))?,(.+)$'
+  local re_app='^([A-Za-z]+)\((.*)\)$'
+  local re_dial='^PJSIP/[A-Za-z0-9_.+@:${}-]+,[0-9]+$'
+  local re_set='^(GROUP\(bztrunk\)=\$\{ARG1\}|BZ_DEST=\$\{FILTER\(\+0123456789,[-A-Za-z0-9_+:${}]+\)\}|CALLERID\((num|name)\)=[0-9+]*)$'
+  local re_gotoif='^(\$\[\$\{GROUP_COUNT\(\$\{ARG1\}@bztrunk\)\} > \$\{ARG2\}\]\?full|\$\["\$\{BZ_DEST:0:3\}" != "\+91"\]\?reject)$' re_goto='^bz-out-[a-z0-9_.-]+,s,1$' re_gosub='^bz-limit,s,1\([a-z0-9_.-]+,[0-9]+\)$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n+1))
+    if [[ "$line" =~ [^[:print:]] ]]; then echo "dialplan line $n: control or non-ASCII character"; return 1; fi
+    if [[ "$line" == *'`'* ]]; then echo "dialplan line $n: backtick"; return 1; fi
+    if [[ -z "${line//[[:space:]]/}" ]]; then continue; fi
+    if [[ "$line" == ';'* ]]; then
+      if [[ "$line" == *';--'* || "$line" == *'--;'* ]]; then echo "dialplan line $n: block comment"; return 1; fi
+      continue
+    fi
+    if [[ "$line" == *';'* || "$line" == *'\'* || "$line" == '#'* ]]; then echo "dialplan line $n: ';', backslash or '#' not allowed"; return 1; fi
+    up="${line^^}"; up="${up//[[:space:]]/}"
+    for d in "${DIAL_DANGER[@]}"; do
+      if [[ "$up" == *"$d"* ]]; then echo "dialplan line $n: forbidden construct $d"; return 1; fi
+    done
+    if [[ "$line" =~ $re_ctx ]]; then ctx="${BASH_REMATCH[1]}"; continue; fi
+    [ -n "$ctx" ] || { echo "dialplan line $n: statement outside a bz- context"; return 1; }
+    if [[ "$line" =~ $re_inc ]]; then continue; fi
+    if [[ "$line" =~ $re_exten ]]; then rest="${BASH_REMATCH[3]}"
+    elif [[ "$line" =~ $re_same ]]; then rest="${BASH_REMATCH[2]}"
+    else echo "dialplan line $n: not an allowed construct"; return 1; fi
+    [[ "$rest" =~ $re_app ]] || { echo "dialplan line $n: not an application call"; return 1; }
+    app="${BASH_REMATCH[1]}"; args="${BASH_REMATCH[2]}"
+    [[ "$DIAL_APPS" == *" $app "* ]] || { echo "dialplan line $n: application $app is not allowed"; return 1; }
+    case "$app" in
+      Answer|Echo|Return) [ -z "$args" ] || { echo "dialplan line $n: $app takes no arguments"; return 1; } ;;
+      Hangup) [[ "$args" =~ ^[0-9]*$ ]] || { echo "dialplan line $n: invalid Hangup"; return 1; } ;;
+      NoOp)
+        args="${args//\$\{ARG1\}/}"
+        [[ "$args" != *'$'* ]] || { echo "dialplan line $n: variable or function in NoOp"; return 1; } ;;
+      Dial) [[ "$args" =~ $re_dial ]] || { echo "dialplan line $n: invalid Dial target"; return 1; } ;;
+      Set) [[ "$args" =~ $re_set ]] || { echo "dialplan line $n: invalid Set"; return 1; } ;;
+      GotoIf) [[ "$args" =~ $re_gotoif ]] || { echo "dialplan line $n: invalid GotoIf"; return 1; } ;;
+      Goto) [[ "$args" =~ $re_goto ]] || { echo "dialplan line $n: invalid Goto"; return 1; } ;;
+      Gosub) [[ "$args" =~ $re_gosub ]] || { echo "dialplan line $n: invalid Gosub"; return 1; } ;;
+    esac
+    if [ "$app" != NoOp ]; then
+      # Only the functions the renderer uses may appear inside arguments.
+      while IFS= read -r tok; do
+        tok="${tok%(}"; tok="${tok%%[[:space:]]*}"
+        [[ "$DIAL_FUNCS" == *" $tok "* ]] || { echo "dialplan line $n: function $tok is not allowed"; return 1; }
+      done < <(printf '%s\n' "$args" | grep -oE '[A-Za-z_]+[[:space:]]*\(' || true)
+    fi
+  done < "$f"
+  return 0
+}
+# --- END content validators
+
+# Transport sections and their bind/protocol lines, sorted: a change needs a restart (no rebind on reload).
+transport_sig() {
+  [ -f "$1" ] || return 0
+  awk '/^\[/ { sec = $0; next } sec ~ /^\[transport-/ && /^(type|protocol|bind)[ \t]*=/ { gsub(/[ \t]/, ""); print sec $0 }' "$1" | sort
+}
+
+# Names of [sections] whose "type = <wanted>" line is present.
+pjsip_names_of_type() {
+  awk -v want="$2" '/^\[/ { sec = $0; gsub(/[\[\]]/, "", sec); next } /^type[ \t]*=/ { t = $0; sub(/^type[ \t]*=[ \t]*/, "", t); if (t == want) print sec }' "$1" | sort -u
+}
+
+ast_cli() { timeout 30 asterisk -rx "$1" 2>&1; }
+ast_alive() { timeout 10 asterisk -rx "core show version" >/dev/null 2>&1; }
+ast_wait_alive() { local i; for i in $(seq 1 45); do ast_alive && return 0; sleep 1; done; return 1; }
+
+ast_reload() {
+  local out
+  out="$(ast_cli "module reload res_pjsip.so")" || true
+  if grep -Eqi 'could not|not support|not loaded|failed' <<<"$out"; then echo "PJSIP reload: $out" >&2; return 1; fi
+  ast_cli "dialplan reload" >/dev/null || true
+}
+
+ast_restart() {
+  systemctl restart asterisk || return 1
+  ast_wait_alive
+}
+
+# Retries briefly: reloads finish asynchronously for some objects.
+ast_expect() { # <cli command> <grep -E pattern>
+  local i out
+  for i in 1 2 3 4 5 6 7 8; do
+    out="$(ast_cli "$1" 2>&1 || true)"   # captured first: grep -q closing the pipe early would fail under pipefail
+    if grep -Eq "$2" <<<"$out"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+ast_put() { # <source> <dest basename>: atomic replace in the same directory
+  local tmp="$AST_DIR/.$2.bz-new"
+  install -m 0640 -o root -g asterisk "$1" "$tmp" || return 1
+  mv -f "$tmp" "$AST_DIR/$2"
+}
+
+op_asterisk_apply() {
+  [ "$#" -eq 5 ] || die "usage: asterisk-apply <revision> <pjsipBytes> <pjsipSha256> <dialplanBytes> <dialplanSha256>"
+  local rev="$1" pb="$2" ps="$3" db="$4" ds="$5"
+  [[ "$rev" =~ ^[1-9][0-9]{0,8}$ ]] || die "invalid revision"
+  [[ "$pb" =~ ^[0-9]{1,7}$ && "$db" =~ ^[0-9]{1,7}$ ]] || die "invalid size"
+  pb=$((10#$pb)); db=$((10#$db))
+  [ "$pb" -ge 1 ] && [ "$pb" -le 2000000 ] && [ "$db" -ge 1 ] && [ "$db" -le 2000000 ] || die "size out of range"
+  [[ "$ps" =~ ^[0-9a-f]{64}$ && "$ds" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
+  command -v asterisk >/dev/null || die "asterisk is not installed"
+  [ -d "$AST_DIR" ] || die "$AST_DIR missing: re-run the installer (v0.5.0 or later)"
+  grep -q '^#include betazen/pjsip.conf' /etc/asterisk/pjsip.conf 2>/dev/null || die "/etc/asterisk/pjsip.conf does not include betazen/pjsip.conf: re-run the installer (v0.5.0 or later)"
+  grep -q '^#include betazen/extensions.conf' /etc/asterisk/extensions.conf 2>/dev/null || die "/etc/asterisk/extensions.conf does not include betazen/extensions.conf: re-run the installer (v0.5.0 or later)"
+
+  install -d -m 0700 -o root -g root "$AST_STATE" "$AST_STAGING" "$AST_KEEP"
+  local stage; stage="$(mktemp -d "$AST_STAGING/apply.XXXXXX")"
+  chmod 0700 "$stage"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '${stage:?}'" EXIT
+
+  # stdin = pjsip bytes followed by dialplan bytes; never read more than expected.
+  head -c "$((pb + db + 1))" > "$stage/all"
+  [ "$(stat -c %s "$stage/all")" -eq "$((pb + db))" ] || die "received $(stat -c %s "$stage/all") bytes, expected $((pb + db))"
+  head -c "$pb" "$stage/all" > "$stage/pjsip.conf"
+  tail -c "$db" "$stage/all" > "$stage/extensions.conf"
+  rm -f -- "${stage:?}/all"
+  [ "$(sha256sum < "$stage/pjsip.conf" | cut -d' ' -f1)" = "$ps" ] || die "pjsip.conf does not match its sha256"
+  [ "$(sha256sum < "$stage/extensions.conf" | cut -d' ' -f1)" = "$ds" ] || die "extensions.conf does not match its sha256"
+  local why
+  why="$(validate_pjsip "$stage/pjsip.conf")" || die "pjsip.conf rejected: $why"
+  why="$(validate_dialplan "$stage/extensions.conf")" || die "extensions.conf rejected: $why"
+  say "content verified: hashes match, every line allowed"
+
+  # Back up what is live now (it is restored on any failure).
+  install -d -m 0700 "$stage/prev"
+  local f
+  for f in pjsip.conf extensions.conf; do
+    if [ -f "$AST_DIR/$f" ]; then cp -a "$AST_DIR/$f" "$stage/prev/$f"; fi
+  done
+  local restart=no restarted=no FAIL="" NEP=0 NCTX=0
+  [ "$(transport_sig "$stage/prev/pjsip.conf")" = "$(transport_sig "$stage/pjsip.conf")" ] || restart=yes
+  ast_alive || restart=yes
+
+  ast_try() {
+    ast_put "$stage/pjsip.conf" pjsip.conf || { FAIL="could not install pjsip.conf"; return 1; }
+    ast_put "$stage/extensions.conf" extensions.conf || { FAIL="could not install extensions.conf"; return 1; }
+    if [ "$restart" = yes ]; then
+      say "transports changed (or Asterisk was not running): restarting Asterisk"
+      restarted=yes
+      ast_restart || { FAIL="Asterisk did not come back after the restart"; return 1; }
+    else
+      ast_reload || { FAIL="Asterisk refused the reload"; return 1; }
+    fi
+    local name ctx
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      ast_expect "pjsip show endpoint $name" "^ *Endpoint: +${name//./\\.}(/[^ ]*)?( |\$)" || { FAIL="endpoint $name is not loaded"; return 1; }
+      NEP=$((NEP + 1))
+    done < <(pjsip_names_of_type "$stage/pjsip.conf" endpoint)
+    while IFS= read -r ctx; do
+      ast_expect "dialplan show $ctx" "Context '${ctx//./\\.}'" || { FAIL="dialplan context $ctx is not loaded"; return 1; }
+      NCTX=$((NCTX + 1))
+    done < <(grep -oE '^\[bz-[a-z0-9_.-]+\]' "$stage/extensions.conf" | tr -d '[]' | sort -u)
+    return 0
+  }
+  if ! ast_try; then
+    echo "ERROR: $FAIL: restoring the previous configuration" >&2
+    for f in pjsip.conf extensions.conf; do
+      if [ -f "$stage/prev/$f" ]; then
+        ast_put "$stage/prev/$f" "$f" || echo "WARNING: could not restore $f" >&2
+      else
+        rm -f -- "${AST_DIR:?}/${f:?}"
+      fi
+    done
+    if [ "$restarted" = yes ]; then ast_restart || echo "WARNING: Asterisk did not come back after the restore" >&2; else ast_reload || true; fi
+    die "$FAIL; the previous configuration was restored"
+  fi
+
+  # Keep this revision (root-only: it holds registration passwords and password digests).
+  local keep="$AST_KEEP/rev-$rev" old
+  rm -rf -- "${keep:?}"; install -d -m 0700 "$keep"
+  install -m 0600 "$stage/pjsip.conf" "$keep/pjsip.conf"; install -m 0600 "$stage/extensions.conf" "$keep/extensions.conf"
+  printf '%s\n' "$rev $ps $ds $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$AST_KEEP/applied-revision.new"
+  mv -f "$AST_KEEP/applied-revision.new" "$AST_KEEP/applied-revision"
+  while IFS= read -r old; do rm -rf -- "${AST_KEEP:?}/${old:?}"; done < <(ls -1 "$AST_KEEP" | grep -E '^rev-[0-9]+$' | sort -t- -k2 -n | head -n -10)
+  say "applied revision $rev: $NEP endpoint(s), $NCTX dialplan context(s) verified$( [ "$restarted" = yes ] && echo ', Asterisk restarted')"
+}
+
+op_asterisk_status() {
+  [ "$#" -eq 0 ] || die "usage: asterisk-status"
+  command -v asterisk >/dev/null || die "asterisk is not installed"
+  if [ -s "$AST_KEEP/applied-revision" ]; then say "[applied revision] $(cat "$AST_KEEP/applied-revision")"; else say "[applied revision] none"; fi
+  ast_alive || die "Asterisk is not responding"
+  local c
+  for c in "core show version" "pjsip show endpoints" "pjsip show contacts" "pjsip show registrations" "core show channels count"; do
+    say "[$c]"
+    ast_cli "$c" || true
+  done
+}
+
+# ---------------------------------------------------------------------- firewall (ufw) for SIP + RTP
+valid_cidr() {
+  local re_oct='(0|[1-9][0-9]{0,2})'
+  local ip="${1%%/*}" bits="" o
+  [[ "$1" == */* ]] && bits="${1#*/}"
+  [[ "$ip" =~ ^${re_oct}(\.${re_oct}){3}$ ]] || return 1
+  local IFS=.
+  for o in $ip; do [ "$o" -le 255 ] || return 1; done
+  [[ "$1" != */* ]] && return 0
+  [[ "$bits" =~ ^([89]|[12][0-9]|3[0-2])$ ]]
+}
+
+op_firewall_sip() {
+  [ "$#" -ge 1 ] && [ "$#" -le 64 ] || die "usage: firewall-sip <cidr>... | -"
+  local c want=()
+  if [ "$1" = - ]; then
+    [ "$#" -eq 1 ] || die "'-' must be the only argument"
+  else
+    for c in "$@"; do
+      valid_cidr "$c" || die "invalid network: $c"
+      want+=("${c%/32}")
+    done
+  fi
+  command -v ufw >/dev/null || { say "WARNING: ufw is not installed; firewall unchanged"; return 0; }
+  local ufw_state; ufw_state="$(ufw status)"
+  if ! grep -q '^Status: active' <<<"$ufw_state"; then say "WARNING: ufw is inactive; firewall rules for SIP/RTP were not changed"; return 0; fi
+
+  local specs=("5060/udp" "5060/tcp" "10000:20000/udp") line num spec src key
+  declare -A have=() keep=()
+  local -a del=()
+  local re='^\[ *([0-9]+)\][[:space:]]+([^[:space:]]+)[[:space:]]+ALLOW IN[[:space:]]+([^[:space:]]+)[[:space:]]+#[[:space:]]*'"$FW_TAG"'[[:space:]]*$'
+  for c in "${want[@]}"; do for spec in "${specs[@]}"; do keep["$spec|$c"]=1; done; done
+  while IFS= read -r line; do
+    [[ "$line" =~ $re ]] || continue
+    num="${BASH_REMATCH[1]}"; spec="${BASH_REMATCH[2]}"; src="${BASH_REMATCH[3]%/32}"; key="$spec|$src"
+    if [ -n "${keep[$key]:-}" ] && [ -z "${have[$key]:-}" ]; then have["$key"]=1; else del+=("$num"); fi
+  done < <(ufw status numbered)
+  # Highest number first: deleting renumbers everything below it.
+  if [ "${#del[@]}" -gt 0 ]; then
+    for num in $(printf '%s\n' "${del[@]}" | sort -rn); do
+      ufw --force delete "$num" >/dev/null || die "could not delete ufw rule $num"
+    done
+  fi
+  local added=0
+  for c in "${want[@]}"; do
+    for spec in "${specs[@]}"; do
+      [ -z "${have[$spec|$c]:-}" ] || continue
+      ufw allow from "$c" to any port "${spec%/*}" proto "${spec#*/}" comment "$FW_TAG" >/dev/null || die "could not add ufw rule for $c $spec"
+      added=$((added + 1))
+    done
+  done
+  say "firewall: ${#want[@]} network(s) allowed for SIP/RTP; ${#del[@]} rule(s) removed, $added added"
+}
+
 op="${1:-}"; [ "$#" -gt 0 ] && shift
 case "$op" in
   tls-issue) op_tls_issue "$@" ;;
   web-apply) op_web_apply "$@" ;;
   web-reset) op_web_reset "$@" ;;
   tls-status) op_tls_status "$@" ;;
+  asterisk-apply) op_asterisk_apply "$@" ;;
+  asterisk-status) op_asterisk_status "$@" ;;
+  firewall-sip) op_firewall_sip "$@" ;;
   *) die "unknown operation" ;;
 esac
