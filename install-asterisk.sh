@@ -21,14 +21,71 @@ set -euo pipefail
 SIP_PORT="${SIP_PORT:-5060}"
 RTP_START="${RTP_START:-10000}"
 RTP_END="${RTP_END:-20000}"
-DO_UPGRADE="${DO_UPGRADE:-1}"
-ENABLE_UFW="${ENABLE_UFW:-1}"
+DO_UPGRADE="${DO_UPGRADE:-auto}"
+ENABLE_UFW="${ENABLE_UFW:-auto}"
 
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 export NEEDRESTART_SUSPEND=1
 
 if [ "$(id -u)" -ne 0 ]; then echo "Run as root (sudo)."; exit 1; fi
+
+# ---------------------------------------------------------------------------
+# Shared-server safety (added 2026-12-09). This script was once run on the
+# Caller Value production box: it enabled ufw with only 22/5060/RTP open, and
+# every app call broke (LiveKit + coturn run on the host network, so ufw
+# filtered them). On a shared server we now: skip `apt upgrade` (restarts
+# Docker), never switch ufw on ourselves, refuse port clashes, and re-allow
+# every port the existing workloads already use before touching the firewall.
+# ---------------------------------------------------------------------------
+SHARED=0
+if command -v docker >/dev/null 2>&1 && [ -n "$(docker ps -q 2>/dev/null)" ]; then SHARED=1; fi
+if ss -H -tulpn 2>/dev/null | awk '{print $5, $7}' \
+   | grep -vE '^(127\.|\[::1\]|\[::ffff:127\.)' \
+   | grep -vE '"(sshd|systemd-resolve|asterisk|chronyd)"' | grep -q .; then SHARED=1; fi
+[ "$DO_UPGRADE" = auto ] && { [ "$SHARED" = 1 ] && DO_UPGRADE=0 || DO_UPGRADE=1; }
+[ "$ENABLE_UFW" = auto ] && { [ "$SHARED" = 1 ] && ENABLE_UFW=0 || ENABLE_UFW=1; }
+[ "$SHARED" = 1 ] && echo "!! Shared server detected (other services running): no apt upgrade, ufw state left as-is."
+
+# Host-network media ranges that are not visible as listening sockets.
+LIVEKIT_PRESENT=0; COTURN_PRESENT=0
+if pgrep -x livekit-server >/dev/null 2>&1 || docker ps --format '{{.Image}} {{.Names}}' 2>/dev/null | grep -qi livekit/livekit-server; then LIVEKIT_PRESENT=1; fi
+if pgrep -x turnserver >/dev/null 2>&1 || docker ps --format '{{.Image}} {{.Names}}' 2>/dev/null | grep -qi coturn; then COTURN_PRESENT=1; fi
+
+overlaps() { [ "$1" -le "$4" ] && [ "$3" -le "$2" ]; }   # [a1,a2] vs [b1,b2]
+if [ "$LIVEKIT_PRESENT" = 1 ] && overlaps "$RTP_START" "$RTP_END" 50000 60000; then
+  echo "ABORT: RTP ${RTP_START}-${RTP_END} overlaps LiveKit media 50000-60000/udp. Pick another RTP range."; exit 1
+fi
+if [ "$COTURN_PRESENT" = 1 ] && overlaps "$RTP_START" "$RTP_END" 49160 49200; then
+  echo "ABORT: RTP ${RTP_START}-${RTP_END} overlaps coturn relay 49160-49200/udp. Pick another RTP range."; exit 1
+fi
+if ss -H -lunp 2>/dev/null | awk '{print $4, $6}' | grep -E "[:.]${SIP_PORT} " | grep -vq '"asterisk"'; then
+  echo "ABORT: udp/${SIP_PORT} is already used by another service (e.g. LiveKit SIP). Set SIP_PORT=..."; exit 1
+fi
+
+# Re-allow what the existing workloads need, BEFORE any firewall change.
+preserve_existing_ports() {
+  command -v ufw >/dev/null 2>&1 || return 0
+  # Caller Value ships its own additive rule script; prefer it when present.
+  local cv
+  for cv in /usr/local/sbin/callervalue-firewall /root/caller-value/server-setup/firewall.sh; do
+    if [ -f "$cv" ]; then bash "$cv" || true; break; fi
+  done
+  # Every publicly listening TCP/UDP port that exists right now.
+  local proto addr port
+  while read -r proto addr; do
+    port="${addr##*:}"
+    case "$addr" in 127.*|"[::1]"*|"[::ffff:127."*) continue ;; esac
+    [[ "$port" =~ ^[0-9]+$ ]] || continue
+    ufw allow "${port}/${proto}" comment 'preserved by install-asterisk.sh' >/dev/null 2>&1 || true
+  done < <(ss -H -tuln 2>/dev/null | awk '{print $1, $5}')
+  if [ "$LIVEKIT_PRESENT" = 1 ]; then
+    for r in 7880/tcp 7881/tcp 7882/udp 50000:60000/udp; do ufw allow "$r" comment 'preserved: LiveKit' >/dev/null 2>&1 || true; done
+  fi
+  if [ "$COTURN_PRESENT" = 1 ]; then
+    for r in 3478/tcp 3478/udp 5349/tcp 49160:49200/udp; do ufw allow "$r" comment 'preserved: coturn' >/dev/null 2>&1 || true; done
+  fi
+}
 
 wait_apt() {
   for i in $(seq 1 60); do
@@ -149,7 +206,8 @@ systemctl enable asterisk >/dev/null 2>&1 || true
 systemctl restart asterisk
 sleep 3
 
-echo "[8/8] firewall rules (SSH first, so you never lock out)"
+echo "[8/8] firewall rules (SSH + existing services first, so nothing is locked out)"
+preserve_existing_ports
 ufw allow 22/tcp                     >/dev/null 2>&1 || true
 ufw allow OpenSSH                    >/dev/null 2>&1 || true
 ufw allow ${SIP_PORT}/udp            >/dev/null 2>&1 || true
