@@ -40,6 +40,10 @@ All notable changes to this project. Dates are UTC.
 - Webhook deliveries refuse private, loopback and link-local targets, connect to the address that was
   checked, never follow redirects and time out after 10 s.
 
+### Fixed (found on the real server)
+- The installer's ACME health probe wrote a root-only file, so Nginx answered 403.
+- The helper's TLS check ran before Nginx had finished reloading; it now waits up to 15 s.
+
 ### Tests
 - 120 API tests (1 live DNS test is opt-in with `BZ_LIVE_DNS=1`) and 6 browser E2E tests.
 
