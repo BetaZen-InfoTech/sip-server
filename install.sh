@@ -514,7 +514,8 @@ EOF
   fi
 
   # Schema owner (installer migrations only) and the service user's password.
-  admin_pw="$(sed -n 's#^MONGODB_ADMIN_URI=mongodb://betazen_admin:\([^@]*\)@.*#\1#p' "$MONGO_ADMIN_ENV" 2>/dev/null | tail -1)"
+  # (env_get tolerates a missing file: on the first run it does not exist yet)
+  admin_pw="$(sed -n 's#^mongodb://betazen_admin:\([^@]*\)@.*#\1#p' <<<"$(env_get "$MONGO_ADMIN_ENV" MONGODB_ADMIN_URI)")"
   [ -n "$admin_pw" ] || admin_pw="$(gen_secret)"
   app_pw="$(sed -n 's#^mongodb://betazen_api:\([^@]*\)@.*#\1#p' <<<"$(env_get "$envf" MONGODB_URI)")"
   [ -n "$app_pw" ] || app_pw="$(gen_secret)"
@@ -901,7 +902,8 @@ legacy_pg_import() {
   local dest="$1"
   legacy_pg_present || return 0
   info "Upgrading from PostgreSQL: exporting the v0.2 data (owner, MFA, vault, audit log)"
-  local dir="$STATE/legacy-export.$RUN_TS" t
+  # In /run (tmpfs, cleared at boot), which the service user can traverse; $STATE is root-only.
+  local dir="/run/betazen-sip/legacy-export.$RUN_TS" t
   install -d -m 0700 -o betazen-api -g betazen-api "$dir"
   for t in server_settings owner_account secrets_metadata secret_values recovery_codes audit_logs; do
     if sudo -u postgres psql -d betazen_sip -tAc "SELECT to_regclass('public.$t') IS NOT NULL" | grep -qx t; then

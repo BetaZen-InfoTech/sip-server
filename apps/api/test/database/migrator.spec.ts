@@ -82,12 +82,24 @@ describe('least-privilege service role (INS-04, SEC-12)', () => {
 
   it('lets the service read and write, but only append to the audit log and never change the schema', async () => {
     const host = rs.getUri().replace(/^mongodb:\/\//, '').split('/')[0]!.split('?')[0]!;
-    const admin = await MongoStore.connect(`mongodb://bzroot:root-test-password-0123456789@${host}/betazen_sip?authSource=admin&replicaSet=${rs.replSetOpts.name}`);
+    // As on a real server: root creates only the schema owner (dbOwner); everything else runs as it.
+    const root = await MongoStore.connect(`mongodb://bzroot:root-test-password-0123456789@${host}/betazen_sip?authSource=admin&replicaSet=${rs.replSetOpts.name}`);
+    await root.db.command({ createUser: 'betazen_admin', pwd: 'admin-test-password-0123456789', roles: [{ role: 'dbOwner', db: 'betazen_sip' }] });
+    await root.close();
+    const admin = await MongoStore.connect(`mongodb://betazen_admin:admin-test-password-0123456789@${host}/betazen_sip?replicaSet=${rs.replSetOpts.name}`);
     try {
       await migrate(admin);
+      // Twice each: the second run is the upgrade path (role/user already exist).
+      await ensureAppRole(admin.db);
+      await ensureAppRole(admin.db, { name: 'betazen_api', password: 'first-service-password-0123456789' });
       await ensureAppRole(admin.db, { name: 'betazen_api', password: 'service-test-password-0123456789' });
+      // A privilege added by hand is removed again on the next run.
+      await admin.db.command({ grantPrivilegesToRole: APP_ROLE, privileges: [{ resource: { db: 'betazen_sip', collection: 'audit_logs' }, actions: ['update', 'remove'] }] });
+      await ensureAppRole(admin.db);
       const info = await admin.db.command({ rolesInfo: APP_ROLE, showPrivileges: true });
       expect(info.roles).toHaveLength(1);
+      const auditPriv = (info.roles[0].privileges as { resource: { collection: string }; actions: string[] }[]).find((p) => p.resource.collection === 'audit_logs');
+      expect(auditPriv?.actions.sort()).toEqual(['find', 'insert']);
 
       const svc = await MongoStore.connect(`mongodb://betazen_api:service-test-password-0123456789@${host}/betazen_sip?replicaSet=${rs.replSetOpts.name}`);
       try {

@@ -1,4 +1,4 @@
-import type { Db as MongoDatabase } from 'mongodb';
+import type { Db as MongoDatabase, Document } from 'mongodb';
 import { COLLECTIONS, type CollectionName } from './mongo';
 
 /**
@@ -12,6 +12,10 @@ import { COLLECTIONS, type CollectionName } from './mongo';
  *
  * Used when the installer manages a local MongoDB. With a remote MongoDB the operator provides the
  * credentials and their privileges; the hash chain still detects tampering with the audit log.
+ *
+ * Everything here works with only `dbOwner` on the controller's database (the schema-owner user):
+ * `updateRole`/`updateUser` with a role list would need cluster-wide revokeRole, so privileges and
+ * roles are changed with database-scoped grant/revoke commands instead.
  */
 export const APP_ROLE = 'betazenApp';
 
@@ -21,30 +25,57 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   schema_migrations: ['find'],
 };
 
-export function appRolePrivileges(dbName: string, collections: readonly string[] = COLLECTIONS) {
+interface Privilege {
+  resource: { db: string; collection: string };
+  actions: string[];
+}
+
+export function appRolePrivileges(dbName: string, collections: readonly string[] = COLLECTIONS): Privilege[] {
   return collections.map((collection) => ({
     resource: { db: dbName, collection },
     actions: SPECIAL[collection as CollectionName] ?? READ_WRITE,
   }));
 }
 
-/** Creates or updates the app role and (optionally) the service user. Needs userAdmin on the database. */
+/** Expands to one (collection, action) pair per entry so privilege sets can be compared. */
+function pairs(privileges: Privilege[]): Set<string> {
+  const out = new Set<string>();
+  for (const p of privileges) for (const a of p.actions) out.add(`${p.resource.db}\u0000${p.resource.collection}\u0000${a}`);
+  return out;
+}
+
+/** Creates or updates the app role and (optionally) the service user. Needs dbOwner on the database. */
 export async function ensureAppRole(db: MongoDatabase, user?: { name: string; password: string }): Promise<void> {
-  const privileges = appRolePrivileges(db.databaseName);
-  const existing = await db.command({ rolesInfo: APP_ROLE });
-  const roles = (existing.roles as unknown[] | undefined) ?? [];
-  if (roles.length === 0) {
-    await db.command({ createRole: APP_ROLE, privileges, roles: [] });
+  const desired = appRolePrivileges(db.databaseName);
+  const info = await db.command({ rolesInfo: APP_ROLE, showPrivileges: true });
+  const role = ((info.roles as Document[] | undefined) ?? [])[0];
+  if (!role) {
+    await db.command({ createRole: APP_ROLE, privileges: desired, roles: [] });
   } else {
-    await db.command({ updateRole: APP_ROLE, privileges, roles: [] });
+    const current = (role.privileges as Privilege[] | undefined) ?? [];
+    const want = pairs(desired);
+    const have = pairs(current);
+    const same = want.size === have.size && [...want].every((p) => have.has(p));
+    if (!same) {
+      if (current.length) await db.command({ revokePrivilegesFromRole: APP_ROLE, privileges: current });
+      await db.command({ grantPrivilegesToRole: APP_ROLE, privileges: desired });
+    }
+    // An app role must never inherit other roles.
+    const inherited = (role.roles as { role: string; db: string }[] | undefined) ?? [];
+    if (inherited.length) await db.command({ revokeRolesFromRole: APP_ROLE, roles: inherited });
   }
   if (user) {
-    const info = await db.command({ usersInfo: user.name });
-    const found = ((info.users as unknown[] | undefined) ?? []).length > 0;
-    if (found) {
-      await db.command({ updateUser: user.name, pwd: user.password, roles: [{ role: APP_ROLE, db: db.databaseName }] });
-    } else {
+    const found = (((await db.command({ usersInfo: user.name })).users as Document[] | undefined) ?? [])[0];
+    if (!found) {
       await db.command({ createUser: user.name, pwd: user.password, roles: [{ role: APP_ROLE, db: db.databaseName }] });
+    } else {
+      await db.command({ updateUser: user.name, pwd: user.password });
+      const roles = (found.roles as { role: string; db: string }[] | undefined) ?? [];
+      const extra = roles.filter((r) => !(r.role === APP_ROLE && r.db === db.databaseName));
+      if (extra.length) await db.command({ revokeRolesFromUser: user.name, roles: extra });
+      if (!roles.some((r) => r.role === APP_ROLE && r.db === db.databaseName)) {
+        await db.command({ grantRolesToUser: user.name, roles: [{ role: APP_ROLE, db: db.databaseName }] });
+      }
     }
   }
 }
