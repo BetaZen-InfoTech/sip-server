@@ -383,8 +383,19 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
     }
   }
 
+  /** Read-only: lists the certificates on the server through the privileged agent. */
+  async function inspect() {
+    setError(null);
+    try {
+      const r = await api<{ job: Job }>('POST', '/tls/inspect');
+      setJobId(r.job.id);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
   const finished = (j: Job) => {
-    if (j.status === 'succeeded') onChanged();
+    if (j.status === 'succeeded' && j.op !== 'tls.status') onChanged();
   };
 
   return (
@@ -441,18 +452,22 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
           <Field label="Email for expiry notices (optional)">
             <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@example.com" />
           </Field>
-          <div className="flex flex-wrap gap-2">
-            <SubmitButton busy={busy} className="btn btn-primary">
-              {staging ? 'Run staging test' : 'Issue trusted certificate'}
-            </SubmitButton>
-            {tls.activeDomains && (
-              <button type="button" className="btn btn-secondary" onClick={() => void deactivate()}>
-                Stop serving hostnames
-              </button>
-            )}
-          </div>
+          <SubmitButton busy={busy} className="btn btn-primary">
+            {staging ? 'Run staging test' : 'Issue trusted certificate'}
+          </SubmitButton>
         </form>
       )}
+      {/* Outside the form: stopping and inspecting must work even when DNS no longer verifies. */}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {tls.activeDomains && (
+          <button type="button" className="btn btn-secondary" onClick={() => void deactivate()}>
+            Stop serving hostnames
+          </button>
+        )}
+        <button type="button" className="btn btn-secondary" onClick={() => void inspect()}>
+          Check certificates on the server
+        </button>
+      </div>
       {skippedApi && <p className="mt-3 text-sm text-amber-800">{skippedApi} was left out: its DNS is not verified yet.</p>}
       {jobId && <JobLog id={jobId} onFinished={finished} />}
     </section>

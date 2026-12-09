@@ -46,7 +46,11 @@ export function JobLog({ id, onFinished }: { id: string; onFinished?: (j: Job) =
     };
   }, [id]);
 
-  useEffect(() => bottom.current?.scrollIntoView({ block: 'nearest' }), [job?.output?.length]);
+  // Braces matter: Chrome's scrollIntoView() now returns a Promise, and an effect's return value is
+  // called by React as the cleanup function ("is not a function" → the whole panel unmounts).
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: 'nearest' });
+  }, [job?.output?.length]);
 
   return (
     <div className="mt-3" data-testid="job-log">

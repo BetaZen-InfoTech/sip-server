@@ -299,6 +299,10 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('host-sip-admin')).not.toContainText('Not checked', { timeout: 45_000 });
     const [zone] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'BIND zone' }).click()]);
     expect(zone.suggestedFilename()).toBe('betazen-dns.zone');
+    // Read-only privileged job: API (in its sandbox) → agent socket → sudo helper. On a server it
+    // must succeed; the local harness has no agent, so there it ends as a failed job (not a 5xx).
+    await page.getByRole('button', { name: 'Check certificates on the server' }).click();
+    await expect(page.getByTestId('job-log')).toContainText(REMOTE ? 'succeeded' : /succeeded|failed/, { timeout: 60_000 });
     await snap(page, '08-domains');
     // Reload: the saved domain comes back from the server.
     await page.reload();
@@ -348,6 +352,49 @@ test.describe.serial('owner admin panel', () => {
 
     await page.getByRole('link', { name: 'Jobs' }).click();
     await expect(page.getByRole('heading', { name: 'Privileged jobs' })).toBeVisible();
+    // The inventory job from the domains page is listed; expanding it shows its full log.
+    await page.getByRole('button', { name: /Certificate inventory/ }).first().click();
+    await expect(page.getByTestId('job-log')).toContainText(REMOTE ? 'succeeded' : /succeeded|failed/);
+    expect(problems).toEqual([]);
+  });
+
+  test('certificate: real DNS check, Let\'s Encrypt staging certificate served, then removed', async ({ page }) => {
+    // Opt-in, real server only: E2E_TLS_BASE_DOMAIN=<a-b-c-d>.sslip.io (resolves to the server's IP).
+    const base = process.env.E2E_TLS_BASE_DOMAIN;
+    test.skip(!REMOTE || !DISPOSABLE || !base, 'needs a disposable server instance and E2E_TLS_BASE_DOMAIN');
+    test.setTimeout(420_000);
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await page.getByRole('link', { name: 'Domains & SSL' }).click();
+    await page.getByLabel('Base domain').fill(base!);
+    await page.getByLabel('Public IPv4 override (optional)').fill('');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('host-sip-admin')).toContainText(`sip-admin.${base}`);
+    await page.getByRole('button', { name: 'Check DNS now' }).click();
+    await expect(page.getByTestId('host-sip-admin')).toContainText('Points here', { timeout: 60_000 });
+    await expect(page.getByTestId('host-sip-api')).toContainText('Points here');
+
+    // Staging is preselected while nothing is active.
+    await expect(page.getByLabel(/Test run with the Let's Encrypt staging service/)).toBeChecked();
+    await page.getByRole('button', { name: 'Run staging test' }).click();
+    const log = page.getByTestId('job-log');
+    await expect(log).toContainText(/succeeded|failed/, { timeout: 300_000 });
+    await snap(page, '11-tls-staging-job');
+    await expect(log).toContainText('succeeded');
+    await expect(page.getByText('staging (not trusted)')).toBeVisible();
+
+    // The guides know about it.
+    await page.getByRole('link', { name: 'Integration guides' }).click();
+    await expect(page.getByTestId('domain-status')).toContainText('Staging certificate only');
+
+    // And it can be removed again (also restores the server to IP-only).
+    await page.getByRole('link', { name: 'Domains & SSL' }).click();
+    await page.getByRole('button', { name: 'Stop serving hostnames' }).click();
+    await expect(page.getByTestId('job-log')).toContainText(/succeeded|failed/, { timeout: 120_000 });
+    await expect(page.getByTestId('job-log')).toContainText('succeeded');
+    await expect(page.getByText('none yet')).toBeVisible();
     expect(problems).toEqual([]);
   });
 

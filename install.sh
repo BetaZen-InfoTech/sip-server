@@ -1444,13 +1444,18 @@ health() {
   printf '  %-22s %s\n' "Redis" "$(redis-server --version 2>/dev/null | awk '{print $3}' | tr -d 'v=')"
   printf '  %-22s %s\n' "Controller" "$(readlink -f "$PREFIX/current" 2>/dev/null || echo 'not deployed') (Node.js $("$NODE_BIN" --version 2>/dev/null || echo '?'))"
   printf '  %-22s %s\n' "Admin panel" "https://$(server_ips | head -1)/"
-  printf '  %-22s %s\n' "Owner" "$(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^owner: *//p' || echo '?')"
+  local owner_line
+  owner_line="$(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^owner: *//p' || true)"
+  printf '  %-22s %s\n' "Owner" "${owner_line:-?}"
   printf '  %-22s %s\n' "Public IPv4" "$(curl -fs4 -m 5 https://api.ipify.org 2>/dev/null || echo unknown)"
   printf '  %-22s %s\n' "WireGuard server key" "$(cat /etc/wireguard/betazen-server.pub 2>/dev/null || echo none)"
   printf '  %-22s %s\n' "Secrets" "$ETC/{master.key,api.env,runtime.env,mongodb-*.env} (not displayed)"
   printf '  %-22s %s\n' "Logs" "$LOG, $BUILD_LOG"
   echo
-  echo "  First login: run 'betazen-sip enroll-token' on this console and open the admin panel."
+  case "$owner_line" in
+    ""|"not enrolled"*) echo "  First login: run 'betazen-sip enroll-token' on this console and open the admin panel." ;;
+    *) echo "  Sign in: open the admin panel; get the console code with 'betazen-sip login-token'." ;;
+  esac
   echo "  The browser warns about the self-signed certificate: compare its SHA-256 with"
   echo "  'openssl x509 -in $TLS_DIR/server.crt -noout -fingerprint -sha256' before continuing."
   echo
