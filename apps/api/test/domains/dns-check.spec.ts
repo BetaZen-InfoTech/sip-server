@@ -49,6 +49,21 @@ describe('DNS verification (blueprint §6)', () => {
       expect(v.problems[0]).toMatch(/propagation/);
     });
 
+    it('certificate readiness: authoritative servers decide, public caches may lag', () => {
+      const auth = (a: string[]) => ans('ns', a, { authoritative: true });
+      // Fresh record: caches still hold a negative answer, both name servers already right.
+      const fresh = evaluateHost('sip-admin.example.com', IP, [ans('Quad9', []), ans('OpenDNS', []), ans('CF', [IP]), auth([IP]), { ...auth([IP]), resolver: 'ns2' }]);
+      expect(fresh.status).toBe('partial');
+      expect(fresh.certReady).toBe(true);
+      expect(fresh.warnings[0]).toMatch(/can be issued now/);
+      expect(evaluateHost('a.example.com', IP, [ans('CF', [IP])]).certReady).toBe(true); // ok
+      // One name server still old, or none answered, or a cache right but the zone wrong: not ready.
+      expect(evaluateHost('b.example.com', IP, [ans('CF', [IP]), auth([IP]), { ...auth(['203.0.113.9']), resolver: 'ns2' }]).certReady).toBe(false);
+      expect(evaluateHost('c.example.com', IP, [ans('CF', [IP]), ans('G', [])]).certReady).toBe(false);
+      expect(evaluateHost('d.example.com', IP, [ans('CF', [IP]), auth(['203.0.113.9'])]).certReady).toBe(false);
+      expect(evaluateHost('e.example.com', IP, [ans('CF', ['104.16.1.1']), auth(['104.16.1.1'])]).certReady).toBe(false); // proxied
+    });
+
     it('flags a stale AAAA record and extra A records', () => {
       const v = evaluateHost('sip-meta.example.com', IP, [ans('a', [IP, '198.51.100.7'], { aaaa: ['2001:db8::1'] })]);
       expect(v.warnings.join(' ')).toMatch(/AAAA/);

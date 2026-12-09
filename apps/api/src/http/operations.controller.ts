@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
+import { certReady } from '../domains/domain.service';
 import { JobError, type JobDoc } from '../jobs/job.service';
 import { tlsCertInfo } from '../system/system-info';
 import { ApiError, metaOf, parseBody, type AppRequest } from './http-support';
@@ -93,10 +94,10 @@ export class OperationsController {
     const admin = hosts.find((h) => h.role === 'sip-admin');
     const api = hosts.find((h) => h.role === 'sip-api');
     if (!admin) throw new ApiError(409, 'not_configured', 'save the domain settings first');
-    if (admin.dns_status !== 'ok') {
+    if (!certReady(admin)) {
       throw new ApiError(409, 'dns_not_verified', `DNS for ${admin.fqdn} is not verified yet (status: ${admin.dns_status}); run the DNS check first`);
     }
-    const apiHost = api && api.enabled && api.dns_status === 'ok' ? api.fqdn : null;
+    const apiHost = api && api.enabled && certReady(api) ? api.fqdn : null;
     const job = await this.ctx.jobs
       .start('domains.activate', { adminHost: admin.fqdn, apiHost, staging: input.staging, email: input.email }, req.ownerSession!.ownerId, metaOf(req))
       .catch(jobErrorToApi);

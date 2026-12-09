@@ -11,6 +11,8 @@ export interface DomainHostDoc {
   fqdn: string;
   enabled: boolean;
   dns_status: HostStatus | 'unknown';
+  /** A certificate may be requested (see HostVerdict.certReady). Absent on hosts checked before 0.4.2. */
+  cert_ready?: boolean;
   problems?: string[];
   warnings?: string[];
   last_checked_at?: Date | null;
@@ -28,7 +30,12 @@ export interface DnsCheckDoc {
   _id: string;
   checked_at: Date;
   expected_ipv4: string;
-  results: Array<Pick<HostVerdict, 'fqdn' | 'status' | 'problems' | 'warnings'> & { role: string; answers: HostVerdict['answers'] }>;
+  results: Array<Pick<HostVerdict, 'fqdn' | 'status' | 'certReady' | 'problems' | 'warnings'> & { role: string; answers: HostVerdict['answers'] }>;
+}
+
+/** A certificate may be requested for this host (stored verdict; older records: only a fully verified one). */
+export function certReady(h: Pick<DomainHostDoc, 'dns_status' | 'cert_ready'>): boolean {
+  return h.dns_status === 'ok' || h.cert_ready === true;
 }
 
 export const SETTING_BASE_DOMAIN = 'domains.base';
@@ -141,6 +148,7 @@ export class DomainService {
           configured: Boolean(d),
           enabled: d?.enabled ?? r.required,
           dnsStatus: d?.dns_status ?? 'unknown',
+          certReady: d ? certReady(d) : false,
           problems: d?.problems ?? [],
           warnings: d?.warnings ?? [],
           lastCheckedAt: d?.last_checked_at ? d.last_checked_at.toISOString() : null,
@@ -176,6 +184,10 @@ export class DomainService {
       if (seen.has(p.fqdn)) throw new DomainError('duplicate_fqdn', `${p.fqdn} is used for more than one role`);
       seen.add(p.fqdn);
     }
+    // A different server address makes every earlier DNS verdict meaningless.
+    const prevIp = (await this.settings().findOne({ _id: SETTING_PUBLIC_IPV4 }))?.value ?? null;
+    const nextIp = input.publicIpv4 === null ? null : (input.publicIpv4 ?? prevIp);
+    const ipChanged = nextIp !== prevIp;
     const now = this.now();
     await this.store.transaction(async (tx) => {
       await this.settings().updateOne(
@@ -196,15 +208,17 @@ export class DomainService {
       await this.hosts().insertMany(
         planned.map((p) => {
           const prev = existing.get(p.role);
+          const reset = p.changed || ipChanged || !prev;
           return {
             _id: p.role,
             role: p.role,
             fqdn: p.fqdn,
             enabled: p.enabled,
-            dns_status: p.changed || !prev ? ('unknown' as const) : prev.dns_status,
-            problems: p.changed || !prev ? [] : (prev.problems ?? []),
-            warnings: p.changed || !prev ? [] : (prev.warnings ?? []),
-            last_checked_at: p.changed || !prev ? null : (prev.last_checked_at ?? null),
+            dns_status: reset ? ('unknown' as const) : prev.dns_status,
+            cert_ready: reset ? false : (prev.cert_ready ?? prev.dns_status === 'ok'),
+            problems: reset ? [] : (prev.problems ?? []),
+            warnings: reset ? [] : (prev.warnings ?? []),
+            last_checked_at: reset ? null : (prev.last_checked_at ?? null),
             updated_at: now,
           };
         }),
@@ -249,14 +263,14 @@ export class DomainService {
         _id: randomUUID(),
         checked_at: now,
         expected_ipv4: effective,
-        results: verdicts.map(({ role, v }) => ({ role, fqdn: v.fqdn, status: v.status, problems: v.problems, warnings: v.warnings, answers: v.answers })),
+        results: verdicts.map(({ role, v }) => ({ role, fqdn: v.fqdn, status: v.status, certReady: v.certReady, problems: v.problems, warnings: v.warnings, answers: v.answers })),
       };
       await this.store.col<DnsCheckDoc>('dns_checks').insertOne(check);
       for (const { role, v } of verdicts) {
         // Only if the name did not change while the check ran.
         await this.hosts().updateOne(
           { _id: role, fqdn: v.fqdn },
-          { $set: { dns_status: v.status, problems: v.problems, warnings: v.warnings, last_checked_at: now } },
+          { $set: { dns_status: v.status, cert_ready: v.certReady, problems: v.problems, warnings: v.warnings, last_checked_at: now } },
         );
       }
       const summary = Object.fromEntries(verdicts.map(({ role, v }) => [role, v.status]));
@@ -281,9 +295,9 @@ export class DomainService {
     }
   }
 
-  /** Hostnames whose DNS points here (used before requesting certificates). */
+  /** Hostnames a certificate can be requested for (DNS verified, or authoritative servers already correct). */
   async verifiedHosts(): Promise<DomainHostDoc[]> {
-    return this.hosts().find({ enabled: true, dns_status: 'ok' }).toArray();
+    return (await this.hosts().find({ enabled: true }).toArray()).filter(certReady);
   }
 
   async allHosts(): Promise<DomainHostDoc[]> {

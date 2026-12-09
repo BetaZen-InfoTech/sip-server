@@ -272,7 +272,7 @@ export function Guides() {
                 <Steps>
                   <li>Enter your base domain below and press Save. One A record per service appears (admin panel, API, SIP, Meta, WebRTC …).</li>
                   <li>Create those records at your DNS provider with this server's public IPv4, TTL 300. On Cloudflare: DNS only (grey cloud). No AAAA records.</li>
-                  <li>Press "Check DNS now". Every hostname must show "Points here" (public resolvers and your own name servers agree).</li>
+                  <li>Press "Check DNS now". Every hostname must show "Points here" (public resolvers and your own name servers agree), or "Propagating · certificate OK" while some public caches still hold an old answer.</li>
                   <li>
                     Run the Let's Encrypt <strong>staging</strong> test first, then issue the trusted certificate. Port 80 must stay open: Let's Encrypt validates
                     through it, and renewals use it every ~60 days (automatic).

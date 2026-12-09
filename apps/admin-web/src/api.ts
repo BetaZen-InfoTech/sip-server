@@ -175,6 +175,8 @@ export interface DomainHost {
   configured: boolean;
   enabled: boolean;
   dnsStatus: DnsStatus;
+  /** A certificate can be requested now ("ok", or "partial" with the domain's own name servers already correct). */
+  certReady: boolean;
   problems: string[];
   warnings: string[];
   lastCheckedAt: string | null;
@@ -198,7 +200,7 @@ export interface ResolverAnswer {
 export interface DnsCheckResult {
   checkedAt: string;
   expectedIpv4: string;
-  results: { role: string; fqdn: string; status: DnsStatus; problems: string[]; warnings: string[]; answers: ResolverAnswer[] }[];
+  results: { role: string; fqdn: string; status: DnsStatus; certReady: boolean; problems: string[]; warnings: string[]; answers: ResolverAnswer[] }[];
 }
 
 export interface Job {

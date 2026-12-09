@@ -54,14 +54,22 @@ shows each name with a copy button. It also offers the full set as a BIND zone f
 | Wrong IP | It points somewhere else |
 | Proxied | It resolves to a Cloudflare edge address (orange cloud) |
 | Propagating | The authoritative servers or some resolvers are correct, others still have the old answer |
+| Propagating · certificate OK | Every authoritative name server already returns this server; only public caches lag |
 | Check failed | No resolver answered (check outbound DNS from the server) |
 
-Warnings are shown for extra A records, stale AAAA records and resolvers that did not answer. Each
-check is stored and recorded in the audit log.
+A cache that looked the name up before the record existed keeps "no record" for the zone's
+negative TTL (the SOA minimum: 30 minutes on Cloudflare), so "Propagating" right after adding a
+record is normal. Let's Encrypt resolves from the authoritative servers, so it is not affected.
+
+Warnings are shown for extra A records, stale AAAA records, resolvers that did not answer, and CAA
+records that do not allow Let's Encrypt (the record to add is named). Each check is stored and
+recorded in the audit log.
 
 ## 4. Certificate
 
-When `sip-admin` shows **Points here**, the **Trusted certificate** section becomes available.
+When `sip-admin` shows **Points here** or **Propagating · certificate OK**, the **Trusted
+certificate** section becomes available. A DNS change of a hostname or of the server address resets
+its status until the next check.
 
 1. Run the **staging test** first. It uses the Let's Encrypt staging CA: the whole flow is
    exercised, but browsers do not trust the result, and no production rate limit is used.
@@ -90,6 +98,8 @@ lists the certificates, their expiry dates and the renewal timer.
 |---|---|
 | Proxied | Cloudflare: set the record to DNS only (grey cloud) |
 | Propagating for long | Lower the TTL, wait for the old TTL to expire. The authoritative row shows what is published |
+| CAA warning | Add `<domain> CAA 0 issue "letsencrypt.org"` next to the existing CAA records |
+| certbot `CAA record ... prevents issuance` | Same as the CAA warning |
 | `nginx does not serve the ACME challenge directory` | Re-run the installer (0.4.0+), which writes the port-80 challenge location |
 | certbot `Connection refused` / `Timeout during connect` | Port 80 is blocked upstream (provider firewall) or DNS points elsewhere |
 | `too many certificates already issued` | Production rate limit: wait, and use staging for tests |

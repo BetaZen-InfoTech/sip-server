@@ -14,6 +14,12 @@ const DNS_BADGE: Record<DnsStatus, { tone: 'green' | 'amber' | 'red' | 'gray' | 
   error: { tone: 'amber', label: 'Check failed' },
 };
 
+/** "Propagating" whose authoritative answers are already right is ready for a certificate: say so. */
+function dnsBadge(status: DnsStatus, certReady: boolean | undefined) {
+  if (status === 'partial' && certReady) return { tone: 'blue' as const, label: 'Propagating · certificate OK' };
+  return DNS_BADGE[status];
+}
+
 function recordName(fqdn: string, base: string | null): string {
   return base && fqdn.endsWith(`.${base}`) ? fqdn.slice(0, -(base.length + 1)) : fqdn;
 }
@@ -321,7 +327,7 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
 
 function HostRow({ r, base, ip, unsaved }: { r: PlannedRecord; base: string; ip: string; unsaved: boolean }) {
   const h = unsaved ? null : r.saved;
-  const b = h ? DNS_BADGE[h.dnsStatus] : { tone: 'gray' as const, label: 'Save first' };
+  const b = h ? dnsBadge(h.dnsStatus, h.certReady) : { tone: 'gray' as const, label: 'Save first' };
   const name = recordName(r.fqdn, base);
   return (
     <tr className="align-top" data-testid={`host-${r.role}`}>
@@ -375,7 +381,7 @@ function CheckDetail({ check }: { check: DnsCheckResult }) {
         <details key={r.role} className="rounded-lg border border-slate-200 p-3">
           <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm">
             <span className="font-mono">{r.fqdn}</span>
-            <Badge tone={DNS_BADGE[r.status].tone}>{DNS_BADGE[r.status].label}</Badge>
+            <Badge tone={dnsBadge(r.status, r.certReady).tone}>{dnsBadge(r.status, r.certReady).label}</Badge>
           </summary>
           <table className="mt-2 w-full text-xs">
             <thead className="text-left text-slate-500">
@@ -440,7 +446,8 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
   const [skippedApi, setSkippedApi] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const ready = admin?.dnsStatus === 'ok';
+  const ready = !!admin?.certReady;
+  const apiReady = !!(api_?.enabled && api_.certReady);
 
   async function activate(e: FormEvent) {
     e.preventDefault();
@@ -514,19 +521,19 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
 
       {!ready ? (
         <p className="mt-4 text-sm text-amber-800">
-          {admin?.fqdn ?? 'The admin hostname'} must point to this server (status "Points here") before a certificate can be issued. Run the DNS check above.
+          {admin?.fqdn ?? 'The admin hostname'} must point to this server before a certificate can be issued: "Points here", or "Propagating" once your domain's own name servers already answer with this server. Run the DNS check above.
         </p>
       ) : (
         <form onSubmit={activate} className="mt-4">
           <p className="mb-3 text-sm text-slate-600">
             Requests a certificate for <span className="font-mono">{admin!.fqdn}</span>
-            {api_?.enabled && api_.dnsStatus === 'ok' && (
+            {apiReady && (
               <>
                 {' '}
                 and <span className="font-mono">{api_.fqdn}</span>
               </>
             )}{' '}
-            over port 80 (HTTP-01), then serves the admin panel{api_?.enabled && api_.dnsStatus === 'ok' ? ' and the application API' : ''} on it. The panel stays
+            over port 80 (HTTP-01), then serves the admin panel{apiReady ? ' and the application API' : ''} on it. The panel stays
             reachable on the server IP.
           </p>
           <label className="mb-3 flex items-center gap-2 text-sm">

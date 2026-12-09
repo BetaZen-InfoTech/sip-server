@@ -47,6 +47,14 @@ export type HostStatus = 'ok' | 'missing' | 'wrong_ip' | 'proxied' | 'partial' |
 export interface HostVerdict {
   fqdn: string;
   status: HostStatus;
+  /**
+   * A certificate can be requested now: every resolver agrees ("ok"), or the domain's own name
+   * servers all answer exactly this server while some public caches still hold an old answer
+   * ("partial"). Let's Encrypt resolves through its own resolvers from the authoritative servers,
+   * so another provider's cache (often a cached "no record" from before the record existed, kept
+   * for the zone's negative TTL, 30 min on Cloudflare) does not affect validation.
+   */
+  certReady: boolean;
   /** Plain-language problems, most important first. */
   problems: string[];
   warnings: string[];
@@ -202,7 +210,12 @@ export function evaluateHost(fqdn: string, expectedIpv4: string, answers: Resolv
   const failed = answers.filter((a) => a.error);
   if (failed.length && usable.length) warnings.push(`No answer from ${failed.map((a) => `${a.resolver} (${a.error})`).join(', ')}.`);
   if (answers.some((a) => a.authoritative) && authoritative.length === 0) warnings.push('The domain\'s own name servers did not answer.');
-  return { fqdn, status, problems, warnings, answers };
+  const authoritativeCorrect = authoritative.length > 0 && authoritative.every((a) => a.a.length === 1 && a.a[0] === expectedIpv4);
+  const certReady = status === 'ok' || (status === 'partial' && authoritativeCorrect);
+  if (status === 'partial' && certReady) {
+    warnings.unshift('Your domain\'s own name servers already answer with this server, so the certificate can be issued now: Let\'s Encrypt asks them, not these caches.');
+  }
+  return { fqdn, status, certReady, problems, warnings, answers };
 }
 
 /** Full check of one name: public resolvers + authoritative servers. */

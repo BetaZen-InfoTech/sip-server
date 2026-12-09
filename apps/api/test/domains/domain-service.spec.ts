@@ -71,6 +71,38 @@ describe('DomainService', () => {
     expect(o.hosts.find((h) => h.role === 'sip-meta')).toMatchObject({ fqdn: 'wa-calls.example.org', enabled: true });
   });
 
+  it('certificate readiness is stored; changing the server address resets every verdict', async () => {
+    await svc.update({ baseDomain: 'example.com' }, 'owner');
+    records['sip-admin.example.com'] = IP;
+    records['sip-api.example.com'] = IP;
+    await svc.verify('owner');
+    let o = await svc.overview();
+    expect(o.hosts.filter((h) => h.enabled).map((h) => [h.role, h.dnsStatus, h.certReady])).toEqual([
+      ['sip-admin', 'ok', true],
+      ['sip-api', 'ok', true],
+    ]);
+    // Same domain, new public IP: the earlier "ok" no longer says anything about this address.
+    o = await svc.update({ baseDomain: 'example.com', publicIpv4: '93.184.216.40' }, 'owner');
+    expect(o.hosts.filter((h) => h.enabled).map((h) => [h.dnsStatus, h.certReady])).toEqual([
+      ['unknown', false],
+      ['unknown', false],
+    ]);
+    expect(await svc.verifiedHosts()).toEqual([]);
+    // Saving again with the same address keeps the verdicts.
+    await svc.update({ baseDomain: 'example.com', publicIpv4: '93.184.216.40' }, 'owner');
+    records['sip-admin.example.com'] = '93.184.216.40';
+    await svc.verify('owner');
+    await svc.update({ baseDomain: 'example.com', publicIpv4: '93.184.216.40' }, 'owner');
+    expect((await svc.verifiedHosts()).map((h) => h.role)).toEqual(['sip-admin']);
+  });
+
+  it('a host stored before cert_ready existed is ready only when fully verified', async () => {
+    await svc.update({ baseDomain: 'example.com' }, 'owner');
+    await db.col<{ _id: string }>('domain_hosts').updateOne({ _id: 'sip-admin' }, { $set: { dns_status: 'ok' }, $unset: { cert_ready: '' } });
+    await db.col<{ _id: string }>('domain_hosts').updateOne({ _id: 'sip-api' }, { $set: { dns_status: 'partial' }, $unset: { cert_ready: '' } });
+    expect((await svc.verifiedHosts()).map((h) => h.role)).toEqual(['sip-admin']);
+  });
+
   it('rejects invalid input: bad domain, private IP override, duplicate hostnames', async () => {
     await expect(svc.update({ baseDomain: 'not a domain' }, 'o')).rejects.toMatchObject({ code: 'invalid_domain' });
     await expect(svc.update({ baseDomain: 'example.com', publicIpv4: '192.168.1.10' }, 'o')).rejects.toMatchObject({ code: 'invalid_ip' });

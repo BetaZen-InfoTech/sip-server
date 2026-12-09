@@ -2,7 +2,18 @@
 
 All notable changes to this project. Dates are UTC.
 
-## [Unreleased]
+## [0.4.2] - 2026-12-09
+
+### Fixed
+- **Certificate blocked for up to 30 minutes after creating the DNS records.** Issuing required
+  "Points here" from every public resolver, but a resolver that looked the name up before the
+  record existed keeps "no record" for the zone's negative TTL (30 min on Cloudflare), so a correct
+  setup showed "Propagating" and the certificate form stayed locked. Readiness now follows what
+  Let's Encrypt itself uses: when every authoritative name server already returns this server, the
+  host is "Propagating · certificate OK" and the certificate can be issued (API gate and panel).
+  Found on the real domain: OpenDNS/Quad9 still cached "no record" while the zone was correct.
+- Changing the server's public IPv4 override kept the earlier "Points here" verdicts, so a
+  certificate could be requested on a check made for another address. Every verdict now resets.
 
 ### Added
 - **CAA check in "Check DNS now".** When CAA records on a hostname or any parent (RFC 8659: the
