@@ -130,10 +130,15 @@ op_web_apply() {
   systemctl reload nginx
   say "nginx: https://$admin/ serves the admin panel"
   [ "$api" = - ] || say "nginx: https://$api/v1/ serves the application API"
-  # Verify through nginx itself with SNI, as a browser would.
+  # Verify through nginx itself with SNI, as a browser would. A reload returns before the new
+  # workers take over, so allow a few seconds.
   for h in "$admin" $( [ "$api" = - ] || echo "$api" ); do
-    local served
-    served="$(echo | openssl s_client -connect 127.0.0.1:443 -servername "$h" 2>/dev/null | openssl x509 -noout -checkhost "$h" 2>/dev/null || true)"
+    local served="" i
+    for i in $(seq 1 15); do
+      served="$(echo | timeout 5 openssl s_client -connect 127.0.0.1:443 -servername "$h" 2>/dev/null | openssl x509 -noout -checkhost "$h" 2>/dev/null || true)"
+      grep -q 'does match' <<<"$served" && break
+      sleep 1
+    done
     grep -q 'does match' <<<"$served" && say "TLS check OK: $h presents its certificate" || die "TLS check failed for $h"
   done
 }
