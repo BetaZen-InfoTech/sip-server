@@ -287,6 +287,10 @@ test.describe.serial('owner admin panel', () => {
 
     await page.getByRole('link', { name: 'Domains & SSL' }).click();
     await expect(page.getByRole('heading', { name: 'Domains & SSL' })).toBeVisible();
+    // Before any domain is typed, the records are already listed: Name and Content do not depend on it.
+    await expect(page.getByTestId('host-sip-admin')).toContainText('sip-admin.<your-domain>');
+    await expect(page.getByTestId('host-sip-api')).toContainText('DNS only');
+    await expect(page.getByTestId('dns-records-unsaved')).toContainText('Type and Save your domain');
     await page.getByLabel('Base domain').fill('Example.com');
     await page.getByLabel('Public IPv4 override (optional)').fill('203.0.114.10');
     // The records to create show while typing, before saving: type, name, content, TTL, proxy status.

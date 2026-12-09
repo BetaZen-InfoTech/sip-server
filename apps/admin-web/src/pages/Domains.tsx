@@ -22,6 +22,8 @@ function recordName(fqdn: string, base: string | null): string {
 const RECORD_TTL = 300;
 const DOMAIN_SHAPE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const IPV4_SHAPE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+/** Shown in full hostnames until a valid base domain is typed. */
+const PLACEHOLDER_BASE = '<your-domain>';
 
 /** One A record the owner has to create, built from what is typed in step 1 (saved or not). */
 interface PlannedRecord {
@@ -134,20 +136,21 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
     }
   }
 
-  // The record list follows the form as it is typed, so the owner sees what to create before saving.
+  // The record list is always shown and follows the form as it is typed. Name (sip-admin, ...) and Content (the IP)
+  // do not depend on the domain, so the owner sees what to create even before a domain is entered.
   const typedBase = base.trim().toLowerCase().replace(/\.$/, '');
   const baseOk = DOMAIN_SHAPE.test(typedBase);
+  const shownBase = baseOk ? typedBase : PLACEHOLDER_BASE;
   const typedIp = ipOverride.trim();
   const ip = (IPV4_SHAPE.test(typedIp) ? typedIp : null) ?? data?.publicIpv4.detected[0] ?? data?.publicIpv4.effective ?? '<server IP>';
-  const records: PlannedRecord[] =
-    data && baseOk
-      ? data.hosts
-          .filter((h) => hostEdits[h.role]?.enabled ?? h.enabled)
-          .map((h) => {
-            const fqdn = plannedFqdn(h, hostEdits[h.role]?.fqdn ?? '', data.baseDomain, typedBase);
-            return { role: h.role, title: h.title, ports: h.ports, fqdn, saved: h.enabled && h.fqdn === fqdn ? h : null };
-          })
-      : [];
+  const records: PlannedRecord[] = data
+    ? data.hosts
+        .filter((h) => hostEdits[h.role]?.enabled ?? h.enabled)
+        .map((h) => {
+          const fqdn = plannedFqdn(h, hostEdits[h.role]?.fqdn ?? '', data.baseDomain, shownBase);
+          return { role: h.role, title: h.title, ports: h.ports, fqdn, saved: baseOk && h.enabled && h.fqdn === fqdn ? h : null };
+        })
+    : [];
   const savedKey = (data?.hosts ?? [])
     .filter((h) => h.enabled && h.fqdn)
     .map((h) => `${h.role}=${h.fqdn}`)
@@ -232,62 +235,62 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
           </section>
 
           {/* ------------------------------------------------------------- step 2 */}
-          {(data.baseDomain || records.length > 0) && (
-            <section className="card p-5" data-testid="dns-records">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-medium">2. Create these DNS records at your DNS provider</h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    One record per row, exactly as shown. On Cloudflare every one must be <strong>DNS only (grey cloud)</strong>. Do not create AAAA
-                    records, and leave your website and email (MX) records unchanged.
-                  </p>
-                </div>
-                {!unsaved && (
-                  <div className="flex flex-wrap gap-2">
-                    <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=bind" download>
-                      BIND zone
-                    </a>
-                    <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=csv" download>
-                      CSV
-                    </a>
-                    <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=json" download>
-                      JSON
-                    </a>
-                  </div>
-                )}
-              </div>
-              {unsaved && (
-                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="dns-records-unsaved">
-                  {records.length
-                    ? 'Preview of what you typed above: click Save in step 1 first, then create these records.'
-                    : 'Enter a valid base domain (for example betazeninfotech.com) and tick at least one role to see the records.'}
+          <section className="card p-5" data-testid="dns-records">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-medium">2. Create these DNS records at your DNS provider</h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  One record per row, exactly as shown. On Cloudflare every one must be <strong>DNS only (grey cloud)</strong>. Do not create AAAA
+                  records, and leave your website and email (MX) records unchanged.
                 </p>
-              )}
-              {records.length > 0 && (
-                <div className="mt-4 overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="border-b border-slate-200 text-left text-xs text-slate-500">
-                      <tr>
-                        <th className="py-2 pr-3">Type</th>
-                        <th className="py-2 pr-3">Name</th>
-                        <th className="py-2 pr-3">Content (IPv4 address)</th>
-                        <th className="py-2 pr-3">TTL</th>
-                        <th className="py-2 pr-3">Proxy status</th>
-                        <th className="py-2 pr-3">Used for</th>
-                        <th className="py-2">DNS status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {records.map((r) => (
-                        <HostRow key={r.role} r={r} base={typedBase} ip={ip} unsaved={unsaved} />
-                      ))}
-                    </tbody>
-                  </table>
+              </div>
+              {!unsaved && (
+                <div className="flex flex-wrap gap-2">
+                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=bind" download>
+                    BIND zone
+                  </a>
+                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=csv" download>
+                    CSV
+                  </a>
+                  <a className="btn btn-secondary" href="/admin/v1/domains/zone?format=json" download>
+                    JSON
+                  </a>
                 </div>
               )}
-              <ProviderHelp />
-            </section>
-          )}
+            </div>
+            {unsaved && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="dns-records-unsaved">
+                {!records.length
+                  ? 'Tick at least one role in step 1 (Customise hostnames) to see the records.'
+                  : baseOk
+                    ? 'Preview of what you typed above: click Save in step 1 first, then create these records.'
+                    : 'Type and Save your domain in step 1 (for example betazeninfotech.com). Name, Content, TTL and Proxy status below are already what you enter at your DNS provider.'}
+              </p>
+            )}
+            {records.length > 0 && (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-slate-200 text-left text-xs text-slate-500">
+                    <tr>
+                      <th className="py-2 pr-3">Type</th>
+                      <th className="py-2 pr-3">Name</th>
+                      <th className="py-2 pr-3">Content (IPv4 address)</th>
+                      <th className="py-2 pr-3">TTL</th>
+                      <th className="py-2 pr-3">Proxy status</th>
+                      <th className="py-2 pr-3">Used for</th>
+                      <th className="py-2">DNS status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {records.map((r) => (
+                      <HostRow key={r.role} r={r} base={shownBase} ip={ip} unsaved={unsaved} />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <ProviderHelp />
+          </section>
 
           {/* ------------------------------------------------------------- step 3 */}
           {data.baseDomain && (

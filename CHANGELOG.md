@@ -4,9 +4,16 @@ All notable changes to this project. Dates are UTC.
 
 ## [Unreleased]
 
+### Added
+- **CAA check in "Check DNS now".** When CAA records on a hostname or any parent (RFC 8659: the
+  closest one decides) allow only other certificate authorities, the row warns that Let's Encrypt
+  will refuse the certificate and names the record to add (`<name> CAA 0 issue "letsencrypt.org"`).
+  Tested against real DNS (a CAA-restricted domain is flagged; parsing of Node's CAA answers).
+
 ### Changed
-- **Domains & SSL: the DNS records to create are shown while typing**, before Save, as a preview
-  (marked "Save first"). The table uses the DNS provider's own fields: Type (A), Name (with the full
+- **Domains & SSL: the DNS records to create are always listed**, even before a domain is entered
+  (Name and Content do not depend on it; the full name shows `<your-domain>` until one is typed),
+  and follow the form while typing, marked "Save first" until saved. The table uses the DNS provider's own fields: Type (A), Name (with the full
   hostname below), Content (the server's IPv4), TTL (300, "Auto" on Cloudflare) and Proxy status
   (DNS only, grey cloud), with copy buttons for Name and Content. The base-domain placeholder no
   longer looks like a filled-in value.

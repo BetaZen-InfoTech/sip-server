@@ -1,4 +1,4 @@
-import { checkHost, evaluateHost, isCloudflareIp, realDns, type DnsTransport, type ResolverAnswer } from '../../src/domains/dns-check';
+import { checkHost, evaluateHost, isCloudflareIp, letsEncryptCaaProblem, realDns, type CaaRecord, type DnsTransport, type ResolverAnswer } from '../../src/domains/dns-check';
 import { normalizeDomain } from '../../src/domains/domain-roles';
 import { isPublicIpv4 } from '../../src/domains/public-ip';
 
@@ -87,6 +87,48 @@ describe('DNS verification (blueprint §6)', () => {
     expect(v.warnings.join(' ')).toMatch(/Q9 \(timeout\)/);
   });
 
+  describe('CAA (Let\'s Encrypt allowed?)', () => {
+    const withCaa = (caa: Record<string, CaaRecord[]>): DnsTransport => ({
+      ...fakeDns({ '*|A|sip-admin.example.com': [IP] }),
+      async caa(_server, name) {
+        const v = caa[name];
+        if (!v) throw Object.assign(new Error('nodata'), { code: 'ENODATA' });
+        return v;
+      },
+    });
+    const issue = (value: string): CaaRecord => ({ tag: 'issue', value, critical: false });
+
+    it('no CAA anywhere: no warning', async () => {
+      expect(await letsEncryptCaaProblem(withCaa({}), 'sip-admin.example.com')).toBeNull();
+    });
+
+    it('the apex allows only another CA: warns with the record to add', async () => {
+      const dns = withCaa({ 'example.com': [issue('digicert.com'), { tag: 'iodef', value: 'mailto:x@example.com', critical: false }] });
+      const p = await letsEncryptCaaProblem(dns, 'sip-admin.example.com');
+      expect(p).toContain('digicert.com');
+      expect(p).toContain('example.com  CAA  0 issue "letsencrypt.org"');
+      const v = await checkHost('sip-admin.example.com', IP, dns, { resolvers: [{ name: 'R1', ip: '1.1.1.1' }] });
+      expect(v.status).toBe('ok'); // DNS points here; the CAA problem is a warning for the certificate step
+      expect(v.warnings[0]).toMatch(/Let's Encrypt will refuse/);
+    });
+
+    it('allowed with parameters, or only iodef/issuewild present: no warning', async () => {
+      expect(await letsEncryptCaaProblem(withCaa({ 'example.com': [issue('digicert.com'), issue('letsencrypt.org; validationmethods=http-01')] }), 'sip-admin.example.com')).toBeNull();
+      expect(await letsEncryptCaaProblem(withCaa({ 'example.com': [{ tag: 'issuewild', value: ';', critical: false }] }), 'sip-admin.example.com')).toBeNull();
+    });
+
+    it('the closest name decides (hostname CAA overrides the apex)', async () => {
+      const dns = withCaa({ 'sip-admin.example.com': [issue('letsencrypt.org')], 'example.com': [issue(';')] });
+      expect(await letsEncryptCaaProblem(dns, 'sip-admin.example.com')).toBeNull();
+      expect(await letsEncryptCaaProblem(dns, 'sip-api.example.com')).toMatch(/\(no CA\)|;/);
+    });
+
+    it('a failed lookup does not block (the certificate step reports the real reason)', async () => {
+      const dns: DnsTransport = { ...fakeDns({}), caa: async () => Promise.reject(Object.assign(new Error('t'), { code: 'ETIMEOUT' })) };
+      expect(await letsEncryptCaaProblem(dns, 'sip-admin.example.com')).toBeNull();
+    });
+  });
+
   it('recognises Cloudflare ranges and public addresses', () => {
     expect(isCloudflareIp('104.16.1.1')).toBe(true);
     expect(isCloudflareIp('2606:4700::1')).toBe(true);
@@ -105,5 +147,11 @@ describe('DNS verification (blueprint §6)', () => {
     const v = await checkHost(`sip-admin.${IP.replaceAll('.', '-')}.sslip.io`, IP, realDns);
     expect(v.status).toBe('ok');
     expect(v.answers.filter((a) => a.authoritative).length).toBeGreaterThan(0);
+  }, 30_000);
+
+  (process.env.BZ_LIVE_DNS === '1' ? it : it.skip)('live: real CAA lookups (a domain restricted to other CAs is flagged)', async () => {
+    // google.com publishes CAA "issue pki.goog" only.
+    expect(await letsEncryptCaaProblem(realDns, 'www.google.com')).toMatch(/pki\.goog/);
+    expect(await letsEncryptCaaProblem(realDns, `sip-admin.${IP.replaceAll('.', '-')}.sslip.io`)).toBeNull();
   }, 30_000);
 });

@@ -53,9 +53,18 @@ export interface HostVerdict {
   answers: ResolverAnswer[];
 }
 
+/** One CAA record (RFC 8659): which certificate authorities may issue for a name. */
+export interface CaaRecord {
+  tag: string;
+  value: string;
+  critical: boolean;
+}
+
 /** The transport a check uses; the default talks real DNS (UDP/TCP 53). */
 export interface DnsTransport {
   query(server: string, name: string, type: 'A' | 'AAAA' | 'NS'): Promise<string[]>;
+  /** CAA records of exactly this name. Optional: without it the CAA check is skipped. */
+  caa?(server: string, name: string): Promise<CaaRecord[]>;
 }
 
 function classify(err: unknown): ResolverAnswer['error'] | 'empty' {
@@ -75,7 +84,43 @@ export const realDns: DnsTransport = {
     if (type === 'AAAA') return r.resolve6(name);
     return r.resolveNs(name);
   },
+  async caa(server, name) {
+    const r = new Resolver({ timeout: 2500, tries: 2 });
+    r.setServers([server]);
+    // Node returns e.g. { critical: 0, type: 'CAA', issue: 'pki.goog' }: the tag is the key that is neither of the two.
+    return (await r.resolveCaa(name)).map((rec) => {
+      const { critical, type: _type, ...rest } = rec as unknown as Record<string, unknown>;
+      const [tag = '', value = ''] = Object.entries(rest)[0] ?? [];
+      return { tag, value: String(value), critical: Boolean(critical) };
+    });
+  },
 };
+
+/**
+ * Let's Encrypt is refused when CAA records exist for the name and none allows it. RFC 8659: the
+ * closest name with a CAA set decides (the hostname, then each parent up to the zone apex). An
+ * unanswered lookup is not treated as a block; the certificate request then reports the real reason.
+ */
+export async function letsEncryptCaaProblem(dns: DnsTransport, fqdn: string, via = PUBLIC_RESOLVERS[0]!.ip): Promise<string | null> {
+  if (!dns.caa) return null;
+  const labels = fqdn.split('.');
+  for (let i = 0; i < labels.length - 1; i++) {
+    const name = labels.slice(i).join('.');
+    let set: CaaRecord[];
+    try {
+      set = await dns.caa(via, name);
+    } catch (err) {
+      if (classify(err) === 'empty') continue;
+      return null;
+    }
+    if (!set.length) continue;
+    const issue = set.filter((r) => r.tag.toLowerCase() === 'issue');
+    if (!issue.length) return null; // only iodef / issuewild: ordinary certificates are not restricted
+    if (issue.some((r) => r.value.split(';')[0]!.trim().toLowerCase() === 'letsencrypt.org')) return null;
+    return `CAA records on ${name} allow only ${issue.map((r) => r.value || '(no CA)').join(', ')}, so Let's Encrypt will refuse the certificate. Add a CAA record: ${name}  CAA  0 issue "letsencrypt.org".`;
+  }
+  return null;
+}
 
 async function ask(dns: DnsTransport, server: string, name: string, type: 'A' | 'AAAA'): Promise<{ ips: string[]; error?: ResolverAnswer['error'] }> {
   try {
@@ -162,13 +207,19 @@ export function evaluateHost(fqdn: string, expectedIpv4: string, answers: Resolv
 
 /** Full check of one name: public resolvers + authoritative servers. */
 export async function checkHost(fqdn: string, expectedIpv4: string, dns: DnsTransport = realDns, opts: { ipv6?: string | null; resolvers?: readonly ResolverSpec[] } = {}): Promise<HostVerdict> {
-  const auth = await authoritativeServers(dns, fqdn).catch(() => []);
-  const targets = [...(opts.resolvers ?? PUBLIC_RESOLVERS).map((r) => ({ ...r, authoritative: false })), ...auth.map((r) => ({ ...r, authoritative: true }))];
+  const resolvers = opts.resolvers ?? PUBLIC_RESOLVERS;
+  const [auth, caa] = await Promise.all([
+    authoritativeServers(dns, fqdn).catch(() => []),
+    letsEncryptCaaProblem(dns, fqdn, resolvers[0]?.ip).catch(() => null),
+  ]);
+  const targets = [...resolvers.map((r) => ({ ...r, authoritative: false })), ...auth.map((r) => ({ ...r, authoritative: true }))];
   const answers = await Promise.all(
     targets.map(async (t): Promise<ResolverAnswer> => {
       const [a, aaaa] = await Promise.all([ask(dns, t.ip, fqdn, 'A'), ask(dns, t.ip, fqdn, 'AAAA')]);
       return { resolver: t.name, authoritative: t.authoritative, a: a.ips, aaaa: aaaa.ips, ...(a.error ? { error: a.error } : {}) };
     }),
   );
-  return evaluateHost(fqdn, expectedIpv4, answers, opts);
+  const verdict = evaluateHost(fqdn, expectedIpv4, answers, opts);
+  if (caa) verdict.warnings.unshift(caa);
+  return verdict;
 }
