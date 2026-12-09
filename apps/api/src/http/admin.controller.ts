@@ -1,10 +1,12 @@
 import { Controller, Get, HttpCode, Inject, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Filter } from 'mongodb';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
+import type { AuditDoc } from '../security/audit-log';
 import { setupStatus } from '../system/setup-status';
-import { ariStatus, diskUsage, hostFacts, serviceStates, tlsCertInfo } from '../system/system-info';
+import { ariStatus, diskUsage, hostFacts, managedServices, serviceStates, tlsCertInfo } from '../system/system-info';
 import { ApiError, metaOf, type AppRequest } from './http-support';
 import { OwnerSessionGuard } from './owner-session.guard';
 import { APP_CONTEXT } from './tokens';
@@ -46,11 +48,11 @@ export class AdminController {
 
   @Get('system/overview')
   async overview() {
-    const [services, ari, disk, dbNow] = await Promise.all([
-      serviceStates(),
+    const [services, ari, disk, db] = await Promise.all([
+      serviceStates(managedServices(this.ctx.config)),
       ariStatus(this.ctx.config.BETAZEN_RUNTIME_ENV_FILE),
       diskUsage('/'),
-      this.ctx.db.query<{ version: string }>('SELECT version() AS version'),
+      this.ctx.store.info().catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) })),
     ]);
     return {
       controller: { version: APP_VERSION, nodeId: this.ctx.config.BETAZEN_NODE_ID },
@@ -58,7 +60,19 @@ export class AdminController {
       disk,
       services,
       asterisk: ari,
-      database: { version: dbNow.rows[0]?.version.split(' ').slice(0, 2).join(' ') ?? null },
+      database:
+        'error' in db
+          ? { engine: 'MongoDB', mode: this.ctx.config.BETAZEN_MONGODB_MODE, reachable: false, error: db.error }
+          : {
+              engine: 'MongoDB',
+              version: `MongoDB ${db.version}`,
+              mode: this.ctx.config.BETAZEN_MONGODB_MODE,
+              reachable: true,
+              replicaSet: db.replicaSet,
+              transactions: db.transactions,
+              host: db.host,
+              tls: db.tls,
+            },
       tls: tlsCertInfo(this.ctx.config.BETAZEN_TLS_CERT_FILE, this.ctx.now()),
       generatedAt: this.ctx.now().toISOString(),
     };
@@ -72,40 +86,17 @@ export class AdminController {
   @Get('audit')
   async audit(@Query() query: Record<string, unknown>) {
     const q = AuditQuery.parse(query);
-    const where: string[] = [];
-    const params: unknown[] = [];
-    if (q.beforeId) {
-      params.push(q.beforeId);
-      where.push(`id < $${params.length}`);
-    }
-    if (q.action) {
-      params.push(`${q.action}%`);
-      where.push(`action LIKE $${params.length}`);
-    }
-    if (q.result) {
-      params.push(q.result);
-      where.push(`result = $${params.length}`);
-    }
-    params.push(q.limit);
-    const r = await this.ctx.db.query<{
-      id: string;
-      occurred_at: Date;
-      actor_type: string;
-      actor_id: string | null;
-      action: string;
-      target_type: string | null;
-      target_id: string | null;
-      result: string;
-      ip: string | null;
-      request_id: string | null;
-      details: unknown;
-    }>(
-      `SELECT id, occurred_at, actor_type, actor_id, action, target_type, target_id, result, ip, request_id, details
-         FROM audit_logs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT $${params.length}`,
-      params,
-    );
-    const entries = r.rows.map((row) => ({
-      id: Number(row.id),
+    const filter: Filter<AuditDoc> = {};
+    if (q.beforeId) filter._id = { $lt: q.beforeId };
+    // The pattern is validated above ([a-z0-9_.]), so only '.' needs escaping for a prefix match.
+    if (q.action) filter.action = { $regex: `^${q.action.replace(/\./g, '\\.')}` };
+    if (q.result) filter.result = q.result;
+    const rows = await this.ctx.store
+      .col<AuditDoc>('audit_logs')
+      .find(filter, { sort: { _id: -1 }, limit: q.limit, projection: { prev_hash: 0, hash: 0 } })
+      .toArray();
+    const entries = rows.map((row) => ({
+      id: Number(row._id),
       occurredAt: new Date(row.occurred_at).toISOString(),
       actorType: row.actor_type,
       actorId: row.actor_id,
@@ -128,26 +119,11 @@ export class AdminController {
 
   @Get('sessions')
   async sessions(@Req() req: AppRequest) {
-    const r = await this.ctx.db.query<{
-      id: string;
-      created_at: Date;
-      last_seen_at: Date;
-      idle_timeout_sec: number;
-      absolute_expires_at: Date;
-      ip: string | null;
-      user_agent: string | null;
-    }>(
-      `SELECT id, created_at, last_seen_at, idle_timeout_sec, absolute_expires_at, ip, user_agent
-         FROM admin_sessions
-        WHERE revoked_at IS NULL AND owner_id = $1 AND absolute_expires_at > $2
-          AND last_seen_at + make_interval(secs => idle_timeout_sec) > $2
-        ORDER BY last_seen_at DESC`,
-      [req.ownerSession!.ownerId, this.ctx.now()],
-    );
+    const rows = await this.ctx.auth.listSessions(req.ownerSession!.ownerId);
     return {
-      sessions: r.rows.map((s) => ({
-        id: s.id,
-        current: s.id === req.ownerSession!.sessionId,
+      sessions: rows.map((s) => ({
+        id: s._id,
+        current: s._id === req.ownerSession!.sessionId,
         createdAt: new Date(s.created_at).toISOString(),
         lastSeenAt: new Date(s.last_seen_at).toISOString(),
         absoluteExpiresAt: new Date(s.absolute_expires_at).toISOString(),
@@ -162,11 +138,7 @@ export class AdminController {
   @HttpCode(200)
   async revoke(@Param('id') id: string, @Req() req: AppRequest) {
     if (!UUID.test(id)) throw new ApiError(404, 'not_found', 'session not found');
-    const own = await this.ctx.db.query('SELECT id FROM admin_sessions WHERE id = $1 AND owner_id = $2 AND revoked_at IS NULL', [
-      id,
-      req.ownerSession!.ownerId,
-    ]);
-    if (own.rows.length === 0) throw new ApiError(404, 'not_found', 'session not found');
+    if (!(await this.ctx.auth.sessionBelongsTo(id, req.ownerSession!.ownerId))) throw new ApiError(404, 'not_found', 'session not found');
     await this.ctx.auth.revokeSession(id, id === req.ownerSession!.sessionId ? 'logout' : 'revoked_by_owner', metaOf(req));
     return { ok: true };
   }

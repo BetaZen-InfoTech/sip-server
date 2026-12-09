@@ -1,8 +1,7 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
 import type { AppConfig } from './config';
-import { PgDb, type Db } from './database/db';
+import { MongoStore, type Store } from './database/mongo';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
 import { SecretVault, deriveKey, loadKeyringFile, parseKeyring, generateKeyringJson, type MasterKeyring } from './security/secret-vault';
@@ -10,7 +9,7 @@ import { SecretVault, deriveKey, loadKeyringFile, parseKeyring, generateKeyringJ
 /** Everything the HTTP layer and the CLI need, built once per process. */
 export interface AppContext {
   config: AppConfig;
-  db: Db;
+  store: Store;
   keyring: MasterKeyring;
   vault: SecretVault;
   audit: AuditLog;
@@ -29,19 +28,15 @@ export class SmtpNotConfiguredMailer implements Mailer {
   }
 }
 
-export function defaultMigrationsDir(): string {
-  // dist/app-context.js → ../../.. = release root (also works from src/ under ts-node/jest).
-  const candidates = [join(__dirname, '..', '..', '..', 'database', 'migrations'), join(process.cwd(), 'database', 'migrations')];
-  return candidates.find((c) => existsSync(c)) ?? candidates[0]!;
-}
-
-async function openDb(config: AppConfig): Promise<Db> {
-  if (config.BETAZEN_DEV_PGLITE_DIR) {
+/** Opens the configured database. `admin` selects the schema-owner connection (installer only). */
+export async function openStore(config: AppConfig, opts: { admin?: boolean } = {}): Promise<Store> {
+  if (config.BETAZEN_DEV_MONGODB) {
     // Development-only path, refused in production by loadConfig().
-    const { openDevPglite } = await import('./database/dev-pglite');
-    return openDevPglite(config.BETAZEN_DEV_PGLITE_DIR);
+    const { openDevMongo } = await import('./database/dev-mongo');
+    return openDevMongo();
   }
-  return new PgDb({ connectionString: config.DATABASE_URL });
+  const uri = opts.admin ? (config.MONGODB_ADMIN_URI ?? config.MONGODB_URI) : config.MONGODB_URI;
+  return MongoStore.connect(uri!);
 }
 
 async function loadKeyring(config: AppConfig): Promise<MasterKeyring> {
@@ -54,16 +49,16 @@ async function loadKeyring(config: AppConfig): Promise<MasterKeyring> {
 
 export async function createAppContext(
   config: AppConfig,
-  opts: { db?: Db; keyring?: MasterKeyring; mailer?: Mailer; now?: () => Date } = {},
+  opts: { store?: Store; admin?: boolean; keyring?: MasterKeyring; mailer?: Mailer; now?: () => Date } = {},
 ): Promise<AppContext> {
   const now = opts.now ?? (() => new Date());
-  const db = opts.db ?? (await openDb(config));
+  const store = opts.store ?? (await openStore(config, { admin: opts.admin }));
   const keyring = opts.keyring ?? (await loadKeyring(config));
-  const vault = new SecretVault(db, keyring);
-  const audit = new AuditLog(db, now);
-  const throttle = new LoginThrottle(db, now);
+  const vault = new SecretVault(store, keyring);
+  const audit = new AuditLog(store, now);
+  const throttle = new LoginThrottle(store, now);
   const auth = new OwnerAuthService(
-    db,
+    store,
     vault,
     audit,
     throttle,
@@ -71,5 +66,5 @@ export async function createAppContext(
     { otpHmacKey: deriveKey(keyring, 'email-otp-hmac'), recoveryHmacKey: deriveKey(keyring, 'recovery-code-hmac') },
     now,
   );
-  return { config, db, keyring, vault, audit, throttle, auth, now };
+  return { config, store, keyring, vault, audit, throttle, auth, now };
 }

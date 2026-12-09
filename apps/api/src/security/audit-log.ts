@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Db, Queryable } from '../database/db';
+import type { Store, Tx } from '../database/mongo';
 
 /** Append-only, hash-chained audit log (SEC-12). */
 
@@ -19,7 +19,7 @@ export interface AuditEntry {
 }
 
 export const GENESIS_HASH = 'GENESIS';
-const AUDIT_LOCK_KEY = 7_340_002;
+export const AUDIT_HEAD_ID = 'audit_chain_head';
 
 const SENSITIVE_KEY = /pass(word|phrase)?|secret|token|otp|private[_-]?key|authorization|cookie|api[_-]?key|credential|signature/i;
 /** Short generic names that are only sensitive as whole keys (so `statusCode` stays visible). */
@@ -71,22 +71,52 @@ export function chainHash(prevHash: string, row: HashInput): string {
   return createHash('sha256').update(`${prevHash}\n${body}`, 'utf8').digest('hex');
 }
 
+/** Stored audit document (snake_case, `_id` = position in the chain). */
+export interface AuditDoc {
+  _id: number;
+  occurred_at: Date;
+  actor_type: string;
+  actor_id: string | null;
+  action: string;
+  target_type: string | null;
+  target_id: string | null;
+  result: string;
+  ip: string | null;
+  request_id: string | null;
+  details: Record<string, unknown>;
+  prev_hash: string;
+  hash: string;
+}
+
+interface ChainHead {
+  _id: string;
+  seq: number;
+  hash: string;
+}
+
 export class AuditLog {
   constructor(
-    private readonly db: Db,
+    private readonly store: Store,
     private readonly now: () => Date = () => new Date(),
   ) {}
 
   /**
-   * Appends one entry. Pass the caller's transaction so the audit row commits atomically with
-   * the action it describes; appends are serialized so the chain cannot fork.
+   * Appends one entry. Pass the caller's transaction so the entry commits atomically with the
+   * action it describes. Every append updates the chain-head document inside the transaction, so
+   * concurrent appends conflict and are retried instead of forking the chain.
    */
-  async append(entry: AuditEntry, tx?: Queryable): Promise<{ id: number; hash: string }> {
-    const run = async (q: Queryable) => {
-      await q.query('SELECT pg_advisory_xact_lock($1)', [AUDIT_LOCK_KEY]);
-      const last = await q.query<{ hash: string }>('SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1');
-      const prevHash = last.rows[0]?.hash ?? GENESIS_HASH;
-      // Millisecond precision so the value round-trips exactly through timestamptz.
+  async append(entry: AuditEntry, tx?: Tx): Promise<{ id: number; hash: string }> {
+    const run = async (session: Tx) => {
+      const heads = this.store.col<ChainHead>('counters');
+      // The write takes the document lock first; read the previous head from its pre-image.
+      const before = await heads.findOneAndUpdate(
+        { _id: AUDIT_HEAD_ID },
+        { $inc: { seq: 1 } },
+        { upsert: true, returnDocument: 'before', session },
+      );
+      const prevHash = before?.hash ?? GENESIS_HASH;
+      const seq = (before?.seq ?? 0) + 1;
+      // Millisecond precision so the value round-trips exactly through BSON dates.
       const occurredAt = new Date(Math.floor(this.now().getTime()));
       const row: HashInput = {
         occurredAt,
@@ -101,48 +131,41 @@ export class AuditLog {
         details: redact(entry.details ?? {}),
       };
       const hash = chainHash(prevHash, row);
-      const r = await q.query<{ id: string }>(
-        `INSERT INTO audit_logs (occurred_at, actor_type, actor_id, action, target_type, target_id, result, ip, request_id, details, prev_hash, hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
-        [
-          row.occurredAt,
-          row.actorType,
-          row.actorId,
-          row.action,
-          row.targetType,
-          row.targetId,
-          row.result,
-          row.ip,
-          row.requestId,
-          JSON.stringify(row.details),
-          prevHash,
+      await this.store.col<AuditDoc>('audit_logs').insertOne(
+        {
+          _id: seq,
+          occurred_at: row.occurredAt,
+          actor_type: row.actorType,
+          actor_id: row.actorId,
+          action: row.action,
+          target_type: row.targetType,
+          target_id: row.targetId,
+          result: row.result,
+          ip: row.ip,
+          request_id: row.requestId,
+          details: row.details as Record<string, unknown>,
+          prev_hash: prevHash,
           hash,
-        ],
+        },
+        { session },
       );
-      return { id: Number(r.rows[0]!.id), hash };
+      await heads.updateOne({ _id: AUDIT_HEAD_ID }, { $set: { hash } }, { session });
+      return { id: seq, hash };
     };
-    return tx ? run(tx) : this.db.transaction(run);
+    return tx ? run(tx) : this.store.transaction(run);
   }
 
-  /** Recomputes the whole chain. Detects edited, deleted or reordered rows. */
+  /**
+   * Recomputes the whole chain. Detects edited, deleted, inserted or reordered entries, and a
+   * truncated tail (the chain head remembers the last position and hash).
+   */
   async verifyChain(): Promise<{ ok: boolean; checked: number; brokenAtId?: number }> {
-    const r = await this.db.query<{
-      id: string;
-      occurred_at: Date;
-      actor_type: string;
-      actor_id: string | null;
-      action: string;
-      target_type: string | null;
-      target_id: string | null;
-      result: string;
-      ip: string | null;
-      request_id: string | null;
-      details: unknown;
-      prev_hash: string;
-      hash: string;
-    }>('SELECT * FROM audit_logs ORDER BY id');
     let prev = GENESIS_HASH;
-    for (const row of r.rows) {
+    let expectedId = 1;
+    let checked = 0;
+    const cursor = this.store.col<AuditDoc>('audit_logs').find({}, { sort: { _id: 1 } });
+    for await (const row of cursor) {
+      checked++;
       const expected = chainHash(prev, {
         occurredAt: new Date(row.occurred_at),
         actorType: row.actor_type,
@@ -155,11 +178,18 @@ export class AuditLog {
         requestId: row.request_id,
         details: row.details,
       });
-      if (row.prev_hash !== prev || row.hash !== expected) {
-        return { ok: false, checked: r.rows.length, brokenAtId: Number(row.id) };
+      if (row._id !== expectedId || row.prev_hash !== prev || row.hash !== expected) {
+        await cursor.close();
+        return { ok: false, checked, brokenAtId: Number(row._id) };
       }
       prev = row.hash;
+      expectedId++;
     }
-    return { ok: true, checked: r.rows.length };
+    const head = await this.store.col<ChainHead>('counters').findOne({ _id: AUDIT_HEAD_ID });
+    if ((head?.seq ?? 0) !== checked || (head?.hash ?? GENESIS_HASH) !== prev) {
+      // Entries were removed from the end (or the head was tampered with).
+      return { ok: false, checked, brokenAtId: checked + 1 };
+    }
+    return { ok: true, checked };
   }
 }

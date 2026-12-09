@@ -1,5 +1,5 @@
-import { randomInt } from 'node:crypto';
-import type { Db, Queryable } from '../database/db';
+import { randomInt, randomUUID } from 'node:crypto';
+import { inTx, type Store, type Tx } from '../database/mongo';
 import { AuditLog } from '../security/audit-log';
 import { hmacSha256Hex, randomToken, safeEqualHex, sha256Hex } from '../security/crypto-util';
 import { LoginThrottle, OWNER_BUCKET, ipBucket } from '../security/login-throttle';
@@ -97,25 +97,86 @@ export type ChallengeState =
   | { status: 'complete'; purpose: 'login'; session: IssuedSession }
   | { status: 'complete'; purpose: 'step_up'; sessionId: string };
 
-interface OwnerRow {
-  id: string;
+
+/** Stored owner (singleton). */
+export interface OwnerDoc {
+  _id: string;
+  singleton: true;
   email: string;
   password_hash: string;
+  password_changed_at: Date;
   totp_secret_id: string | null;
-  totp_last_used_step: string | number | null;
+  totp_enrolled_at: Date | null;
+  totp_last_used_step: number | null;
   status: 'active' | 'locked';
+  created_at: Date;
+  updated_at: Date;
 }
 
-interface ChallengeRow {
-  id: string;
+export interface ConsoleTokenDoc {
+  _id: string;
+  purpose: 'enrollment' | 'console_login';
+  token_hash: string;
+  enrollment_totp_secret_id: string | null;
+  expires_at: Date;
+  used_at: Date | null;
+  created_by: string;
+  created_at: Date;
+}
+
+export interface ChallengeDoc {
+  _id: string;
+  token_hash: string;
   owner_id: string;
   purpose: 'login' | 'step_up';
   session_id: string | null;
   possession_method: 'email_otp' | 'console_token';
   possession_verified_at: Date | null;
+  second_factor_method: 'totp' | 'recovery_code' | 'webauthn' | null;
   second_factor_verified_at: Date | null;
   expires_at: Date;
   consumed_at: Date | null;
+  ip: string | null;
+  user_agent: string | null;
+  created_at: Date;
+}
+
+export interface OtpDoc {
+  _id: string;
+  auth_challenge_id: string;
+  code_hash: string;
+  attempts: number;
+  max_attempts: number;
+  expires_at: Date;
+  consumed_at: Date | null;
+  invalidated_at: Date | null;
+  sent_at: Date;
+  created_at: Date;
+}
+
+export interface RecoveryCodeDoc {
+  _id: string;
+  owner_id: string;
+  code_hash: string;
+  used_at: Date | null;
+  created_at: Date;
+}
+
+export interface SessionDoc {
+  _id: string;
+  token_hash: string;
+  csrf_token_hash: string;
+  owner_id: string;
+  created_at: Date;
+  last_seen_at: Date;
+  idle_timeout_sec: number;
+  absolute_expires_at: Date;
+  mfa_verified_at: Date;
+  revoked_at: Date | null;
+  revoke_reason: string | null;
+  rotated_from: string | null;
+  ip: string | null;
+  user_agent: string | null;
 }
 
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,63}$/;
@@ -125,9 +186,15 @@ export function normalizeRecoveryCode(code: string): string {
   return code.toLowerCase().replace(/[\s-]/g, '');
 }
 
+/**
+ * Concurrency: every "check then consume" step is a single conditional update (e.g. set used_at
+ * only where used_at is null), so two concurrent requests can never both consume the same token,
+ * code or challenge. Multi-document steps run in transactions; conflicting transactions are
+ * retried by the driver.
+ */
 export class OwnerAuthService {
   constructor(
-    private readonly db: Db,
+    private readonly store: Store,
     private readonly vault: SecretVault,
     private readonly audit: AuditLog,
     private readonly throttle: LoginThrottle,
@@ -142,18 +209,44 @@ export class OwnerAuthService {
     return new Date(this.now().getTime() + ms);
   }
 
-  private async getOwner(q: Queryable = this.db, lock = false): Promise<OwnerRow | null> {
-    const r = await q.query<OwnerRow>(`SELECT * FROM owner_account LIMIT 1${lock ? ' FOR UPDATE' : ''}`);
-    return r.rows[0] ?? null;
+  private get owners() {
+    return this.store.col<OwnerDoc>('owner_account');
+  }
+  private get tokens() {
+    return this.store.col<ConsoleTokenDoc>('console_tokens');
+  }
+  private get challenges() {
+    return this.store.col<ChallengeDoc>('auth_challenges');
+  }
+  private get otps() {
+    return this.store.col<OtpDoc>('otp_challenges');
+  }
+  private get recovery() {
+    return this.store.col<RecoveryCodeDoc>('recovery_codes');
+  }
+  private get sessions() {
+    return this.store.col<SessionDoc>('admin_sessions');
+  }
+
+  private async getOwner(tx?: Tx): Promise<OwnerDoc | null> {
+    return this.owners.findOne({}, inTx(tx));
   }
 
   async ownerExists(): Promise<boolean> {
     return (await this.getOwner()) !== null;
   }
 
-  async isEmailOtpActive(q: Queryable = this.db): Promise<boolean> {
-    const r = await q.query<{ value: unknown }>("SELECT value FROM server_settings WHERE key = 'security.email_otp_active'");
-    return r.rows[0]?.value === true;
+  /** The owner's public profile (no hashes), or null before enrollment. */
+  async ownerProfile(): Promise<{ id: string; email: string; status: string; createdAt: Date; totpEnrolledAt: Date | null } | null> {
+    const o = await this.getOwner();
+    return o ? { id: o._id, email: o.email, status: o.status, createdAt: o.created_at, totpEnrolledAt: o.totp_enrolled_at } : null;
+  }
+
+  async isEmailOtpActive(tx?: Tx): Promise<boolean> {
+    const s = await this.store
+      .col<{ _id: string; value: unknown }>('server_settings')
+      .findOne({ _id: 'security.email_otp_active' }, inTx(tx));
+    return s?.value === true;
   }
 
   private otpHash(challengeId: string, code: string): string {
@@ -170,14 +263,16 @@ export class OwnerAuthService {
     return `${s.slice(0, 5)}-${s.slice(5)}`;
   }
 
-  private async issueRecoveryCodes(tx: Queryable, ownerId: string): Promise<string[]> {
-    await tx.query('DELETE FROM recovery_codes WHERE owner_id = $1', [ownerId]);
+  private async issueRecoveryCodes(tx: Tx, ownerId: string): Promise<string[]> {
+    await this.recovery.deleteMany({ owner_id: ownerId }, { session: tx });
     const codes: string[] = [];
+    const docs: RecoveryCodeDoc[] = [];
     for (let i = 0; i < AUTH_POLICY.recoveryCodeCount; i++) {
       const code = this.generateRecoveryCode();
       codes.push(code);
-      await tx.query('INSERT INTO recovery_codes (owner_id, code_hash) VALUES ($1, $2)', [ownerId, this.recoveryHash(code)]);
+      docs.push({ _id: randomUUID(), owner_id: ownerId, code_hash: this.recoveryHash(code), used_at: null, created_at: this.now() });
     }
+    await this.recovery.insertMany(docs, { session: tx });
     return codes;
   }
 
@@ -188,24 +283,28 @@ export class OwnerAuthService {
    * over HTTP: the CLI calls this directly against the database.
    */
   async issueConsoleToken(purpose: 'enrollment' | 'console_login'): Promise<{ token: string; expiresAt: Date }> {
-    return this.db.transaction(async (tx) => {
+    return this.store.transaction(async (tx) => {
       const owner = await this.getOwner(tx);
       if (purpose === 'enrollment' && owner) throw new AuthError('owner_exists', 'an owner account already exists');
       if (purpose === 'console_login' && !owner) throw new AuthError('no_owner', 'no owner account exists yet');
+      const now = this.now();
       // Only the newest token of each purpose is valid.
-      await tx.query('UPDATE console_tokens SET expires_at = $2 WHERE purpose = $1 AND used_at IS NULL AND expires_at > $2', [
-        purpose,
-        this.now(),
-      ]);
+      await this.tokens.updateMany({ purpose, used_at: null, expires_at: { $gt: now } }, { $set: { expires_at: now } }, { session: tx });
       const token = randomToken(24);
-      const expiresAt = this.later(
-        purpose === 'enrollment' ? AUTH_POLICY.enrollmentTokenTtlMs : AUTH_POLICY.consoleLoginTokenTtlMs,
+      const expiresAt = this.later(purpose === 'enrollment' ? AUTH_POLICY.enrollmentTokenTtlMs : AUTH_POLICY.consoleLoginTokenTtlMs);
+      await this.tokens.insertOne(
+        {
+          _id: randomUUID(),
+          purpose,
+          token_hash: sha256Hex(token),
+          enrollment_totp_secret_id: null,
+          expires_at: expiresAt,
+          used_at: null,
+          created_by: 'local-console',
+          created_at: now,
+        },
+        { session: tx },
       );
-      await tx.query('INSERT INTO console_tokens (purpose, token_hash, expires_at) VALUES ($1, $2, $3)', [
-        purpose,
-        sha256Hex(token),
-        expiresAt,
-      ]);
       await this.audit.append(
         { actorType: 'system', actorId: 'local-console', action: `auth.console_token.issued`, result: 'success', details: { purpose } },
         tx,
@@ -214,20 +313,18 @@ export class OwnerAuthService {
     });
   }
 
-  private async findEnrollmentToken(tx: Queryable, token: string) {
-    const r = await tx.query<{ id: string; enrollment_totp_secret_id: string | null }>(
-      `SELECT id, enrollment_totp_secret_id FROM console_tokens
-        WHERE purpose = 'enrollment' AND token_hash = $1 AND used_at IS NULL AND expires_at > $2 FOR UPDATE`,
-      [sha256Hex(token), this.now()],
+  private async findEnrollmentToken(tx: Tx, token: string): Promise<ConsoleTokenDoc | null> {
+    return this.tokens.findOne(
+      { purpose: 'enrollment', token_hash: sha256Hex(token), used_at: null, expires_at: { $gt: this.now() } },
+      { session: tx },
     );
-    return r.rows[0] ?? null;
   }
 
   // ------------------------------------------------------------------ enrollment
 
   /** Step 1: validates the enrollment token and stages a TOTP secret for the authenticator app. */
   async beginEnrollment(token: string): Promise<{ totpSecret: string; otpauthUri: string }> {
-    return this.db.transaction(async (tx) => {
+    return this.store.transaction(async (tx) => {
       if (await this.getOwner(tx)) throw new AuthError('owner_exists');
       const row = await this.findEnrollmentToken(tx, token);
       if (!row) throw new AuthError('invalid_token', 'enrollment token is invalid, used or expired');
@@ -235,8 +332,8 @@ export class OwnerAuthService {
       if (row.enrollment_totp_secret_id) secret = await this.vault.getById(row.enrollment_totp_secret_id, tx);
       if (!secret) {
         secret = generateTotpSecret();
-        const stored = await this.vault.put(`enrollment.totp.${row.id}`, 'owner TOTP (pending enrollment)', secret, tx);
-        await tx.query('UPDATE console_tokens SET enrollment_totp_secret_id = $2 WHERE id = $1', [row.id, stored.id]);
+        const stored = await this.vault.put(`enrollment.totp.${row._id}`, 'owner TOTP (pending enrollment)', secret, tx);
+        await this.tokens.updateOne({ _id: row._id }, { $set: { enrollment_totp_secret_id: stored.id } }, { session: tx });
       }
       return { totpSecret: secret, otpauthUri: otpauthUri(secret, 'owner') };
     });
@@ -256,25 +353,38 @@ export class OwnerAuthService {
     if (problems.length) throw new AuthError('weak_password', 'password does not meet the policy', undefined, problems);
     const passwordHash = await hashPassword(input.password);
 
-    return this.db.transaction(async (tx) => {
+    return this.store.transaction(async (tx) => {
       if (await this.getOwner(tx)) throw new AuthError('owner_exists');
       const row = await this.findEnrollmentToken(tx, input.token);
       if (!row || !row.enrollment_totp_secret_id) throw new AuthError('invalid_token', 'enrollment token is invalid, used or expired');
       const secret = await this.vault.getById(row.enrollment_totp_secret_id, tx);
-      const check = secret ? verifyTotp(secret, input.totpCode.trim(), this.now(), null) : { ok: false };
+      const check = secret ? verifyTotp(secret, input.totpCode.trim(), this.now(), null) : { ok: false as const };
       if (!check.ok) throw new AuthError('invalid_code', 'authenticator code is not valid');
+      const now = this.now();
 
-      await tx.query("UPDATE secrets_metadata SET name = 'owner.totp', purpose = 'owner TOTP' WHERE id = $1", [
-        row.enrollment_totp_secret_id,
-      ]);
-      const owner = await tx.query<{ id: string }>(
-        `INSERT INTO owner_account (email, password_hash, totp_secret_id, totp_enrolled_at, totp_last_used_step)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        [email, passwordHash, row.enrollment_totp_secret_id, this.now(), check.step],
+      const used = await this.tokens.updateOne({ _id: row._id, used_at: null }, { $set: { used_at: now } }, { session: tx });
+      if (used.modifiedCount !== 1) throw new AuthError('invalid_token', 'enrollment token is invalid, used or expired');
+      await this.tokens.updateMany({ purpose: 'enrollment', used_at: null }, { $set: { expires_at: now } }, { session: tx });
+      await this.store
+        .col('secrets')
+        .updateOne({ _id: row.enrollment_totp_secret_id as never }, { $set: { name: 'owner.totp', purpose: 'owner TOTP' } }, { session: tx });
+      const ownerId = randomUUID();
+      await this.owners.insertOne(
+        {
+          _id: ownerId,
+          singleton: true,
+          email,
+          password_hash: passwordHash,
+          password_changed_at: now,
+          totp_secret_id: row.enrollment_totp_secret_id,
+          totp_enrolled_at: now,
+          totp_last_used_step: check.step ?? null,
+          status: 'active',
+          created_at: now,
+          updated_at: now,
+        },
+        { session: tx },
       );
-      const ownerId = owner.rows[0]!.id;
-      await tx.query('UPDATE console_tokens SET used_at = $2 WHERE id = $1', [row.id, this.now()]);
-      await tx.query("UPDATE console_tokens SET expires_at = $1 WHERE purpose = 'enrollment' AND used_at IS NULL", [this.now()]);
       const recoveryCodes = await this.issueRecoveryCodes(tx, ownerId);
       await this.audit.append(
         { actorType: 'owner', actorId: ownerId, action: 'auth.owner.enrolled', result: 'success', ip: meta.ip, requestId: meta.requestId },
@@ -282,7 +392,7 @@ export class OwnerAuthService {
       );
       // Enrollment already proved all three factors (console token = possession, password,
       // TOTP), so the first session is issued directly.
-      const session = await this.createSession(tx, ownerId, meta, this.now(), this.later(AUTH_POLICY.sessionAbsoluteMs));
+      const session = await this.createSession(tx, ownerId, meta, now, this.later(AUTH_POLICY.sessionAbsoluteMs));
       await this.audit.append(
         { actorType: 'owner', actorId: ownerId, action: 'auth.login.completed', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'admin_session', targetId: session.sessionId, details: { via: 'enrollment' } },
         tx,
@@ -302,31 +412,58 @@ export class OwnerAuthService {
   ): Promise<{ challengeToken: string; possessionMethod: 'email_otp' | 'console_token'; expiresAt: Date }> {
     const challengeToken = randomToken();
     const expiresAt = this.later(AUTH_POLICY.challengeTtlMs);
-    const { challengeId, possessionMethod, otp } = await this.db.transaction(async (tx) => {
-      const method = (await this.isEmailOtpActive(tx)) ? 'email_otp' : 'console_token';
-      const c = await tx.query<{ id: string }>(
-        `INSERT INTO auth_challenges (token_hash, owner_id, purpose, session_id, possession_method, expires_at, ip, user_agent)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-        [sha256Hex(challengeToken), ownerId, purpose, sessionId, method, expiresAt, meta.ip ?? null, meta.userAgent ?? null],
+    const { challengeId, possessionMethod, otp } = await this.store.transaction(async (tx) => {
+      const method: 'email_otp' | 'console_token' = (await this.isEmailOtpActive(tx)) ? 'email_otp' : 'console_token';
+      const id = randomUUID();
+      await this.challenges.insertOne(
+        {
+          _id: id,
+          token_hash: sha256Hex(challengeToken),
+          owner_id: ownerId,
+          purpose,
+          session_id: sessionId,
+          possession_method: method,
+          possession_verified_at: null,
+          second_factor_method: null,
+          second_factor_verified_at: null,
+          expires_at: expiresAt,
+          consumed_at: null,
+          ip: meta.ip ?? null,
+          user_agent: meta.userAgent ?? null,
+          created_at: this.now(),
+        },
+        { session: tx },
       );
-      const id = c.rows[0]!.id;
       const code = method === 'email_otp' ? await this.createOtp(tx, id) : null;
-      return { challengeId: id, possessionMethod: method as 'email_otp' | 'console_token', otp: code };
+      return { challengeId: id, possessionMethod: method, otp: code };
     });
     if (otp) await this.deliverOtp(challengeId, email, otp, purpose, meta);
     return { challengeToken, possessionMethod, expiresAt };
   }
 
-  private async createOtp(tx: Queryable, challengeId: string): Promise<{ code: string; expiresAt: Date }> {
-    await tx.query(
-      'UPDATE otp_challenges SET invalidated_at = $2 WHERE auth_challenge_id = $1 AND consumed_at IS NULL AND invalidated_at IS NULL',
-      [challengeId, this.now()],
+  private async createOtp(tx: Tx, challengeId: string): Promise<{ code: string; expiresAt: Date }> {
+    const now = this.now();
+    await this.otps.updateMany(
+      { auth_challenge_id: challengeId, consumed_at: null, invalidated_at: null },
+      { $set: { invalidated_at: now } },
+      { session: tx },
     );
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     const expiresAt = this.later(AUTH_POLICY.emailOtpTtlMs);
-    await tx.query(
-      'INSERT INTO otp_challenges (auth_challenge_id, code_hash, max_attempts, expires_at, sent_at) VALUES ($1, $2, $3, $4, $5)',
-      [challengeId, this.otpHash(challengeId, code), AUTH_POLICY.emailOtpMaxAttempts, expiresAt, this.now()],
+    await this.otps.insertOne(
+      {
+        _id: randomUUID(),
+        auth_challenge_id: challengeId,
+        code_hash: this.otpHash(challengeId, code),
+        attempts: 0,
+        max_attempts: AUTH_POLICY.emailOtpMaxAttempts,
+        expires_at: expiresAt,
+        consumed_at: null,
+        invalidated_at: null,
+        sent_at: now,
+        created_at: now,
+      },
+      { session: tx },
     );
     return { code, expiresAt };
   }
@@ -341,10 +478,7 @@ export class OwnerAuthService {
     try {
       await this.mailer.sendOtp(email, otp.code, { purpose, expiresAt: otp.expiresAt, ip: meta.ip });
     } catch (err) {
-      await this.db.query('UPDATE otp_challenges SET invalidated_at = $2 WHERE auth_challenge_id = $1 AND invalidated_at IS NULL', [
-        challengeId,
-        this.now(),
-      ]);
+      await this.otps.updateMany({ auth_challenge_id: challengeId, invalidated_at: null }, { $set: { invalidated_at: this.now() } });
       await this.audit.append({
         actorType: 'system',
         action: 'auth.otp.delivery_failed',
@@ -357,13 +491,13 @@ export class OwnerAuthService {
     }
   }
 
-  private async loadChallenge(tx: Queryable, challengeToken: string): Promise<ChallengeRow> {
-    const r = await tx.query<ChallengeRow>(
-      'SELECT * FROM auth_challenges WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at > $2 FOR UPDATE',
-      [sha256Hex(challengeToken), this.now()],
+  private async loadChallenge(tx: Tx, challengeToken: string): Promise<ChallengeDoc> {
+    const c = await this.challenges.findOne(
+      { token_hash: sha256Hex(challengeToken), consumed_at: null, expires_at: { $gt: this.now() } },
+      { session: tx },
     );
-    if (!r.rows[0]) throw new AuthError('invalid_challenge', 'verification session is invalid or expired');
-    return r.rows[0];
+    if (!c) throw new AuthError('invalid_challenge', 'verification session is invalid or expired');
+    return c;
   }
 
   // ------------------------------------------------------------------ login
@@ -392,10 +526,10 @@ export class OwnerAuthService {
       });
       throw new AuthError('invalid_credentials', 'email or password is incorrect');
     }
-    const result = await this.createChallenge(owner.id, owner.email, 'login', null, meta);
+    const result = await this.createChallenge(owner._id, owner.email, 'login', null, meta);
     await this.audit.append({
       actorType: 'owner',
-      actorId: owner.id,
+      actorId: owner._id,
       action: 'auth.login.password',
       result: 'success',
       ip: meta.ip,
@@ -407,22 +541,19 @@ export class OwnerAuthService {
 
   /** Re-sends the email OTP (60 s cooldown, max sends per challenge). */
   async resendEmailOtp(challengeToken: string, meta: RequestMeta = {}): Promise<{ expiresAt: Date }> {
-    const { challengeId, email, purpose, otp } = await this.db.transaction(async (tx) => {
+    const { challengeId, email, purpose, otp } = await this.store.transaction(async (tx) => {
       const c = await this.loadChallenge(tx, challengeToken);
       if (c.possession_method !== 'email_otp') throw new AuthError('wrong_factor', 'this verification does not use email');
       if (c.possession_verified_at) throw new AuthError('wrong_factor', 'email code already verified');
-      const sent = await tx.query<{ n: string; last: Date }>(
-        'SELECT count(*) AS n, max(sent_at) AS last FROM otp_challenges WHERE auth_challenge_id = $1',
-        [c.id],
-      );
-      const n = Number(sent.rows[0]?.n ?? 0);
+      const n = await this.otps.countDocuments({ auth_challenge_id: c._id }, { session: tx });
       if (n >= AUTH_POLICY.emailOtpMaxSendsPerChallenge) throw new AuthError('too_many_attempts', 'start the login again');
-      const last = sent.rows[0]?.last ? new Date(sent.rows[0].last) : null;
+      const lastDoc = await this.otps.findOne({ auth_challenge_id: c._id }, { sort: { sent_at: -1 }, session: tx });
+      const last = lastDoc ? new Date(lastDoc.sent_at) : null;
       if (last && this.now().getTime() - last.getTime() < AUTH_POLICY.emailOtpResendCooldownMs) {
         throw new AuthError('resend_cooldown', 'please wait before requesting a new code', new Date(last.getTime() + AUTH_POLICY.emailOtpResendCooldownMs));
       }
       const owner = (await this.getOwner(tx))!;
-      return { challengeId: c.id, email: owner.email, purpose: c.purpose, otp: await this.createOtp(tx, c.id) };
+      return { challengeId: c._id, email: owner.email, purpose: c.purpose, otp: await this.createOtp(tx, c._id) };
     });
     await this.deliverOtp(challengeId, email, otp, purpose, meta);
     return { expiresAt: otp.expiresAt };
@@ -430,41 +561,42 @@ export class OwnerAuthService {
 
   /** Verifies the possession factor: email OTP, or console_login token before SMTP is active. */
   async verifyPossession(input: { challengeToken: string; code: string }, meta: RequestMeta = {}): Promise<ChallengeState> {
-    const outcome = await this.db.transaction(async (tx) => {
+    type Outcome = { challenge: ChallengeDoc; ok: true } | { challenge: ChallengeDoc; ok: false; error: AuthErrorCode };
+    const outcome = await this.store.transaction<Outcome>(async (tx) => {
       const c = await this.loadChallenge(tx, input.challengeToken);
-      if (c.possession_verified_at) return { challenge: c, ok: true as const };
+      if (c.possession_verified_at) return { challenge: c, ok: true };
       const code = input.code.trim();
+      const now = this.now();
 
       if (c.possession_method === 'email_otp') {
-        const r = await tx.query<{ id: string; code_hash: string; attempts: number; max_attempts: number; expires_at: Date }>(
-          `SELECT id, code_hash, attempts, max_attempts, expires_at FROM otp_challenges
-            WHERE auth_challenge_id = $1 AND consumed_at IS NULL AND invalidated_at IS NULL
-            ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-          [c.id],
+        const otp = await this.otps.findOne(
+          { auth_challenge_id: c._id, consumed_at: null, invalidated_at: null },
+          { sort: { created_at: -1 }, session: tx },
         );
-        const otp = r.rows[0];
-        if (!otp || new Date(otp.expires_at) <= this.now()) return { challenge: c, ok: false as const, error: 'invalid_code' as const };
-        if (otp.attempts >= otp.max_attempts) return { challenge: c, ok: false as const, error: 'too_many_attempts' as const };
-        const match = /^\d{6}$/.test(code) && safeEqualHex(this.otpHash(c.id, code), otp.code_hash);
+        if (!otp || new Date(otp.expires_at) <= now) return { challenge: c, ok: false, error: 'invalid_code' };
+        if (otp.attempts >= otp.max_attempts) return { challenge: c, ok: false, error: 'too_many_attempts' };
+        const match = /^\d{6}$/.test(code) && safeEqualHex(this.otpHash(c._id, code), otp.code_hash);
         if (!match) {
           const attempts = otp.attempts + 1;
-          await tx.query(
-            `UPDATE otp_challenges SET attempts = $2, invalidated_at = CASE WHEN $2 >= max_attempts THEN $3::timestamptz ELSE NULL END WHERE id = $1`,
-            [otp.id, attempts, this.now()],
+          await this.otps.updateOne(
+            { _id: otp._id },
+            { $set: { attempts, invalidated_at: attempts >= otp.max_attempts ? now : null } },
+            { session: tx },
           );
-          return { challenge: c, ok: false as const, error: (attempts >= otp.max_attempts ? 'too_many_attempts' : 'invalid_code') as AuthErrorCode };
+          return { challenge: c, ok: false, error: attempts >= otp.max_attempts ? 'too_many_attempts' : 'invalid_code' };
         }
-        await tx.query('UPDATE otp_challenges SET consumed_at = $2 WHERE id = $1', [otp.id, this.now()]);
+        const consumed = await this.otps.updateOne({ _id: otp._id, consumed_at: null }, { $set: { consumed_at: now } }, { session: tx });
+        if (consumed.modifiedCount !== 1) return { challenge: c, ok: false, error: 'invalid_code' };
       } else {
-        const t = await tx.query<{ id: string }>(
-          `UPDATE console_tokens SET used_at = $3
-            WHERE purpose = 'console_login' AND token_hash = $1 AND used_at IS NULL AND expires_at > $2 RETURNING id`,
-          [sha256Hex(code), this.now(), this.now()],
+        const t = await this.tokens.findOneAndUpdate(
+          { purpose: 'console_login', token_hash: sha256Hex(code), used_at: null, expires_at: { $gt: now } },
+          { $set: { used_at: now } },
+          { session: tx },
         );
-        if (!t.rows[0]) return { challenge: c, ok: false as const, error: 'invalid_code' as const };
+        if (!t) return { challenge: c, ok: false, error: 'invalid_code' };
       }
-      await tx.query('UPDATE auth_challenges SET possession_verified_at = $2 WHERE id = $1', [c.id, this.now()]);
-      return { challenge: { ...c, possession_verified_at: this.now() }, ok: true as const };
+      await this.challenges.updateOne({ _id: c._id }, { $set: { possession_verified_at: now } }, { session: tx });
+      return { challenge: { ...c, possession_verified_at: now }, ok: true };
     });
 
     await this.audit.append({
@@ -488,33 +620,40 @@ export class OwnerAuthService {
     input: { challengeToken: string; method: 'totp' | 'recovery_code'; code: string },
     meta: RequestMeta = {},
   ): Promise<ChallengeState> {
-    const outcome = await this.db.transaction(async (tx) => {
+    const outcome = await this.store.transaction(async (tx) => {
       const c = await this.loadChallenge(tx, input.challengeToken);
-      if (c.second_factor_verified_at) return { challenge: c, ok: true as const };
-      // Lock the owner row so two concurrent submissions of the same TOTP code cannot both pass.
-      const owner = (await this.getOwner(tx, true))!;
+      if (c.second_factor_verified_at) return { challenge: c, ok: true };
+      const owner = (await this.getOwner(tx))!;
+      const now = this.now();
       let ok = false;
       if (input.method === 'totp') {
         const secret = owner.totp_secret_id ? await this.vault.getById(owner.totp_secret_id, tx) : null;
-        const last = owner.totp_last_used_step === null ? null : Number(owner.totp_last_used_step);
-        const check = secret ? verifyTotp(secret, input.code.trim(), this.now(), last) : { ok: false as const };
-        if (check.ok) {
-          await tx.query('UPDATE owner_account SET totp_last_used_step = $2 WHERE id = $1', [owner.id, check.step]);
-          ok = true;
+        const last = owner.totp_last_used_step === null || owner.totp_last_used_step === undefined ? null : Number(owner.totp_last_used_step);
+        const check = secret ? verifyTotp(secret, input.code.trim(), now, last) : { ok: false as const };
+        if (check.ok && check.step !== undefined) {
+          // Conditional on the step still being newer: two concurrent submissions of the same
+          // code cannot both pass (replay protection, SEC-04).
+          const r = await this.owners.updateOne(
+            { _id: owner._id, $or: [{ totp_last_used_step: null }, { totp_last_used_step: { $lt: check.step } }] },
+            { $set: { totp_last_used_step: check.step } },
+            { session: tx },
+          );
+          ok = r.modifiedCount === 1;
         }
       } else {
-        const used = await tx.query<{ id: string }>(
-          'UPDATE recovery_codes SET used_at = $3 WHERE owner_id = $1 AND code_hash = $2 AND used_at IS NULL RETURNING id',
-          [owner.id, this.recoveryHash(input.code), this.now()],
+        const used = await this.recovery.findOneAndUpdate(
+          { owner_id: owner._id, code_hash: this.recoveryHash(input.code), used_at: null },
+          { $set: { used_at: now } },
+          { session: tx },
         );
-        ok = used.rows.length === 1;
+        ok = used !== null;
       }
       if (ok) {
-        await tx.query('UPDATE auth_challenges SET second_factor_method = $2, second_factor_verified_at = $3 WHERE id = $1', [
-          c.id,
-          input.method,
-          this.now(),
-        ]);
+        await this.challenges.updateOne(
+          { _id: c._id },
+          { $set: { second_factor_method: input.method, second_factor_verified_at: now } },
+          { session: tx },
+        );
       }
       return { challenge: c, ok };
     });
@@ -536,33 +675,30 @@ export class OwnerAuthService {
 
   /** Finishes the challenge once both factors are verified: issues a session or grants step-up. */
   private async maybeComplete(challengeToken: string, meta: RequestMeta): Promise<ChallengeState> {
-    const state = await this.db.transaction<ChallengeState>(async (tx) => {
+    const state = await this.store.transaction<ChallengeState>(async (tx) => {
       const c = await this.loadChallenge(tx, challengeToken);
       if (!c.possession_verified_at || !c.second_factor_verified_at) {
         return { status: 'pending', possessionVerified: !!c.possession_verified_at, secondFactorVerified: !!c.second_factor_verified_at };
       }
-      await tx.query('UPDATE auth_challenges SET consumed_at = $2 WHERE id = $1', [c.id, this.now()]);
+      const now = this.now();
+      const consumed = await this.challenges.updateOne({ _id: c._id, consumed_at: null }, { $set: { consumed_at: now } }, { session: tx });
+      if (consumed.modifiedCount !== 1) throw new AuthError('invalid_challenge', 'verification session is invalid or expired');
       if (c.purpose === 'step_up') {
-        const r = await tx.query(
-          'UPDATE admin_sessions SET mfa_verified_at = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING id',
-          [c.session_id, this.now()],
-        );
-        if (r.rowCount === 0) throw new AuthError('invalid_challenge', 'session ended before step-up completed');
+        const r = await this.sessions.updateOne({ _id: c.session_id!, revoked_at: null }, { $set: { mfa_verified_at: now } }, { session: tx });
+        if (r.matchedCount === 0) throw new AuthError('invalid_challenge', 'session ended before step-up completed');
         await this.audit.append(
           { actorType: 'owner', actorId: c.owner_id, action: 'auth.step_up.granted', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'admin_session', targetId: c.session_id },
           tx,
         );
         return { status: 'complete', purpose: 'step_up', sessionId: c.session_id! };
       }
-      const session = await this.createSession(tx, c.owner_id, meta, this.now(), this.later(AUTH_POLICY.sessionAbsoluteMs));
+      const session = await this.createSession(tx, c.owner_id, meta, now, this.later(AUTH_POLICY.sessionAbsoluteMs));
       await this.audit.append(
         { actorType: 'owner', actorId: c.owner_id, action: 'auth.login.completed', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'admin_session', targetId: session.sessionId },
         tx,
       );
       return { status: 'complete', purpose: 'login', session };
     });
-    // Outside the transaction: the throttle uses its own connection (never nest connections
-    // inside a transaction; with a single-connection engine that deadlocks).
     if (state.status === 'complete' && state.purpose === 'login') {
       await this.throttle.reset([ipBucket(meta.ip), OWNER_BUCKET]);
     }
@@ -572,7 +708,7 @@ export class OwnerAuthService {
   // ------------------------------------------------------------------ sessions
 
   private async createSession(
-    tx: Queryable,
+    tx: Tx,
     ownerId: string,
     meta: RequestMeta,
     mfaVerifiedAt: Date,
@@ -581,63 +717,52 @@ export class OwnerAuthService {
   ): Promise<IssuedSession> {
     const sessionToken = randomToken();
     const csrfToken = randomToken();
-    const r = await tx.query<{ id: string }>(
-      `INSERT INTO admin_sessions (token_hash, csrf_token_hash, owner_id, created_at, last_seen_at, idle_timeout_sec,
-                                   absolute_expires_at, mfa_verified_at, rotated_from, ip, user_agent)
-       VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-      [
-        sha256Hex(sessionToken),
-        sha256Hex(csrfToken),
-        ownerId,
-        this.now(),
-        AUTH_POLICY.sessionIdleSeconds,
-        absoluteExpiresAt,
-        mfaVerifiedAt,
-        rotatedFrom,
-        meta.ip ?? null,
-        meta.userAgent ?? null,
-      ],
+    const id = randomUUID();
+    const now = this.now();
+    await this.sessions.insertOne(
+      {
+        _id: id,
+        token_hash: sha256Hex(sessionToken),
+        csrf_token_hash: sha256Hex(csrfToken),
+        owner_id: ownerId,
+        created_at: now,
+        last_seen_at: now,
+        idle_timeout_sec: AUTH_POLICY.sessionIdleSeconds,
+        absolute_expires_at: absoluteExpiresAt,
+        mfa_verified_at: mfaVerifiedAt,
+        revoked_at: null,
+        revoke_reason: null,
+        rotated_from: rotatedFrom,
+        ip: meta.ip ?? null,
+        user_agent: meta.userAgent ?? null,
+      },
+      { session: tx },
     );
-    return { sessionId: r.rows[0]!.id, sessionToken, csrfToken, absoluteExpiresAt };
+    return { sessionId: id, sessionToken, csrfToken, absoluteExpiresAt };
   }
 
   /** Returns the live session or null. Idle-expired sessions are revoked on the spot. */
   async validateSession(sessionToken: string, opts: { touch?: boolean } = {}): Promise<SessionInfo | null> {
     if (!sessionToken || sessionToken.length > 200) return null;
-    const r = await this.db.query<{
-      id: string;
-      owner_id: string;
-      email: string;
-      last_seen_at: Date;
-      idle_timeout_sec: number;
-      absolute_expires_at: Date;
-      mfa_verified_at: Date;
-      revoked_at: Date | null;
-      csrf_token_hash: string;
-      status: string;
-    }>(
-      `SELECT s.id, s.owner_id, o.email, o.status, s.last_seen_at, s.idle_timeout_sec, s.absolute_expires_at,
-              s.mfa_verified_at, s.revoked_at, s.csrf_token_hash
-         FROM admin_sessions s JOIN owner_account o ON o.id = s.owner_id WHERE s.token_hash = $1`,
-      [sha256Hex(sessionToken)],
-    );
-    const s = r.rows[0];
-    if (!s || s.revoked_at || s.status !== 'active') return null;
+    const s = await this.sessions.findOne({ token_hash: sha256Hex(sessionToken) });
+    if (!s || s.revoked_at) return null;
+    const owner = await this.owners.findOne({ _id: s.owner_id }, { projection: { email: 1, status: 1 } });
+    if (!owner || owner.status !== 'active') return null;
     const now = this.now();
     const absolute = new Date(s.absolute_expires_at);
     const idleExpires = new Date(new Date(s.last_seen_at).getTime() + s.idle_timeout_sec * 1000);
     if (absolute <= now || idleExpires <= now) {
-      await this.revokeSession(s.id, absolute <= now ? 'absolute_timeout' : 'idle_timeout');
+      await this.revokeSession(s._id, absolute <= now ? 'absolute_timeout' : 'idle_timeout');
       return null;
     }
     if (opts.touch !== false) {
-      await this.db.query('UPDATE admin_sessions SET last_seen_at = $2 WHERE id = $1', [s.id, now]);
+      await this.sessions.updateOne({ _id: s._id, revoked_at: null }, { $set: { last_seen_at: now } });
     }
     const lastSeen = opts.touch !== false ? now : new Date(s.last_seen_at);
     return {
-      sessionId: s.id,
+      sessionId: s._id,
       ownerId: s.owner_id,
-      email: s.email,
+      email: owner.email,
       mfaVerifiedAt: new Date(s.mfa_verified_at),
       absoluteExpiresAt: absolute,
       idleExpiresAt: new Date(lastSeen.getTime() + s.idle_timeout_sec * 1000),
@@ -659,25 +784,27 @@ export class OwnerAuthService {
   async rotateSession(sessionToken: string, meta: RequestMeta = {}): Promise<IssuedSession | null> {
     const current = await this.validateSession(sessionToken, { touch: false });
     if (!current) return null;
-    return this.db.transaction(async (tx) => {
-      const revoked = await tx.query(
-        "UPDATE admin_sessions SET revoked_at = $2, revoke_reason = 'rotated' WHERE id = $1 AND revoked_at IS NULL RETURNING id",
-        [current.sessionId, this.now()],
+    return this.store.transaction(async (tx) => {
+      const revoked = await this.sessions.updateOne(
+        { _id: current.sessionId, revoked_at: null },
+        { $set: { revoked_at: this.now(), revoke_reason: 'rotated' } },
+        { session: tx },
       );
-      if (revoked.rowCount === 0) return null;
+      if (revoked.modifiedCount === 0) return null;
       return this.createSession(tx, current.ownerId, meta, current.mfaVerifiedAt, current.absoluteExpiresAt, current.sessionId);
     });
   }
 
   async revokeSession(sessionId: string, reason: string, meta: RequestMeta = {}): Promise<void> {
-    const r = await this.db.query<{ owner_id: string }>(
-      'UPDATE admin_sessions SET revoked_at = $2, revoke_reason = $3 WHERE id = $1 AND revoked_at IS NULL RETURNING owner_id',
-      [sessionId, this.now(), reason],
+    const s = await this.sessions.findOneAndUpdate(
+      { _id: sessionId, revoked_at: null },
+      { $set: { revoked_at: this.now(), revoke_reason: reason } },
+      { projection: { owner_id: 1 } },
     );
-    if (r.rows[0]) {
+    if (s) {
       await this.audit.append({
         actorType: reason === 'logout' ? 'owner' : 'system',
-        actorId: r.rows[0].owner_id,
+        actorId: s.owner_id,
         action: 'auth.session.revoked',
         result: 'success',
         targetType: 'admin_session',
@@ -691,12 +818,12 @@ export class OwnerAuthService {
 
   /** Revokes every session (e.g. after password change), optionally keeping the current one. */
   async revokeAllSessions(reason: string, exceptSessionId?: string): Promise<number> {
-    const r = await this.db.query(
-      'UPDATE admin_sessions SET revoked_at = $1, revoke_reason = $2 WHERE revoked_at IS NULL AND ($3::uuid IS NULL OR id <> $3::uuid) RETURNING id',
-      [this.now(), reason, exceptSessionId ?? null],
+    const r = await this.sessions.updateMany(
+      { revoked_at: null, ...(exceptSessionId ? { _id: { $ne: exceptSessionId } } : {}) },
+      { $set: { revoked_at: this.now(), revoke_reason: reason } },
     );
-    await this.audit.append({ actorType: 'owner', action: 'auth.session.revoked_all', result: 'success', details: { reason, count: r.rowCount } });
-    return r.rowCount;
+    await this.audit.append({ actorType: 'owner', action: 'auth.session.revoked_all', result: 'success', details: { reason, count: r.modifiedCount } });
+    return r.modifiedCount;
   }
 
   /** Starts re-authentication for a critical action on an existing session. */
@@ -709,31 +836,36 @@ export class OwnerAuthService {
    * TOTP secret and recovery codes so a new owner can enroll. The audit log is kept.
    */
   async resetOwner(): Promise<boolean> {
-    const removed = await this.db.transaction(async (tx) => {
-      const owner = await this.getOwner(tx, true);
+    return this.store.transaction(async (tx) => {
+      const owner = await this.getOwner(tx);
       if (!owner) return false;
-      await tx.query('DELETE FROM owner_account WHERE id = $1', [owner.id]);
-      if (owner.totp_secret_id) await tx.query('DELETE FROM secrets_metadata WHERE id = $1', [owner.totp_secret_id]);
-      await tx.query("DELETE FROM secrets_metadata WHERE name LIKE 'enrollment.totp.%'");
-      await tx.query('UPDATE console_tokens SET expires_at = $1 WHERE used_at IS NULL AND expires_at > $1', [this.now()]);
-      await tx.query('DELETE FROM login_throttle');
+      const now = this.now();
+      const challengeIds = (await this.challenges.find({ owner_id: owner._id }, { projection: { _id: 1 }, session: tx }).toArray()).map((c) => c._id);
+      await this.otps.deleteMany({ auth_challenge_id: { $in: challengeIds } }, { session: tx });
+      await this.challenges.deleteMany({ owner_id: owner._id }, { session: tx });
+      await this.sessions.deleteMany({ owner_id: owner._id }, { session: tx });
+      await this.recovery.deleteMany({ owner_id: owner._id }, { session: tx });
+      await this.owners.deleteOne({ _id: owner._id }, { session: tx });
+      const secrets = this.store.col<{ _id: string; name: string }>('secrets');
+      if (owner.totp_secret_id) await secrets.deleteOne({ _id: owner.totp_secret_id }, { session: tx });
+      await secrets.deleteMany({ name: { $regex: '^enrollment\\.totp\\.' } }, { session: tx });
+      await this.tokens.updateMany({ used_at: null, expires_at: { $gt: now } }, { $set: { expires_at: now } }, { session: tx });
+      await this.store.col('login_throttle').deleteMany({}, { session: tx });
       await this.audit.append(
-        { actorType: 'system', actorId: 'local-console', action: 'auth.owner.reset', result: 'success', targetType: 'owner_account', targetId: owner.id },
+        { actorType: 'system', actorId: 'local-console', action: 'auth.owner.reset', result: 'success', targetType: 'owner_account', targetId: owner._id },
         tx,
       );
       return true;
     });
-    return removed;
   }
 
   async remainingRecoveryCodes(ownerId: string): Promise<number> {
-    const r = await this.db.query<{ n: string }>('SELECT count(*) AS n FROM recovery_codes WHERE owner_id = $1 AND used_at IS NULL', [ownerId]);
-    return Number(r.rows[0]?.n ?? 0);
+    return this.recovery.countDocuments({ owner_id: ownerId, used_at: null });
   }
 
   /** Replaces all recovery codes (requires a fresh step-up in the controller layer). */
   async regenerateRecoveryCodes(session: SessionInfo, meta: RequestMeta = {}): Promise<string[]> {
-    return this.db.transaction(async (tx) => {
+    return this.store.transaction(async (tx) => {
       const codes = await this.issueRecoveryCodes(tx, session.ownerId);
       await this.audit.append(
         { actorType: 'owner', actorId: session.ownerId, action: 'auth.recovery_codes.regenerated', result: 'success', ip: meta.ip, requestId: meta.requestId },
@@ -741,5 +873,22 @@ export class OwnerAuthService {
       );
       return codes;
     });
+  }
+
+  /** Active (not revoked, not expired) sessions of the owner, newest activity first. */
+  async listSessions(ownerId: string): Promise<SessionDoc[]> {
+    const now = this.now();
+    const docs = await this.sessions
+      .find({ owner_id: ownerId, revoked_at: null, absolute_expires_at: { $gt: now } }, { sort: { last_seen_at: -1 } })
+      .toArray();
+    return docs.filter((s) => new Date(s.last_seen_at).getTime() + s.idle_timeout_sec * 1000 > now.getTime());
+  }
+
+  async countOpenSessions(): Promise<number> {
+    return this.sessions.countDocuments({ revoked_at: null, absolute_expires_at: { $gt: this.now() } });
+  }
+
+  async sessionBelongsTo(sessionId: string, ownerId: string): Promise<boolean> {
+    return (await this.sessions.countDocuments({ _id: sessionId, owner_id: ownerId, revoked_at: null })) > 0;
   }
 }

@@ -3,7 +3,7 @@ import { AuditLog } from '../../src/security/audit-log';
 import { LoginThrottle, THROTTLE_POLICY } from '../../src/security/login-throttle';
 import { SecretVault, deriveKey, generateKeyringJson, parseKeyring } from '../../src/security/secret-vault';
 import { totpAt } from '../../src/security/totp';
-import { createTestDb, type PGliteDb } from '../support/pglite-db';
+import { createTestStore, type TestStore } from '../support/mongo-db';
 
 /** Test double that records what would have been emailed. */
 class CapturingMailer implements Mailer {
@@ -23,7 +23,7 @@ const PASSWORD = 'Correct-Horse-Battery-Staple-42';
 const META = { ip: '203.0.113.10', userAgent: 'jest', requestId: 'req-1' };
 
 describe('OwnerAuthService', () => {
-  let db: PGliteDb;
+  let db: TestStore;
   let now: Date;
   let mailer: CapturingMailer;
   let auth: OwnerAuthService;
@@ -50,7 +50,7 @@ describe('OwnerAuthService', () => {
   }
 
   async function activateEmailOtp() {
-    await db.query("UPDATE server_settings SET value = 'true' WHERE key = 'security.email_otp_active'");
+    await db.col<{ _id: string; value: unknown }>('server_settings').updateOne({ _id: 'security.email_otp_active' }, { $set: { value: true } });
   }
 
   /** Full email-OTP login, returns the issued session. */
@@ -64,7 +64,7 @@ describe('OwnerAuthService', () => {
   }
 
   beforeEach(async () => {
-    db = await createTestDb();
+    db = await createTestStore();
     now = new Date('2026-12-09T10:00:10Z');
     mailer = new CapturingMailer();
     const keyring = parseKeyring(generateKeyringJson());
@@ -96,8 +96,8 @@ describe('OwnerAuthService', () => {
       const done = await auth.completeEnrollment({ token, email: EMAIL.toUpperCase(), password: PASSWORD, totpCode: totpNow() }, META);
       expect(done.recoveryCodes).toHaveLength(AUTH_POLICY.recoveryCodeCount);
       expect(done.recoveryCodes[0]).toMatch(/^[a-z2-9]{5}-[a-z2-9]{5}$/);
-      const owner = await db.query<{ email: string }>('SELECT email FROM owner_account');
-      expect(owner.rows).toEqual([{ email: EMAIL }]);
+      const owner = await db.col('owner_account').find({}, { projection: { _id: 0, email: 1 } }).toArray();
+      expect(owner).toEqual([{ email: EMAIL }]);
 
       await expectAuthError(auth.beginEnrollment(token), 'owner_exists');
       await expectAuthError(auth.issueConsoleToken('enrollment'), 'owner_exists');
@@ -110,12 +110,11 @@ describe('OwnerAuthService', () => {
       const done = await enroll();
       expect(await auth.resetOwner()).toBe(true);
       expect(await auth.validateSession(done.session.sessionToken)).toBeNull();
-      for (const table of ['owner_account', 'admin_sessions', 'recovery_codes']) {
-        expect((await db.query(`SELECT 1 FROM ${table}`)).rows).toHaveLength(0);
+      for (const name of ['owner_account', 'admin_sessions', 'recovery_codes', 'auth_challenges'] as const) {
+        expect(await db.col(name).countDocuments()).toBe(0);
       }
-      expect((await db.query("SELECT 1 FROM secrets_metadata WHERE name LIKE '%totp%'")).rows).toHaveLength(0);
-      const reset = await db.query<{ action: string }>("SELECT action FROM audit_logs WHERE action = 'auth.owner.reset'");
-      expect(reset.rows).toHaveLength(1);
+      expect(await db.col('secrets').countDocuments({ name: { $regex: 'totp' } })).toBe(0);
+      expect(await db.col('audit_logs').countDocuments({ action: 'auth.owner.reset' })).toBe(1);
       expect((await audit.verifyChain()).ok).toBe(true);
       expect(await auth.resetOwner()).toBe(false);
       await enroll(); // a new owner can enroll again
@@ -199,6 +198,32 @@ describe('OwnerAuthService', () => {
       await expectAuthError(auth.verifySecondFactor({ challengeToken: start2.challengeToken, method: 'totp', code }, META), 'invalid_code');
     });
 
+    it('lets only one of two simultaneous submissions of the same TOTP code pass', async () => {
+      const a = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
+      const b = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
+      const code = totpNow();
+      const results = await Promise.allSettled([
+        auth.verifySecondFactor({ challengeToken: a.challengeToken, method: 'totp', code }, META),
+        auth.verifySecondFactor({ challengeToken: b.challengeToken, method: 'totp', code }, META),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'invalid_code' } });
+    });
+
+    it('issues exactly one session when the last factor is submitted twice at once', async () => {
+      const start = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
+      await auth.verifySecondFactor({ challengeToken: start.challengeToken, method: 'totp', code: totpNow() }, META);
+      const code = mailer.last().code;
+      const results = await Promise.allSettled([
+        auth.verifyPossession({ challengeToken: start.challengeToken, code }, META),
+        auth.verifyPossession({ challengeToken: start.challengeToken, code }, META),
+      ]);
+      const sessions = results.filter((r) => r.status === 'fulfilled' && r.value.status === 'complete');
+      expect(sessions).toHaveLength(1);
+      // enrollment session + this one
+      expect(await db.col('admin_sessions').countDocuments()).toBe(2);
+    });
+
     it('accepts each recovery code once in place of TOTP', async () => {
       const start = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
       await auth.verifyPossession({ challengeToken: start.challengeToken, code: mailer.last().code }, META);
@@ -226,8 +251,7 @@ describe('OwnerAuthService', () => {
     it('reports email delivery failure and does not leave a usable OTP', async () => {
       mailer.fail = true;
       await expectAuthError(auth.startLogin({ email: EMAIL, password: PASSWORD }, META), 'delivery_failed');
-      const live = await db.query('SELECT 1 FROM otp_challenges WHERE invalidated_at IS NULL');
-      expect(live.rowCount).toBe(0);
+      expect(await db.col('otp_challenges').countDocuments({ invalidated_at: null })).toBe(0);
     });
 
     it('rejects an expired challenge', async () => {
@@ -250,8 +274,8 @@ describe('OwnerAuthService', () => {
       advance(15 * 60_000 + 1);
       expect(await auth.validateSession(s.sessionToken)).toBeNull();
       // (enrollment also opens a session, so select the one under test)
-      const row = await db.query<{ revoke_reason: string }>('SELECT revoke_reason FROM admin_sessions WHERE id = $1', [s.sessionId]);
-      expect(row.rows[0]!.revoke_reason).toBe('idle_timeout');
+      const row = await db.col<{ _id: string; revoke_reason: string }>('admin_sessions').findOne({ _id: s.sessionId });
+      expect(row!.revoke_reason).toBe('idle_timeout');
     });
 
     it('expires after 8 hours even when active', async () => {
@@ -308,12 +332,12 @@ describe('OwnerAuthService', () => {
     await enroll();
     await activateEmailOtp();
     await login();
-    const rows = await db.query<{ action: string; details: unknown }>('SELECT action, details FROM audit_logs ORDER BY id');
-    const actions = rows.rows.map((r) => r.action);
+    const rows = await db.col<{ _id: number; action: string; details: unknown }>('audit_logs').find({}, { sort: { _id: 1 } }).toArray();
+    const actions = rows.map((r) => r.action);
     expect(actions).toEqual(
       expect.arrayContaining(['auth.console_token.issued', 'auth.owner.enrolled', 'auth.login.password', 'auth.login.possession', 'auth.login.totp', 'auth.login.completed']),
     );
-    const dump = JSON.stringify(rows.rows);
+    const dump = JSON.stringify(rows);
     expect(dump).not.toContain(PASSWORD);
     expect(dump).not.toContain(totpSecret);
     await expect(audit.verifyChain()).resolves.toMatchObject({ ok: true });

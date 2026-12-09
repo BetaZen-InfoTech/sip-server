@@ -2,6 +2,48 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.3.0] - 2026-12-09
+
+### Changed
+- **Database: MongoDB replaces PostgreSQL** (owner decision, ADR-16).
+  - Multi-document transactions on a replica set.
+  - Conditional single-document updates for every "check then consume" step, so concurrent requests can no
+    longer both use the same token, OTP, TOTP step, recovery code or sign-in challenge.
+  - Collections with `$jsonSchema` validators and unique indexes, including the singleton owner.
+  - Idempotent TypeScript migrations with a lease lock.
+  - Audit chain numbered 1..N, with a chain-head document; truncation is now detected too.
+- Installer 0.3.0 asks which database to use, or takes it as a flag:
+  - `--mongodb=local` installs MongoDB 8.0 from the official repository, with its signing key pinned by
+    fingerprint. It runs loopback only, with authentication, a keyfile, the single-node replica set `rs0`
+    and a bounded cache.
+  - `--mongodb=remote` connects to an existing MongoDB (7.0+, replica set, TLS off-loopback). The URI comes
+    from `--mongodb-uri-file`, `BETAZEN_MONGODB_URI` or a hidden prompt, never from the command line.
+- Least-privilege database access:
+  - the service user's role cannot change the schema;
+  - on `audit_logs` it can only find and insert;
+  - migrations run only from the installer/CLI as the schema owner;
+  - the API refuses to start on a pending or newer schema.
+- Secrets reach the CLI through an inherited file descriptor (`BETAZEN_SECRETS_FD`), never through argv.
+- Admin panel overview shows MongoDB version, mode and replica set, and the Setup Center has a database item.
+- Tests run on a real `mongod` 8.0 replica set (mongodb-memory-server) instead of PGlite: 82 API tests, plus
+  5 browser E2E tests on the same engine.
+
+### Added
+- `betazen-sip db-check | db-provision-user | import-legacy-pg`.
+- Upgrade path from v0.2: the installer imports the owner, MFA secret, vault, recovery codes and the full audit
+  log from PostgreSQL once. The source chain is verified first. Afterwards PostgreSQL is stopped and disabled
+  (its data is kept).
+- Tests:
+  - concurrent TOTP and last-factor races;
+  - audit append under 25 concurrent writers;
+  - rollback leaves no audit entry;
+  - role limits on an authenticated `mongod`;
+  - TLS rule for remote URIs;
+  - the end-to-end v0.2 import, where the owner signs in with the same password, TOTP and recovery code.
+
+### Removed
+- PostgreSQL, `pg`, PGlite and the SQL migrations.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

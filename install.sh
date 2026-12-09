@@ -3,16 +3,27 @@
 # BetaZen SIP Controller - server installer
 #
 # Target : fresh, dedicated Ubuntu 24.04 LTS x86_64 server (root)
-# Scope  : infrastructure (Asterisk, PostgreSQL, Redis, Nginx, firewall, WireGuard
+# Scope  : infrastructure (Asterisk, MongoDB, Redis, Nginx, firewall, WireGuard
 #          keys, fail2ban) + the controller application from the release bundle
 #          next to this script (Node.js runtime, owner API, admin panel served
 #          over HTTPS on the server IP with a self-signed certificate until a
 #          domain is configured).
 #
-# Usage  : sudo bash install.sh [--check | --dry-run | --version | --help]
+# Usage  : sudo bash install.sh [options]
 #   (no flag)   run or resume the installation (completed stages are skipped)
 #   --check     preflight checks only, change nothing
 #   --dry-run   preflight + list the stages that would run, change nothing
+#
+# Database (MongoDB) - chosen on the first run, remembered afterwards:
+#   --mongodb=local            install MongoDB 8.0 on this server (default):
+#                              loopback only, authentication on, single-node
+#                              replica set, least-privilege service user
+#   --mongodb=remote           use an existing MongoDB (Atlas or self-hosted
+#                              replica set, 7.0+, TLS required off-loopback)
+#   --mongodb-uri-file=PATH    file whose first line is the remote connection
+#                              URI (mongodb+srv://user:pass@host/betazen_sip).
+#                              Or set BETAZEN_MONGODB_URI, or answer the prompt.
+#                              The URI is never put on the command line.
 #
 # Safety : refuses to run on a server with existing workloads (other listening
 #          services, Docker containers, cPanel, unmanaged Asterisk/DB/web
@@ -23,7 +34,16 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.2.0"
+INSTALLER_VERSION="0.3.0"
+
+# MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
+# (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
+MONGODB_SERIES="8.0"
+MONGODB_KEY_URL="https://pgp.mongodb.com/server-${MONGODB_SERIES}.asc"
+MONGODB_KEY_FPR="4B0752C1BCA238C0B4EE14DC41DE058A4E7DCA05"
+MONGODB_KEYRING="/usr/share/keyrings/mongodb-server-${MONGODB_SERIES}.gpg"
+MONGODB_RS="rs0"
+MONGODB_DB="betazen_sip"
 
 # Pinned Node.js LTS runtime for the controller. SHA-256 from nodejs.org SHASUMS256.txt.
 NODE_VERSION="24.23.0"
@@ -58,6 +78,8 @@ MIN_CPUS=2
 
 MODE=install
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
+DB_MODE_FLAG=""
+DB_URI_FILE=""
 
 # ---------------------------------------------------------------------- output
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_bld=$'\e[1m'; c_off=$'\e[0m'
@@ -70,7 +92,7 @@ fail() { echo "$(ts) ${c_red}[FAIL]${c_off} $*"; }
 die()  { fail "$*"; exit 1; }
 
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR>2 && /^#####/ {exit} NR>2 {sub(/^# ?/, ""); print}' "$0"
 }
 
 for arg in "$@"; do
@@ -78,7 +100,10 @@ for arg in "$@"; do
     --check) MODE=check ;;
     --dry-run) MODE=dry-run ;;
     --resume) MODE=install ;;
-    --version) echo "betazen-sip installer $INSTALLER_VERSION (Asterisk $ASTERISK_VERSION)"; exit 0 ;;
+    --mongodb=local|--mongodb=remote) DB_MODE_FLAG="${arg#--mongodb=}" ;;
+    --mongodb=*) echo "--mongodb must be 'local' or 'remote'"; exit 64 ;;
+    --mongodb-uri-file=*) DB_URI_FILE="${arg#--mongodb-uri-file=}" ;;
+    --version) echo "betazen-sip installer $INSTALLER_VERSION (Asterisk $ASTERISK_VERSION, MongoDB $MONGODB_SERIES)"; exit 0 ;;
     --help|-h) usage; exit 0 ;;
     --upgrade|--rollback|--repair|--uninstall)
       echo "$arg is not available in installer $INSTALLER_VERSION (planned: INS-08/INS-09/INS-12)."; exit 64 ;;
@@ -148,6 +173,75 @@ write_managed() {
   mv -f "$tmp" "$path"
 }
 
+# ---------------------------------------------------------------------- database choice
+# Remembered in $ETC/install.conf so later runs (upgrades) keep the same database.
+INSTALL_CONF="$ETC/install.conf"
+MONGO_ADMIN_ENV="$ETC/mongodb-admin.env"   # schema-owner URI, root-only (installer/CLI maintenance)
+MONGO_ROOT_ENV="$ETC/mongodb-root.env"     # break-glass root user of a LOCAL MongoDB, root-only
+DB_MODE=""
+REMOTE_URI=""
+
+# Rejects URIs that are malformed or unsafe to store in a systemd EnvironmentFile.
+valid_mongo_uri() {
+  local u="$1"
+  [[ "$u" =~ ^mongodb(\+srv)?://[^[:space:]\"\'\\\$\`]+$ ]] || return 1
+  return 0
+}
+
+# Remote MongoDB off-loopback must use TLS (mongodb+srv implies TLS); same rule as the API.
+remote_uri_tls_ok() {
+  local u="$1" hosts
+  if [[ "$u" == mongodb+srv://* ]]; then [[ ! "$u" =~ [?\&](tls|ssl)=false ]]; return; fi
+  hosts="$(sed -E 's#^mongodb://([^@/]*@)?([^/?]+).*#\2#' <<<"$u")"
+  if ! tr ',' '\n' <<<"$hosts" | grep -qvE '^(127\.[0-9.]+|localhost|\[::1\])(:[0-9]+)?$'; then return 0; fi
+  [[ "$u" =~ [?\&](tls|ssl)=true ]]
+}
+
+resolve_db_mode() {
+  local saved=""
+  saved="$(env_get "$INSTALL_CONF" MONGODB_MODE)"
+  [ -n "$saved" ] || saved="$(env_get "$ETC/api.env" BETAZEN_MONGODB_MODE)"
+  if [ -n "$DB_MODE_FLAG" ] && [ -n "$saved" ] && [ "$DB_MODE_FLAG" != "$saved" ]; then
+    die "this server already uses a $saved MongoDB; switching to $DB_MODE_FLAG is not supported by this installer (data would be left behind)"
+  fi
+  DB_MODE="${DB_MODE_FLAG:-$saved}"
+  if [ -z "$DB_MODE" ]; then
+    if [ -n "$DB_URI_FILE" ] || [ -n "${BETAZEN_MONGODB_URI:-}" ]; then
+      DB_MODE=remote
+    elif [ "$MODE" = install ] && [ -t 0 ]; then
+      echo
+      echo "  Database for the controller (MongoDB):"
+      echo "    1) Install MongoDB $MONGODB_SERIES on this server (recommended)"
+      echo "    2) Use an existing remote MongoDB (Atlas or your own replica set)"
+      local choice=""
+      read -r -p "  Choose 1 or 2 [1]: " choice
+      case "${choice:-1}" in 1) DB_MODE=local ;; 2) DB_MODE=remote ;; *) die "invalid choice" ;; esac
+    else
+      DB_MODE=local
+    fi
+  fi
+
+  [ "$DB_MODE" = remote ] || return 0
+  # A URI is needed on the first install, or when one is given explicitly (credential rotation).
+  if [ -n "$DB_URI_FILE" ] || [ -n "${BETAZEN_MONGODB_URI:-}" ] || [ -z "$(env_get "$ETC/api.env" MONGODB_URI)" ]; then
+    if [ -n "$DB_URI_FILE" ]; then
+      [ -r "$DB_URI_FILE" ] || die "cannot read $DB_URI_FILE"
+      REMOTE_URI="$(head -1 "$DB_URI_FILE" | tr -d '\r')"
+    elif [ -n "${BETAZEN_MONGODB_URI:-}" ]; then
+      REMOTE_URI="$BETAZEN_MONGODB_URI"
+    elif [ "$MODE" = install ] && [ -t 0 ]; then
+      echo "  Connection URI, e.g. mongodb+srv://USER:PASSWORD@cluster0.xxxx.mongodb.net/$MONGODB_DB"
+      echo "  (input is hidden; the user needs readWrite + dbAdmin on the database)"
+      read -r -s -p "  URI: " REMOTE_URI; echo
+    fi
+    if [ "$MODE" = install ]; then
+      [ -n "$REMOTE_URI" ] || die "remote MongoDB selected but no URI given (--mongodb-uri-file=PATH or BETAZEN_MONGODB_URI)"
+      valid_mongo_uri "$REMOTE_URI" || die "the MongoDB URI is malformed or contains characters that are not allowed (quotes, spaces, \\, \$, backtick)"
+      remote_uri_tls_ok "$REMOTE_URI" || die "a remote MongoDB must be reached over TLS: use mongodb+srv:// or add tls=true"
+    fi
+  fi
+}
+
 # ---------------------------------------------------------------------- preflight (INS-01)
 PREFLIGHT_FAILS=0
 pf_fail() { fail "$*"; PREFLIGHT_FAILS=$((PREFLIGHT_FAILS + 1)); }
@@ -185,14 +279,15 @@ preflight() {
   if [ "$previously_installed" = no ]; then
     command -v asterisk >/dev/null 2>&1 && pf_fail "Asterisk is already installed (not by BetaZen)"
     local svc
-    for svc in postgresql mysql mariadb redis-server nginx apache2 kamailio coturn; do
+    for svc in mongod postgresql mysql mariadb redis-server nginx apache2 kamailio coturn; do
       systemctl is-active --quiet "$svc" 2>/dev/null && pf_fail "service '$svc' is already running (not installed by BetaZen)"
     done
   fi
 
   # Every listening socket must belong to the base OS or (on re-run) to our own services.
   local allowed="sshd systemd-resolve"
-  [ "$previously_installed" = yes ] && allowed="$allowed asterisk postgres redis-server nginx"
+  # (postgres: v0.2 installations, until the upgrade has moved their data to MongoDB)
+  [ "$previously_installed" = yes ] && allowed="$allowed asterisk mongod postgres redis-server nginx"
   local conflicts=""
   while read -r local_addr proc; do
     local name pid exe
@@ -211,6 +306,15 @@ preflight() {
   fi
 
   if [ "$previously_installed" = yes ]; then info "Previous BetaZen installation state found: resuming"; fi
+
+  resolve_db_mode
+  if [ "$DB_MODE" = local ]; then
+    # MongoDB 5.0+ on x86_64 needs AVX.
+    if grep -qw avx /proc/cpuinfo; then ok "Database: local MongoDB $MONGODB_SERIES (CPU supports AVX)"; else pf_fail "this CPU lacks AVX, which MongoDB $MONGODB_SERIES requires: use --mongodb=remote"; fi
+    if curl -fsSI -m 15 "$MONGODB_KEY_URL" >/dev/null; then ok "Internet: MongoDB repository reachable"; else pf_fail "cannot reach $MONGODB_KEY_URL"; fi
+  else
+    ok "Database: remote MongoDB${REMOTE_URI:+ ($(sed -E 's#^(mongodb(\+srv)?://)([^@/]*@)?([^/?]+).*#\1\4#' <<<"$REMOTE_URI"))}"
+  fi
 
   if [ -f "$BUNDLE_DIR/MANIFEST" ]; then
     if (cd "$BUNDLE_DIR" && sed -n 's/^file //p' MANIFEST | sha256sum -c --quiet - >/dev/null 2>&1); then
@@ -231,7 +335,7 @@ preflight() {
 # ---------------------------------------------------------------------- stages
 # The firewall goes up immediately after packages: packages such as nginx start listening
 # as soon as they are installed, and nothing may stay reachable during the long build.
-STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_postgres s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
+STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
 ALWAYS_STAGES=(s110_app_release s120_tls_selfsigned s130_admin_site)
 
@@ -243,7 +347,7 @@ s10_packages() {
   info "Installing runtime packages"
   apt-get -y -q install --no-install-recommends \
     ca-certificates curl gnupg jq openssl ufw fail2ban python3-systemd \
-    nginx postgresql postgresql-contrib redis-server wireguard-tools certbot \
+    nginx redis-server wireguard-tools certbot \
     ffmpeg sngrep tcpdump unattended-upgrades logrotate
   # Ubuntu starts nginx with its public welcome page right away: remove it immediately.
   rm -f /etc/nginx/sites-enabled/default
@@ -253,7 +357,7 @@ s10_packages() {
     build-essential pkg-config autoconf automake libtool bzip2 patch python3 \
     libedit-dev libjansson-dev libxml2-dev uuid-dev libsqlite3-dev libssl-dev libsrtp2-dev \
     libcurl4-openssl-dev libspeex-dev libspeexdsp-dev libogg-dev libvorbis-dev libopus-dev \
-    libopusfile-dev libgsm1-dev libpq-dev libncurses-dev libnewt-dev libcap-dev libunbound-dev
+    libopusfile-dev libgsm1-dev libncurses-dev libnewt-dev libcap-dev libunbound-dev
   systemctl enable --now unattended-upgrades >/dev/null 2>&1 || true
 }
 
@@ -291,39 +395,144 @@ s30_master_key() {
   env_set "$envf" BETAZEN_MASTER_KEY_FILE "$key"
 }
 
-s40_postgres() {
-  systemctl enable --now postgresql >/dev/null
-  local envf="$ETC/api.env" pw url
-  url="$(env_get "$envf" DATABASE_URL)"
-  pw="$(sed -n 's#^postgres://betazen_api:\([^@]*\)@.*#\1#p' <<<"$url")"
-  [ -n "$pw" ] || pw="$(gen_secret)"
-  # Password via stdin: not visible in the process list or logs.
-  sudo -u postgres psql -q -v ON_ERROR_STOP=1 <<SQL >/dev/null 2>&1 || die "could not create/update the PostgreSQL role (details suppressed to avoid logging the password)"
-DO \$\$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'betazen_api') THEN
-    CREATE ROLE betazen_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
-  END IF;
-END \$\$;
-ALTER ROLE betazen_api PASSWORD '$pw';
-SQL
-  # (stdout+stderr discarded above: a psql error message could echo the statement)
-  if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='betazen_sip'" | grep -q 1; then
-    sudo -u postgres createdb -O betazen_api -E UTF8 betazen_sip
+s40_mongodb() {
+  local envf="$ETC/api.env"
+  touch "$INSTALL_CONF"; chown root:root "$INSTALL_CONF"; chmod 0600 "$INSTALL_CONF"
+  if [ "$DB_MODE" = remote ]; then
+    s40_mongodb_remote
+  else
+    s40_mongodb_local
   fi
-  sudo -u postgres psql -q -v ON_ERROR_STOP=1 -d betazen_sip <<'SQL' >/dev/null
-REVOKE ALL ON DATABASE betazen_sip FROM PUBLIC;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT ALL ON SCHEMA public TO betazen_api;
-SQL
-  env_set "$envf" DATABASE_URL "postgres://betazen_api:${pw}@127.0.0.1:5432/betazen_sip"
-  # Loopback only (Ubuntu default is 'localhost'; enforce it explicitly).
-  local conf; conf="$(ls /etc/postgresql/*/main/postgresql.conf | head -1)"
-  if ! grep -qE "^listen_addresses\s*=\s*'localhost'" "$conf"; then
-    install -d -m 0700 "$BACKUP_ROOT/$RUN_TS$(dirname "$conf")"; cp -a "$conf" "$BACKUP_ROOT/$RUN_TS$conf"
-    sed -i "s/^#\?listen_addresses\s*=.*/listen_addresses = 'localhost'/" "$conf"
-    systemctl restart postgresql
+  env_set "$INSTALL_CONF" MONGODB_MODE "$DB_MODE"
+  env_set "$envf" BETAZEN_MONGODB_MODE "$DB_MODE"
+}
+
+# Operator-provided MongoDB. Its reachability, version (7.0+) and replica-set/transaction
+# support are verified with the controller's own driver before the release goes live (s110).
+s40_mongodb_remote() {
+  local envf="$ETC/api.env"
+  if [ -n "$REMOTE_URI" ]; then
+    ( umask 077; touch "$MONGO_ADMIN_ENV" )
+    chown root:root "$MONGO_ADMIN_ENV"; chmod 0600 "$MONGO_ADMIN_ENV"
+    env_set "$MONGO_ADMIN_ENV" MONGODB_ADMIN_URI "$REMOTE_URI"
+    env_set "$envf" MONGODB_URI "$REMOTE_URI"
   fi
-  info "PostgreSQL: database betazen_sip, role betazen_api, loopback only"
+  [ -n "$(env_get "$envf" MONGODB_URI)" ] || die "no remote MongoDB URI configured"
+  info "MongoDB: remote ($(sed -E 's#^(mongodb(\+srv)?://)([^@/]*@)?([^/?]+).*#\1\4#' <<<"$(env_get "$envf" MONGODB_URI)")); verified when the release is deployed"
+}
+
+# mongosh that never takes a secret on its command line: scripts read credentials from
+# process.env, which only root can see for this process.
+mongo_eval() { mongosh --quiet --norc --nodb --eval "$1"; }
+
+s40_mongodb_local() {
+  local envf="$ETC/api.env"
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
+
+  # ---- official repository, signing key pinned by fingerprint
+  if [ ! -s "$MONGODB_KEYRING" ]; then
+    local asc; asc="$(mktemp)"
+    curl -fsSL --proto '=https' -o "$asc" "$MONGODB_KEY_URL"
+    local fpr
+    fpr="$(gpg --batch --show-keys --with-colons "$asc" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
+    [ "$fpr" = "$MONGODB_KEY_FPR" ] || { rm -f "$asc"; die "MongoDB signing key fingerprint mismatch (got ${fpr:-none}): refusing to add the repository"; }
+    gpg --batch --yes --dearmor -o "$MONGODB_KEYRING" "$asc"; rm -f "$asc"
+    chmod 0644 "$MONGODB_KEYRING"
+    ok "MongoDB signing key verified ($MONGODB_KEY_FPR)"
+  fi
+  echo "deb [ arch=amd64 signed-by=$MONGODB_KEYRING ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/$MONGODB_SERIES multiverse" \
+    > /etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list
+  apt-get update -q -o Dir::Etc::sourcelist="sources.list.d/mongodb-org-$MONGODB_SERIES.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+  apt-get -y -q install --no-install-recommends mongodb-org-server mongodb-mongosh
+  ok "MongoDB $(mongod --version | sed -n 's/^db version v//p') installed"
+
+  # ---- configuration: loopback only, authentication, replica set (transactions), bounded cache
+  install -d -m 0750 -o mongodb -g mongodb /etc/mongodb
+  if [ ! -s /etc/mongodb/keyfile ]; then
+    ( umask 077; openssl rand -base64 756 > /etc/mongodb/keyfile )
+  fi
+  chown mongodb:mongodb /etc/mongodb/keyfile; chmod 0400 /etc/mongodb/keyfile
+  local ram_mb cache_gb
+  ram_mb="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+  # 25% of RAM (Asterisk, media and the API need the rest), at least 0.25 GB.
+  cache_gb="$(awk -v m="$ram_mb" 'BEGIN { c = m / 4 / 1024; if (c < 0.25) c = 0.25; printf "%.2f", c }')"
+  if [ -f /etc/mongod.conf ] && ! grep -qF "Managed by BetaZen SIP Controller" /etc/mongod.conf; then
+    install -d -m 0700 "$BACKUP_ROOT/$RUN_TS/etc"; cp -a /etc/mongod.conf "$BACKUP_ROOT/$RUN_TS/etc/mongod.conf"
+    rm -f /etc/mongod.conf   # the package default; replaced by the managed file below
+  fi
+  write_managed /etc/mongod.conf root:root 0644 <<EOF
+# Managed by BetaZen SIP Controller
+storage:
+  dbPath: /var/lib/mongodb
+  wiredTiger:
+    engineConfig:
+      cacheSizeGB: $cache_gb
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod.log
+net:
+  port: 27017
+  bindIp: 127.0.0.1
+processManagement:
+  timeZoneInfo: /usr/share/zoneinfo
+security:
+  authorization: enabled
+  keyFile: /etc/mongodb/keyfile
+replication:
+  replSetName: $MONGODB_RS
+EOF
+  systemctl enable mongod >/dev/null 2>&1
+  systemctl restart mongod
+  local i
+  for i in $(seq 1 60); do
+    mongo_eval 'try { const c = new Mongo("mongodb://127.0.0.1:27017/?directConnection=true"); c.getDB("admin").runCommand({ ping: 1 }); print("up") } catch (e) {}' 2>/dev/null | grep -qx up && break
+    sleep 1
+  done
+
+  # ---- replica set + users (first run: via the localhost exception, then always authenticated)
+  local root_pw admin_pw app_pw
+  root_pw="$(env_get "$MONGO_ROOT_ENV" MONGODB_ROOT_PASSWORD)"
+  if [ -z "$root_pw" ]; then
+    root_pw="$(gen_secret)"
+    BZ_RS="$MONGODB_RS" mongo_eval '
+      const c = new Mongo("mongodb://127.0.0.1:27017/?directConnection=true");
+      const admin = c.getDB("admin");
+      try { admin.runCommand({ replSetInitiate: { _id: process.env.BZ_RS, members: [{ _id: 0, host: "127.0.0.1:27017" }] } }); } catch (e) {}
+      let primary = false;
+      for (let i = 0; i < 60 && !primary; i++) { primary = admin.runCommand({ hello: 1 }).isWritablePrimary === true; if (!primary) sleep(1000); }
+      if (!primary) { print("no-primary"); quit(1); }
+      print("primary");' | grep -qx primary || die "MongoDB replica set did not become primary"
+    # Root user via the localhost exception (allowed only while no user exists).
+    BZ_PW="$root_pw" mongo_eval '
+      const c = new Mongo("mongodb://127.0.0.1:27017/?directConnection=true");
+      c.getDB("admin").createUser({ user: "bz_root", pwd: process.env.BZ_PW, roles: [{ role: "root", db: "admin" }] });
+      print("created");' >/dev/null 2>&1 || die "could not create the MongoDB root user (details suppressed)"
+    ( umask 077; printf 'MONGODB_ROOT_USER=bz_root\nMONGODB_ROOT_PASSWORD=%s\n' "$root_pw" > "$MONGO_ROOT_ENV" )
+    chown root:root "$MONGO_ROOT_ENV"; chmod 0600 "$MONGO_ROOT_ENV"
+    ok "MongoDB replica set $MONGODB_RS initiated; root user created (credentials in $MONGO_ROOT_ENV, not displayed)"
+  fi
+
+  # Schema owner (installer migrations only) and the service user's password.
+  admin_pw="$(sed -n 's#^MONGODB_ADMIN_URI=mongodb://betazen_admin:\([^@]*\)@.*#\1#p' "$MONGO_ADMIN_ENV" 2>/dev/null | tail -1)"
+  [ -n "$admin_pw" ] || admin_pw="$(gen_secret)"
+  app_pw="$(sed -n 's#^mongodb://betazen_api:\([^@]*\)@.*#\1#p' <<<"$(env_get "$envf" MONGODB_URI)")"
+  [ -n "$app_pw" ] || app_pw="$(gen_secret)"
+  BZ_ROOT_PW="$root_pw" BZ_ADMIN_PW="$admin_pw" BZ_DB="$MONGODB_DB" BZ_RS="$MONGODB_RS" mongo_eval '
+    const c = new Mongo("mongodb://bz_root:" + process.env.BZ_ROOT_PW + "@127.0.0.1:27017/?authSource=admin&replicaSet=" + process.env.BZ_RS);
+    const db = c.getDB(process.env.BZ_DB);
+    const roles = [{ role: "dbOwner", db: process.env.BZ_DB }];
+    if (db.getUser("betazen_admin")) db.updateUser("betazen_admin", { pwd: process.env.BZ_ADMIN_PW, roles });
+    else db.createUser({ user: "betazen_admin", pwd: process.env.BZ_ADMIN_PW, roles });
+    print("ok");' 2>/dev/null | grep -qx ok || die "could not create/update the MongoDB schema-owner user (details suppressed)"
+
+  ( umask 077; touch "$MONGO_ADMIN_ENV" ); chown root:root "$MONGO_ADMIN_ENV"; chmod 0600 "$MONGO_ADMIN_ENV"
+  env_set "$MONGO_ADMIN_ENV" MONGODB_ADMIN_URI "mongodb://betazen_admin:${admin_pw}@127.0.0.1:27017/$MONGODB_DB?replicaSet=$MONGODB_RS&authSource=$MONGODB_DB"
+  # The service user itself (role betazenApp, least privilege) is created by the controller CLI
+  # once the release is deployed (s110), because the role's privileges are defined in code.
+  env_set "$envf" MONGODB_URI "mongodb://betazen_api:${app_pw}@127.0.0.1:27017/$MONGODB_DB?replicaSet=$MONGODB_RS&authSource=$MONGODB_DB"
+  env_set "$INSTALL_CONF" MONGODB_APP_PASSWORD_SET 1
+  info "MongoDB: loopback only, authentication on, replica set $MONGODB_RS, cache ${cache_gb} GB"
 }
 
 s50_redis() {
@@ -668,6 +877,62 @@ s100_node_runtime() {
   ok "Node.js runtime: $("$NODE_BIN" --version) at $NODE_HOME"
 }
 
+# Runs the controller CLI of release <dir> as the service user with the schema-owner
+# connection. Secrets reach it only through descriptor 3 (bash builtins, no argv/env).
+# Optional: CLI_SECRET_EXTRA="KEY=value" adds one more secret line.
+cli_admin() {
+  local dir="$1"; shift
+  local admin_uri; admin_uri="$(env_get "$MONGO_ADMIN_ENV" MONGODB_ADMIN_URI)"
+  [ -n "$admin_uri" ] || die "schema-owner connection missing ($MONGO_ADMIN_ENV)"
+  ( cd "$dir/apps/api" && setpriv --reuid=betazen-api --regid=betazen-api --init-groups --no-new-privs \
+      env -i PATH=/usr/bin:/bin NODE_ENV=production BETAZEN_ENV_FILE="$ETC/api.env" BETAZEN_SECRETS_FD=3 \
+      "$NODE_BIN" dist/cli.js "$@" 3< <(printf 'MONGODB_ADMIN_URI=%s\n%s\n' "$admin_uri" "${CLI_SECRET_EXTRA:-}") )
+}
+
+# ---- upgrade from v0.2 (PostgreSQL): move the owner, MFA, vault and audit log to MongoDB once.
+LEGACY_MARK="$STATE/legacy-pg-imported"
+legacy_pg_present() {
+  [ ! -f "$LEGACY_MARK" ] && command -v psql >/dev/null 2>&1 && systemctl list-unit-files postgresql.service >/dev/null 2>&1 \
+    && systemctl is-active --quiet postgresql \
+    && sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='betazen_sip'" 2>/dev/null | grep -qx 1
+}
+
+legacy_pg_import() {
+  local dest="$1"
+  legacy_pg_present || return 0
+  info "Upgrading from PostgreSQL: exporting the v0.2 data (owner, MFA, vault, audit log)"
+  local dir="$STATE/legacy-export.$RUN_TS" t
+  install -d -m 0700 -o betazen-api -g betazen-api "$dir"
+  for t in server_settings owner_account secrets_metadata secret_values recovery_codes audit_logs; do
+    if sudo -u postgres psql -d betazen_sip -tAc "SELECT to_regclass('public.$t') IS NOT NULL" | grep -qx t; then
+      # Written by root into the service user's private directory; never printed.
+      sudo -u postgres psql -d betazen_sip -v ON_ERROR_STOP=1 -tAc "SELECT coalesce(json_agg(t), '[]'::json) FROM $t t" > "$dir/$t.json"
+      chown betazen-api:betazen-api "$dir/$t.json"; chmod 0600 "$dir/$t.json"
+    fi
+  done
+  if cli_admin "$dest" import-legacy-pg "$dir"; then
+    shred -u "$dir"/*.json 2>/dev/null || rm -f "$dir"/*.json
+    rmdir "$dir"
+    LEGACY_IMPORTED_NOW=1
+    ok "v0.2 data imported into MongoDB (audit chain verified)"
+  else
+    shred -u "$dir"/*.json 2>/dev/null || rm -f "$dir"/*.json
+    rmdir "$dir" 2>/dev/null || true
+    die "import from PostgreSQL failed; nothing was switched (PostgreSQL and the old release keep running)"
+  fi
+}
+
+# After the new release is healthy: PostgreSQL is no longer used. It is stopped and disabled,
+# NOT purged (its data stays in /var/lib/postgresql until the owner removes it).
+legacy_pg_retire() {
+  [ "${LEGACY_IMPORTED_NOW:-0}" = 1 ] || return 0
+  systemctl disable --now postgresql >/dev/null 2>&1 || true
+  sed -i '/^DATABASE_URL=/d' "$ETC/api.env"
+  echo "$(ts) installer=$INSTALLER_VERSION" > "$LEGACY_MARK"
+  journal "LEGACY postgresql imported and stopped (data kept in /var/lib/postgresql)"
+  ok "PostgreSQL stopped and disabled (data kept; remove later with: apt purge postgresql*)"
+}
+
 # Deploys the release bundle as a new immutable release directory and switches
 # $PREFIX/current atomically. Runs on every installer run; unchanged bundles are no-ops.
 s110_app_release() {
@@ -691,6 +956,8 @@ s110_app_release() {
   fi
 
   # CLI wrapper (root only). Drops to the service user; passes the env FILE, never its values.
+  # Maintenance commands get the schema-owner connection through an inherited descriptor
+  # (root opens the root-only file; the URI never appears in argv or the environment).
   write_managed /usr/local/sbin/betazen-sip root:root 0750 <<EOF
 #!/bin/sh
 # Managed by BetaZen SIP Controller
@@ -698,14 +965,28 @@ s110_app_release() {
 set -eu
 [ "\$(id -u)" -eq 0 ] || { echo "betazen-sip must be run as root" >&2; exit 77; }
 cd $PREFIX/current/apps/api
+case "\${1:-}" in
+  migrate|db-check|db-provision-user|import-legacy-pg)
+    exec 3<$MONGO_ADMIN_ENV
+    exec setpriv --reuid=betazen-api --regid=betazen-api --init-groups --no-new-privs \\
+      env -i PATH=/usr/bin:/bin NODE_ENV=production BETAZEN_ENV_FILE=$ETC/api.env BETAZEN_SECRETS_FD=3 \\
+      $NODE_BIN dist/cli.js "\$@" ;;
+esac
 exec setpriv --reuid=betazen-api --regid=betazen-api --init-groups --no-new-privs \\
   env -i PATH=/usr/bin:/bin NODE_ENV=production BETAZEN_ENV_FILE=$ETC/api.env \\
   $NODE_BIN dist/cli.js "\$@"
 EOF
 
-  # Migrations run from the NEW release before traffic is switched to it.
-  ( cd "$dest/apps/api" && setpriv --reuid=betazen-api --regid=betazen-api --init-groups --no-new-privs \
-      env -i PATH=/usr/bin:/bin NODE_ENV=production BETAZEN_ENV_FILE="$ETC/api.env" "$NODE_BIN" dist/cli.js migrate )
+  # Database checks and migrations run from the NEW release before traffic is switched to it.
+  cli_admin "$dest" db-check || die "MongoDB check failed: the database must be reachable, version 7.0+, and a replica set"
+  cli_admin "$dest" migrate
+  if [ "$DB_MODE" = local ]; then
+    local app_pw
+    app_pw="$(sed -n 's#^mongodb://betazen_api:\([^@]*\)@.*#\1#p' <<<"$(env_get "$ETC/api.env" MONGODB_URI)")"
+    [ -n "$app_pw" ] || die "service database password missing from $ETC/api.env"
+    CLI_SECRET_EXTRA="BETAZEN_DB_APP_PASSWORD=$app_pw" cli_admin "$dest" db-provision-user
+  fi
+  legacy_pg_import "$dest"
 
   local previous=""; [ -L "$PREFIX/current" ] && previous="$(readlink -f "$PREFIX/current")"
   ln -sfn "$dest" "$PREFIX/current.new" && mv -Tf "$PREFIX/current.new" "$PREFIX/current"
@@ -715,8 +996,8 @@ EOF
 # Managed by BetaZen SIP Controller
 [Unit]
 Description=BetaZen SIP Controller - owner admin API (loopback only)
-After=network-online.target postgresql.service redis-server.service
-Wants=network-online.target postgresql.service
+After=network-online.target $( [ "$DB_MODE" = local ] && echo "mongod.service ")redis-server.service
+Wants=network-online.target$( [ "$DB_MODE" = local ] && echo " mongod.service")
 
 [Service]
 Type=simple
@@ -772,6 +1053,7 @@ EOF
     die "betazen-api did not become healthy"
   fi
   ok "Controller API $version running on 127.0.0.1:3001"
+  legacy_pg_retire
 
   # Keep the three newest releases (and always the current one).
   local keep=0 r
@@ -926,14 +1208,16 @@ health() {
   echo
   info "Health check"
   local problems=0 svc
-  for svc in asterisk postgresql redis-server nginx fail2ban betazen-api; do
+  local services="asterisk redis-server nginx fail2ban betazen-api"
+  [ "$DB_MODE" = local ] && services="asterisk mongod redis-server nginx fail2ban betazen-api"
+  for svc in $services; do
     if systemctl is-active --quiet "$svc"; then ok "service $svc active"; else fail "service $svc NOT active"; problems=$((problems+1)); fi
   done
   ufw status | grep -q "Status: active" && ok "firewall active" || { fail "firewall inactive"; problems=$((problems+1)); }
 
   # Private ports must never listen on a public address (SEC-20).
   local port line
-  for port in 5432 6379 8088 5038 5060 3001; do
+  for port in 27017 5432 6379 8088 5038 5060 3001; do
     while read -r line; do
       [ -z "$line" ] && continue
       case "$line" in
@@ -946,12 +1230,17 @@ health() {
 
   # Real logins with the generated credentials. Secrets are passed through the
   # environment or stdin, never argv (argv is visible to every local user).
-  local db_url redis_url db_pw redis_pw ari_url ari_user ari_pw code
-  db_url="$(env_get "$ETC/api.env" DATABASE_URL)"
-  db_pw="$(sed -n 's#^postgres://[^:]*:\([^@]*\)@.*#\1#p' <<<"$db_url")"
-  if PGPASSWORD="$db_pw" psql -h 127.0.0.1 -U betazen_api -d betazen_sip -tAc 'select 1' 2>/dev/null | grep -qx 1; then
-    ok "PostgreSQL login as betazen_api"
-  else fail "PostgreSQL login as betazen_api failed"; problems=$((problems+1)); fi
+  local redis_url redis_pw ari_url ari_user ari_pw code
+  # The service's own connection (least-privilege user), through the controller's driver.
+  if /usr/local/sbin/betazen-sip status >/dev/null 2>&1; then
+    ok "MongoDB: service user connects, schema current, audit chain intact"
+  else fail "MongoDB check failed (run: betazen-sip status)"; problems=$((problems+1)); fi
+  if [ "$DB_MODE" = local ]; then
+    # Unauthenticated access must be refused.
+    if mongo_eval 'try { new Mongo("mongodb://127.0.0.1:27017/?directConnection=true").getDB("betazen_sip").getCollectionNames(); print("OPEN") } catch (e) { print("refused") }' 2>/dev/null | grep -qx refused; then
+      ok "MongoDB: authentication required (anonymous access refused)"
+    else fail "MongoDB accepts unauthenticated access"; problems=$((problems+1)); fi
+  fi
 
   redis_url="$(env_get "$ETC/api.env" REDIS_URL)"
   redis_pw="$(sed -n 's#^redis://[^:/@]*:\([^@]*\)@.*#\1#p' <<<"$redis_url")"
@@ -984,14 +1273,14 @@ health() {
   echo "${c_bld}================ BetaZen SIP Controller - installation summary ================${c_off}"
   printf '  %-22s %s\n' "Installer" "$INSTALLER_VERSION"
   printf '  %-22s %s\n' "Asterisk" "$(asterisk -V 2>/dev/null || echo 'not installed')"
-  printf '  %-22s %s\n' "PostgreSQL" "$(sudo -u postgres psql -tAc 'SHOW server_version' 2>/dev/null || echo '?')"
+  printf '  %-22s %s\n' "MongoDB" "$( [ "$DB_MODE" = local ] && echo "$(mongod --version 2>/dev/null | sed -n 's/^db version v//p') (local, loopback, replica set $MONGODB_RS)" || echo "remote ($(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^database: *//p'))")"
   printf '  %-22s %s\n' "Redis" "$(redis-server --version 2>/dev/null | awk '{print $3}' | tr -d 'v=')"
   printf '  %-22s %s\n' "Controller" "$(readlink -f "$PREFIX/current" 2>/dev/null || echo 'not deployed') (Node.js $("$NODE_BIN" --version 2>/dev/null || echo '?'))"
   printf '  %-22s %s\n' "Admin panel" "https://$(server_ips | head -1)/"
   printf '  %-22s %s\n' "Owner" "$(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^owner: *//p' || echo '?')"
   printf '  %-22s %s\n' "Public IPv4" "$(curl -fs4 -m 5 https://api.ipify.org 2>/dev/null || echo unknown)"
   printf '  %-22s %s\n' "WireGuard server key" "$(cat /etc/wireguard/betazen-server.pub 2>/dev/null || echo none)"
-  printf '  %-22s %s\n' "Secrets" "$ETC/{master.key,api.env,runtime.env} (not displayed)"
+  printf '  %-22s %s\n' "Secrets" "$ETC/{master.key,api.env,runtime.env,mongodb-*.env} (not displayed)"
   printf '  %-22s %s\n' "Logs" "$LOG, $BUILD_LOG"
   echo
   echo "  First login: run 'betazen-sip enroll-token' on this console and open the admin panel."

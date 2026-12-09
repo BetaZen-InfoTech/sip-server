@@ -4,7 +4,7 @@ import { Badge, ErrorNote, PageHeader, Spinner, formatBytes, formatDuration, for
 
 const SERVICE_LABELS: Record<string, string> = {
   asterisk: 'Asterisk (call engine)',
-  postgresql: 'PostgreSQL',
+  mongod: 'MongoDB',
   'redis-server': 'Redis',
   nginx: 'Nginx (HTTPS)',
   fail2ban: 'Fail2ban',
@@ -125,7 +125,12 @@ export function Overview() {
                 {[
                   ['Operating system', data.host.os],
                   ['Kernel / arch', `${data.host.kernel} · ${data.host.arch}`],
-                  ['Database', data.database.version ?? 'unknown'],
+                  [
+                    'Database',
+                    data.database.reachable
+                      ? `${data.database.version ?? 'MongoDB'} · ${data.database.mode}${data.database.replicaSet ? ` · replica set ${data.database.replicaSet}` : ''}`
+                      : `MongoDB unreachable (${data.database.mode})`,
+                  ],
                   ['Runtime', `Node.js ${data.host.nodeVersion}`],
                   ['Controller', `v${data.controller.version} · node ${data.controller.nodeId}`],
                   [

@@ -29,7 +29,6 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 ```text
 apps/api/                  NestJS owner admin API (/admin/v1) + console CLI (betazen-sip)
 apps/admin-web/            React admin panel (static, served by Nginx)
-database/migrations/       Forward-only SQL migrations
 e2e/                       Playwright browser tests (local harness or real server)
 scripts/build-release.sh   Builds the installable release bundle
 install.sh                 Server installer (infrastructure + application)
@@ -44,7 +43,7 @@ Requirements: Node.js 22.12+ (developed on 24), npm 10+.
 ```bash
 npm install
 npm run typecheck
-npm test                                   # API unit + HTTP tests on PGlite (real PostgreSQL SQL, no server needed)
+npm test                                   # API unit + HTTP tests on a real mongod 8.0 replica set (downloaded once, cached)
 npm run build
 npx playwright install chromium
 npx playwright test -c e2e/playwright.config.ts   # browser tests against a local same-origin harness

@@ -1,8 +1,11 @@
 import 'reflect-metadata';
-import { createAppContext, defaultMigrationsDir, type AppContext } from './app-context';
+import { createAppContext, openStore, type AppContext } from './app-context';
 import { AuthError } from './auth/owner-auth.service';
-import { loadConfig, readEnvFile } from './config';
-import { migrate } from './database/migrator';
+import { loadConfig, readEnvFd, readEnvFile, type AppConfig } from './config';
+import { importLegacyPostgres } from './database/legacy-import';
+import { migrate, migrationState } from './database/migrator';
+import { redactMongoUri, type Store } from './database/mongo';
+import { APP_ROLE, ensureAppRole } from './database/roles';
 
 /**
  * Local console CLI (run as root through /usr/local/sbin/betazen-sip, which drops to the
@@ -10,32 +13,105 @@ import { migrate } from './database/migrator';
  */
 const USAGE = `Usage: betazen-sip <command>
 
-  status                 Owner, sessions and audit-chain summary
+  status                 Owner, sessions, database and audit-chain summary
   enroll-token           One-time token to create the owner account in the admin panel (1 h)
   login-token            One-time sign-in token used instead of email OTP until SMTP is set up (10 min)
-  migrate                Apply pending database migrations
   verify-audit           Recompute the audit-log hash chain
   owner reset --confirm  Delete the owner account (sessions, MFA, recovery codes) to re-enroll
+
+  Installer / maintenance (need the schema-owner connection, MONGODB_ADMIN_URI):
+  db-check               Connect and report version, replica set and transaction support
+  migrate                Apply pending schema migrations (and the service role on local MongoDB)
+  db-provision-user      Create/update the least-privilege service user (password from
+                         BETAZEN_DB_APP_PASSWORD, user name from BETAZEN_DB_APP_USER)
+  Secrets for these commands are read from the file descriptor in BETAZEN_SECRETS_FD.
+  import-legacy-pg <dir> One-time import of a v0.2 PostgreSQL export (installer upgrade path)
 `;
 
-async function withContext<T>(fn: (ctx: AppContext) => Promise<T>): Promise<T> {
-  // The root wrapper passes the env file path instead of sourcing it into a shell.
+/** Environment: the service env FILE (path from the root wrapper), secrets from an inherited fd, then process env. */
+const ENV: Record<string, string | undefined> = (() => {
   const fileEnv = process.env.BETAZEN_ENV_FILE ? readEnvFile(process.env.BETAZEN_ENV_FILE) : {};
-  const ctx = await createAppContext(loadConfig({ ...fileEnv, ...process.env }));
+  const secretEnv = readEnvFd(process.env.BETAZEN_SECRETS_FD);
+  return { ...fileEnv, ...secretEnv, ...process.env };
+})();
+
+function config(): AppConfig {
+  return loadConfig(ENV);
+}
+
+async function withContext<T>(fn: (ctx: AppContext) => Promise<T>, admin = false): Promise<T> {
+  const ctx = await createAppContext(config(), { admin });
   try {
     return await fn(ctx);
   } finally {
-    await ctx.db.close();
+    await ctx.store.close();
+  }
+}
+
+async function withAdminStore<T>(fn: (store: Store, cfg: AppConfig) => Promise<T>): Promise<T> {
+  const cfg = config();
+  const store = await openStore(cfg, { admin: true });
+  try {
+    return await fn(store, cfg);
+  } finally {
+    await store.close();
   }
 }
 
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case 'db-check':
+      return withAdminStore(async (store, cfg) => {
+        const info = await store.info();
+        console.log(`database:     MongoDB ${info.version} (${cfg.BETAZEN_MONGODB_MODE}) at ${info.host}`);
+        console.log(`topology:     ${info.replicaSet ? `replica set ${info.replicaSet}` : info.sharded ? 'sharded cluster' : 'standalone'}`);
+        console.log(`transactions: ${info.transactions ? 'supported' : 'NOT supported'}`);
+        console.log(`database:     ${store.db.databaseName}`);
+        if (!info.transactions) {
+          console.error('error: MongoDB must be a replica set or sharded cluster (transactions are required)');
+          return 3;
+        }
+        const major = Number(info.version.split('.')[0]);
+        if (!(major >= 7)) {
+          console.error('error: MongoDB 7.0 or newer is required');
+          return 3;
+        }
+        return 0;
+      });
     case 'migrate':
-      return withContext(async (ctx) => {
-        const r = await migrate(ctx.db, ctx.config.BETAZEN_MIGRATIONS_DIR ?? defaultMigrationsDir());
+      return withAdminStore(async (store, cfg) => {
+        const r = await migrate(store);
         console.log(r.applied.length ? `applied: ${r.applied.join(', ')}` : 'database is up to date');
+        if (cfg.BETAZEN_MONGODB_MODE === 'local' && cfg.MONGODB_ADMIN_URI) {
+          await ensureAppRole(store.db);
+          console.log(`role ${APP_ROLE} up to date`);
+        }
+        return 0;
+      });
+    case 'db-provision-user':
+      return withAdminStore(async (store) => {
+        const name = ENV.BETAZEN_DB_APP_USER ?? 'betazen_api';
+        const password = ENV.BETAZEN_DB_APP_PASSWORD;
+        if (!password || password.length < 24) {
+          console.error('error: BETAZEN_DB_APP_PASSWORD (24+ characters) is required');
+          return 64;
+        }
+        await ensureAppRole(store.db, { name, password });
+        console.log(`service user ${name} has role ${APP_ROLE} on ${store.db.databaseName}`);
+        return 0;
+      });
+    case 'import-legacy-pg':
+      if (!rest[0]) break;
+      return withAdminStore(async (store) => {
+        const r = await importLegacyPostgres(store, rest[0]!);
+        if (r.skipped) {
+          console.log('legacy PostgreSQL data was already imported');
+          return 0;
+        }
+        console.log(
+          `imported: owner ${r.owner ? 'yes' : 'no'}, ${r.secrets} secrets, ${r.recoveryCodes} recovery codes, ${r.auditEntries} audit entries, ${r.settings} settings`,
+        );
         return 0;
       });
     case 'enroll-token':
@@ -49,15 +125,16 @@ async function main(argv: string[]): Promise<number> {
       });
     case 'status':
       return withContext(async (ctx) => {
-        const owner = await ctx.db.query<{ email: string; created_at: Date; status: string }>('SELECT email, created_at, status FROM owner_account LIMIT 1');
-        const sessions = await ctx.db.query<{ n: string }>(
-          'SELECT count(*) AS n FROM admin_sessions WHERE revoked_at IS NULL AND absolute_expires_at > now()',
-        );
+        const owner = await ctx.auth.ownerProfile();
+        const sessions = await ctx.auth.countOpenSessions();
         const chain = await ctx.audit.verifyChain();
-        const o = owner.rows[0];
-        console.log(`owner:          ${o ? `${o.email} (${o.status}, since ${new Date(o.created_at).toISOString()})` : 'not enrolled - run: betazen-sip enroll-token'}`);
+        const info = await ctx.store.info();
+        const schema = await migrationState(ctx.store);
+        console.log(`owner:          ${owner ? `${owner.email} (${owner.status}, since ${owner.createdAt.toISOString()})` : 'not enrolled - run: betazen-sip enroll-token'}`);
         console.log(`email OTP:      ${(await ctx.auth.isEmailOtpActive()) ? 'active' : 'inactive (console sign-in tokens in use)'}`);
-        console.log(`open sessions:  ${sessions.rows[0]?.n ?? 0}`);
+        console.log(`open sessions:  ${sessions}`);
+        console.log(`database:       MongoDB ${info.version} (${ctx.config.BETAZEN_MONGODB_MODE}) ${redactMongoUri(info.host)}, ${info.replicaSet ? `rs ${info.replicaSet}` : 'no replica set'}`);
+        console.log(`schema:         ${schema.pending.length ? `PENDING ${schema.pending.join(', ')}` : `current (${schema.applied.length} migrations)`}`);
         console.log(`audit chain:    ${chain.ok ? `intact (${chain.checked} entries)` : `BROKEN at entry ${chain.brokenAtId}`}`);
         return chain.ok ? 0 : 2;
       });

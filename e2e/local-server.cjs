@@ -1,7 +1,7 @@
 /**
  * LOCAL TEST HARNESS ONLY (never deployed). Emulates the production layout on one origin:
  *   - static admin-web build with the same security headers/CSP as the Nginx site
- *   - the real admin API (apps/api/dist) on an embedded PGlite database
+ *   - the real admin API (apps/api/dist) on a throw-away real MongoDB replica set (in-process)
  *   - a loopback-only "console" port that issues console tokens, standing in for the
  *     root-only `betazen-sip enroll-token|login-token` CLI on the server
  *
@@ -29,15 +29,14 @@ async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'betazen-e2e-'));
   const config = loadConfig({
     NODE_ENV: 'development',
-    BETAZEN_DEV_PGLITE_DIR: dataDir,
+    BETAZEN_DEV_MONGODB: 'memory',
     BETAZEN_MASTER_KEY_FILE: path.join(dataDir, 'no-master.key'),
     BETAZEN_RUNTIME_ENV_FILE: path.join(dataDir, 'no-runtime.env'),
     BETAZEN_TLS_CERT_FILE: path.join(dataDir, 'no-server.crt'),
-    BETAZEN_MIGRATIONS_DIR: path.join(__dirname, '..', 'database', 'migrations'),
     COOKIE_SECURE: process.env.E2E_COOKIE_SECURE ?? 'true',
   });
   const ctx = await createAppContext(config);
-  await migrate(ctx.db, config.BETAZEN_MIGRATIONS_DIR);
+  await migrate(ctx.store);
   const admin = await createAdminApp(ctx, { logger: ['error', 'warn'] });
 
   const web = express();
@@ -67,8 +66,8 @@ async function main() {
   consoleApp.post('/owner/reset', async (_req, res) => res.json({ removed: await ctx.auth.resetOwner() }));
   // Simulates the passage of time past the 5-minute step-up window for open sessions.
   consoleApp.post('/sessions/age-mfa', async (_req, res) => {
-    const r = await ctx.db.query("UPDATE admin_sessions SET mfa_verified_at = now() - interval '10 minutes' WHERE revoked_at IS NULL");
-    res.json({ updated: r.rowCount });
+    const r = await ctx.store.col('admin_sessions').updateMany({ revoked_at: null }, { $set: { mfa_verified_at: new Date(Date.now() - 10 * 60_000) } });
+    res.json({ updated: r.modifiedCount });
   });
   consoleApp.listen(CONSOLE_PORT, '127.0.0.1', () => console.log(`e2e console on http://127.0.0.1:${CONSOLE_PORT}`));
 }

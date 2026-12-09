@@ -1,6 +1,6 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import type { Db, Queryable } from '../database/db';
+import { inTx, type Store, type Tx } from '../database/mongo';
 
 /**
  * Encrypted secret store (SEC-11, ADR-09).
@@ -72,13 +72,34 @@ interface StoredValue {
   auth_tag: string;
 }
 
+interface VersionDoc extends StoredValue {
+  version: number;
+  created_at: Date;
+}
+
+/** One document per secret; all versions are kept so rotation is auditable. */
+export interface SecretDoc {
+  _id: string;
+  name: string;
+  purpose: string;
+  current_version: number;
+  versions: VersionDoc[];
+  created_at: Date;
+  rotated_at?: Date | null;
+  last_accessed_at?: Date | null;
+}
+
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_.:-]{1,127}$/;
 
 export class SecretVault {
   constructor(
-    private readonly db: Db,
+    private readonly store: Store,
     private readonly keyring: MasterKeyring,
   ) {}
+
+  private get secrets() {
+    return this.store.col<SecretDoc>('secrets');
+  }
 
   private aad(secretId: string, version: number): Buffer {
     return Buffer.from(`betazen-secret:${secretId}:${version}`, 'utf8');
@@ -112,58 +133,55 @@ export class SecretVault {
   }
 
   /** Creates the secret or stores a new version of it (rotation). Returns its id and version. */
-  async put(name: string, purpose: string, plaintext: string, tx?: Queryable): Promise<{ id: string; version: number }> {
+  async put(name: string, purpose: string, plaintext: string, tx?: Tx): Promise<{ id: string; version: number }> {
     if (!NAME_PATTERN.test(name)) throw new SecretVaultError(`invalid secret name ${name}`);
-    const run = async (q: Queryable) => {
-      const existing = await q.query<{ id: string; current_version: number }>(
-        'SELECT id, current_version FROM secrets_metadata WHERE name = $1 FOR UPDATE',
-        [name],
+    const run = async (session: Tx) => {
+      const now = new Date();
+      // Reserve the next version atomically (creates the secret on first use).
+      const doc = await this.secrets.findOneAndUpdate(
+        { name },
+        {
+          $inc: { current_version: 1 },
+          $setOnInsert: { _id: randomUUID(), purpose, versions: [], created_at: now },
+        },
+        { upsert: true, returnDocument: 'after', session },
       );
-      let id: string;
-      let version: number;
-      if (existing.rows[0]) {
-        id = existing.rows[0].id;
-        version = existing.rows[0].current_version + 1;
-        await q.query('UPDATE secrets_metadata SET current_version = $2, rotated_at = now() WHERE id = $1', [id, version]);
-      } else {
-        const created = await q.query<{ id: string }>(
-          'INSERT INTO secrets_metadata (name, purpose) VALUES ($1, $2) RETURNING id',
-          [name, purpose],
-        );
-        id = created.rows[0]!.id;
-        version = 1;
-      }
+      const id = doc!._id;
+      const version = doc!.current_version;
       const v = this.encrypt(id, version, plaintext);
-      await q.query(
-        'INSERT INTO secret_values (secret_id, version, key_version, nonce, ciphertext, auth_tag) VALUES ($1, $2, $3, $4, $5, $6)',
-        [id, version, v.key_version, v.nonce, v.ciphertext, v.auth_tag],
+      await this.secrets.updateOne(
+        { _id: id },
+        { $push: { versions: { version, ...v, created_at: now } }, ...(version > 1 ? { $set: { rotated_at: now } } : {}) },
+        { session },
       );
       return { id, version };
     };
-    return tx ? run(tx) : this.db.transaction(run);
+    return tx ? run(tx) : this.store.transaction(run);
+  }
+
+  private open(doc: SecretDoc | null): string | null {
+    if (!doc) return null;
+    const v = doc.versions.find((x) => x.version === doc.current_version);
+    if (!v) throw new SecretVaultError(`secret ${doc.name} has no value for version ${doc.current_version}`);
+    return this.decrypt(doc._id, v.version, v);
   }
 
   /** Current plaintext by id, or null when the secret does not exist. */
-  async getById(id: string, q: Queryable = this.db): Promise<string | null> {
-    const r = await q.query<StoredValue & { version: number }>(
-      `SELECT v.version, v.key_version, v.nonce, v.ciphertext, v.auth_tag
-         FROM secrets_metadata m JOIN secret_values v ON v.secret_id = m.id AND v.version = m.current_version
-        WHERE m.id = $1`,
-      [id],
-    );
-    const row = r.rows[0];
-    if (!row) return null;
-    await q.query('UPDATE secrets_metadata SET last_accessed_at = now() WHERE id = $1', [id]);
-    return this.decrypt(id, row.version, row);
+  async getById(id: string, tx?: Tx): Promise<string | null> {
+    const doc = await this.secrets.findOne({ _id: id }, inTx(tx));
+    // Access time is bookkeeping only: never part of the caller's transaction.
+    if (doc && !tx) await this.secrets.updateOne({ _id: id }, { $set: { last_accessed_at: new Date() } });
+    return this.open(doc);
   }
 
-  async getByName(name: string, q: Queryable = this.db): Promise<string | null> {
-    const r = await q.query<{ id: string }>('SELECT id FROM secrets_metadata WHERE name = $1', [name]);
-    return r.rows[0] ? this.getById(r.rows[0].id, q) : null;
+  async getByName(name: string, tx?: Tx): Promise<string | null> {
+    const doc = await this.secrets.findOne({ name }, inTx(tx));
+    if (doc && !tx) await this.secrets.updateOne({ _id: doc._id }, { $set: { last_accessed_at: new Date() } });
+    return this.open(doc);
   }
 
-  async delete(name: string, q: Queryable = this.db): Promise<void> {
-    await q.query('DELETE FROM secrets_metadata WHERE name = $1', [name]);
+  async delete(name: string, tx?: Tx): Promise<void> {
+    await this.secrets.deleteOne({ name }, inTx(tx));
   }
 
   /**
@@ -171,20 +189,19 @@ export class SecretVault {
    * Run after adding a new key to the keyring and making it current.
    */
   async reencryptToCurrentKey(): Promise<number> {
-    return this.db.transaction(async (tx) => {
-      const r = await tx.query<StoredValue & { secret_id: string; version: number }>(
-        'SELECT secret_id, version, key_version, nonce, ciphertext, auth_tag FROM secret_values WHERE key_version <> $1 FOR UPDATE',
-        [this.keyring.current],
-      );
-      for (const row of r.rows) {
-        const plain = this.decrypt(row.secret_id, row.version, row);
-        const v = this.encrypt(row.secret_id, row.version, plain);
-        await tx.query(
-          'UPDATE secret_values SET key_version = $3, nonce = $4, ciphertext = $5, auth_tag = $6 WHERE secret_id = $1 AND version = $2',
-          [row.secret_id, row.version, v.key_version, v.nonce, v.ciphertext, v.auth_tag],
-        );
+    return this.store.transaction(async (session) => {
+      let count = 0;
+      const docs = await this.secrets.find({ 'versions.key_version': { $ne: this.keyring.current } }, { session }).toArray();
+      for (const doc of docs) {
+        const versions = doc.versions.map((v) => {
+          if (v.key_version === this.keyring.current) return v;
+          count++;
+          const plain = this.decrypt(doc._id, v.version, v);
+          return { ...v, ...this.encrypt(doc._id, v.version, plain) };
+        });
+        await this.secrets.updateOne({ _id: doc._id }, { $set: { versions } }, { session });
       }
-      return r.rows.length;
+      return count;
     });
   }
 }

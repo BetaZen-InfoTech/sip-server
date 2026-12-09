@@ -8,9 +8,20 @@ import { z } from 'zod';
 const schema = z.object({
   NODE_ENV: z.enum(['production', 'development', 'test']).default('production'),
   BETAZEN_NODE_ID: z.string().default('primary-node'),
-  DATABASE_URL: z.string().optional(),
-  /** Development only: run on an embedded PGlite database in this directory instead of PostgreSQL. */
-  BETAZEN_DEV_PGLITE_DIR: z.string().optional(),
+  /** Service connection (least-privilege user). mongodb:// or mongodb+srv:// */
+  MONGODB_URI: z
+    .string()
+    .regex(/^mongodb(\+srv)?:\/\//, 'must start with mongodb:// or mongodb+srv://')
+    .optional(),
+  /** Schema-owner connection, used only by `betazen-sip migrate` (installer); never by the service. */
+  MONGODB_ADMIN_URI: z
+    .string()
+    .regex(/^mongodb(\+srv)?:\/\//, 'must start with mongodb:// or mongodb+srv://')
+    .optional(),
+  /** local = MongoDB installed and managed on this server; remote = operator-provided cluster. */
+  BETAZEN_MONGODB_MODE: z.enum(['local', 'remote']).default('local'),
+  /** Development only: run on a throw-away MongoDB replica set started in-process ("memory"). */
+  BETAZEN_DEV_MONGODB: z.enum(['memory']).optional(),
   BETAZEN_MASTER_KEY_FILE: z.string().default('/etc/betazen-sip/master.key'),
   BETAZEN_RUNTIME_ENV_FILE: z.string().default('/etc/betazen-sip/runtime.env'),
   BETAZEN_TLS_CERT_FILE: z.string().default('/etc/betazen-sip/tls/server.crt'),
@@ -33,16 +44,37 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`invalid configuration: ${fields}`);
   }
   const cfg = parsed.data;
-  if (cfg.NODE_ENV === 'production' && cfg.BETAZEN_DEV_PGLITE_DIR) {
-    throw new Error('BETAZEN_DEV_PGLITE_DIR is for development only and is refused in production');
+  if (cfg.NODE_ENV === 'production' && cfg.BETAZEN_DEV_MONGODB) {
+    throw new Error('BETAZEN_DEV_MONGODB is for development only and is refused in production');
   }
   if (cfg.NODE_ENV === 'production' && !cfg.COOKIE_SECURE) {
     throw new Error('COOKIE_SECURE=false is refused in production');
   }
-  if (!cfg.DATABASE_URL && !cfg.BETAZEN_DEV_PGLITE_DIR) {
-    throw new Error('DATABASE_URL is required');
+  if (!cfg.MONGODB_URI && !cfg.BETAZEN_DEV_MONGODB) {
+    throw new Error('MONGODB_URI is required');
   }
+  if (cfg.NODE_ENV === 'production' && cfg.MONGODB_URI) assertSafeMongoUri(cfg.MONGODB_URI);
   return cfg;
+}
+
+const LOOPBACK_HOST = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?$/i;
+
+/**
+ * Production rule: a MongoDB reached over the network must use TLS (mongodb+srv implies TLS).
+ * Plain connections are only accepted to loopback, where the traffic never leaves the server.
+ */
+export function assertSafeMongoUri(uri: string): void {
+  if (uri.startsWith('mongodb+srv://')) {
+    if (/[?&](tls|ssl)=false\b/i.test(uri)) throw new Error('MONGODB_URI: TLS must not be disabled for a remote MongoDB');
+    return;
+  }
+  const m = /^mongodb:\/\/(?:[^@/]*@)?([^/?]+)/.exec(uri);
+  const hosts = (m?.[1] ?? '').split(',');
+  if (hosts.length === 0 || hosts.some((h) => !h)) throw new Error('MONGODB_URI: no host');
+  const allLoopback = hosts.every((h) => LOOPBACK_HOST.test(h));
+  if (!allLoopback && !/[?&](tls|ssl)=true\b/i.test(uri)) {
+    throw new Error('MONGODB_URI: a remote MongoDB must be reached over TLS (add tls=true, or use mongodb+srv://)');
+  }
 }
 
 /** Parses a KEY=VALUE file (used for runtime.env). Missing file → empty object. */
@@ -53,6 +85,21 @@ export function readEnvFile(path: string): Record<string, string> {
   } catch {
     return {};
   }
+  return parseEnvText(text);
+}
+
+/**
+ * KEY=VALUE lines from an inherited file descriptor. The installer and the root wrapper hand
+ * secrets to the CLI this way (`3<file` or `3< <(printf ...)`), so they never appear in any
+ * process's command line or environment listing.
+ */
+export function readEnvFd(fd: string | undefined): Record<string, string> {
+  if (!fd) return {};
+  if (!/^[3-9]$/.test(fd)) throw new Error('BETAZEN_SECRETS_FD must be a descriptor number 3-9');
+  return parseEnvText(readFileSync(Number(fd), 'utf8'));
+}
+
+export function parseEnvText(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.split(/\r?\n/)) {
     const m = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line.trim());

@@ -5,7 +5,7 @@ import { loadConfig } from '../../src/config';
 import { createAdminApp } from '../../src/http/admin-app';
 import { generateKeyringJson, parseKeyring } from '../../src/security/secret-vault';
 import { totpAt } from '../../src/security/totp';
-import { createTestDb, type PGliteDb } from '../support/pglite-db';
+import { createTestStore, type TestStore } from '../support/mongo-db';
 
 const EMAIL = 'owner@betazeninfotech.com';
 const PASSWORD = 'Correct-Horse-Battery-Staple-42';
@@ -24,7 +24,7 @@ function cookiesFrom(res: request.Response): Record<string, { value: string; raw
 }
 
 describe('admin API over HTTP', () => {
-  let db: PGliteDb;
+  let db: TestStore;
   let ctx: AppContext;
   let app: INestApplication;
   let now: Date;
@@ -74,10 +74,10 @@ describe('admin API over HTTP', () => {
   }
 
   beforeEach(async () => {
-    db = await createTestDb();
+    db = await createTestStore();
     now = new Date();
-    const config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: 'postgres://unused', BETAZEN_TLS_CERT_FILE: '/nonexistent/server.crt' });
-    ctx = await createAppContext(config, { db, keyring: parseKeyring(generateKeyringJson()), now: () => now });
+    const config = loadConfig({ NODE_ENV: 'test', MONGODB_URI: 'mongodb://unused', BETAZEN_TLS_CERT_FILE: '/nonexistent/server.crt' });
+    ctx = await createAppContext(config, { store: db, keyring: parseKeyring(generateKeyringJson()), now: () => now });
     app = await createAdminApp(ctx, { logger: false, authRatePerMinute: 1000 });
   });
 
@@ -144,8 +144,8 @@ describe('admin API over HTTP', () => {
     expect(cookiesFrom(out)['__Host-bz_session']!.value).toBe('');
     await http().get(`${P}/auth/session`).set('Cookie', cookieHeader()).expect(401);
 
-    const audit = await db.query<{ action: string }>("SELECT action FROM audit_logs WHERE action = 'security.csrf.rejected'");
-    expect(audit.rows).toHaveLength(2);
+    const audit = await db.col('audit_logs').countDocuments({ action: 'security.csrf.rejected' });
+    expect(audit).toBe(2);
   });
 
   it('signs in with password + console token + TOTP, with generic failures', async () => {
@@ -261,7 +261,9 @@ describe('admin API over HTTP', () => {
     const o = await http().get(`${P}/system/overview`).set('Cookie', cookieHeader()).expect(200);
     expect(o.body.host.cpuCount).toBeGreaterThan(0);
     expect(o.body.host.memory.totalBytes).toBeGreaterThan(0);
-    expect(o.body.database.version).toMatch(/^PostgreSQL/);
+    expect(o.body.database).toMatchObject({ engine: 'MongoDB', mode: 'local', reachable: true, transactions: true });
+    expect(o.body.database.version).toMatch(/^MongoDB 8\./);
+    expect(JSON.stringify(o.body.database)).not.toMatch(/unused|:\/\/[^*]*@/); // never leaks credentials
     expect(o.body.tls).toEqual({ present: false });
     expect(Object.keys(o.body.services)).toContain('asterisk');
 

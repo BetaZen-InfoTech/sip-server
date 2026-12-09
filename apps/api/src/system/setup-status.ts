@@ -1,5 +1,5 @@
 import type { AppContext } from '../app-context';
-import { ariStatus, serviceStates, sshHardening, tlsCertInfo } from './system-info';
+import { ariStatus, managedServices, serviceStates, sshHardening, tlsCertInfo } from './system-info';
 
 /**
  * Setup Center checklist (UI-04). Every item is derived from evidence the API can observe right
@@ -19,7 +19,8 @@ export interface SetupItem {
 
 export async function setupStatus(ctx: AppContext, ownerId: string): Promise<SetupItem[]> {
   const items: SetupItem[] = [];
-  const owner = await ctx.db.query<{ totp_enrolled_at: Date | null }>('SELECT totp_enrolled_at FROM owner_account WHERE id = $1', [ownerId]);
+  const owner = await ctx.auth.ownerProfile();
+  const enrolledAt = owner && owner.id === ownerId ? owner.totpEnrolledAt : null;
   const recovery = await ctx.auth.remainingRecoveryCodes(ownerId);
   const emailOtp = await ctx.auth.isEmailOtpActive();
 
@@ -27,8 +28,8 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     id: 'owner.mfa',
     group: 'security',
     title: 'Owner account with authenticator (TOTP)',
-    status: owner.rows[0]?.totp_enrolled_at ? 'done' : 'action_required',
-    evidence: owner.rows[0]?.totp_enrolled_at ? `enrolled ${new Date(owner.rows[0].totp_enrolled_at).toISOString()}` : 'no authenticator enrolled',
+    status: enrolledAt ? 'done' : 'action_required',
+    evidence: enrolledAt ? `enrolled ${new Date(enrolledAt).toISOString()}` : 'no authenticator enrolled',
   });
   items.push({
     id: 'owner.recovery_codes',
@@ -85,7 +86,19 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     evidence: audit.ok ? `${audit.checked} entries, hash chain intact` : `chain broken at entry ${audit.brokenAtId}`,
   });
 
-  const services = await serviceStates();
+  const db = await ctx.store.info().catch(() => null);
+  items.push({
+    id: 'platform.database',
+    group: 'platform',
+    title: `MongoDB (${ctx.config.BETAZEN_MONGODB_MODE === 'local' ? 'local, loopback only' : 'remote'})`,
+    status: !db ? 'action_required' : db.transactions ? 'done' : 'action_required',
+    evidence: !db
+      ? 'database not reachable'
+      : `MongoDB ${db.version}, ${db.replicaSet ? `replica set ${db.replicaSet}` : db.sharded ? 'sharded cluster' : 'standalone (no transactions)'}${ctx.config.BETAZEN_MONGODB_MODE === 'remote' ? `, ${db.tls ? 'TLS' : 'no TLS'}` : ''}`,
+    action: db && !db.transactions ? 'MongoDB must be a replica set (transactions are required).' : undefined,
+  });
+
+  const services = await serviceStates(managedServices(ctx.config));
   const down = Object.entries(services).filter(([, s]) => s !== 'active');
   items.push({
     id: 'platform.services',

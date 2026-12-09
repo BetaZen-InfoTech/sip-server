@@ -120,7 +120,17 @@ export interface Overview {
   disk: { path: string; totalBytes: number; freeBytes: number } | null;
   services: Record<string, string>;
   asterisk: { reachable: boolean; version?: string; activeChannels?: number; error?: string };
-  database: { version: string | null };
+  database: {
+    engine: 'MongoDB';
+    mode: 'local' | 'remote';
+    reachable: boolean;
+    version?: string;
+    replicaSet?: string | null;
+    transactions?: boolean;
+    host?: string;
+    tls?: boolean;
+    error?: string;
+  };
   tls: { present: boolean; selfSigned?: boolean; validTo?: string; daysLeft?: number; subjectAltName?: string; error?: string };
   generatedAt: string;
 }

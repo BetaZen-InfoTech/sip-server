@@ -47,7 +47,7 @@ Failures from the password, OTP, console token, TOTP and recovery-code steps all
 - per source IP: 10 failures in 15 minutes → 15-minute lock
 - global owner bucket: 25 failures in 15 minutes → 15-minute lock (stops distributed guessing)
 
-Counters are stored in PostgreSQL, so restarting the service does not reset them.
+Counters are stored in MongoDB, so restarting the service does not reset them.
 
 ## 4. Sessions (SEC-07, SEC-08, SEC-09)
 
@@ -62,7 +62,7 @@ Counters are stored in PostgreSQL, so restarting the service does not reset them
 ## 5. Secrets at rest (SEC-11)
 
 - Values encrypted with AES-256-GCM, random 96-bit nonce, and additional authenticated data
-  `betazen-secret:<id>:<version>`: a ciphertext copied into another row fails to decrypt.
+  `betazen-secret:<id>:<version>`: a ciphertext copied into another secret fails to decrypt.
 - The master keyring lives in `/etc/betazen-sip/master.key` (JSON, mode 0400). The service refuses to load
   it if group or others can read it. It is never stored in the database or in backups of the database.
 - Master key rotation: add a new key version, make it current, run re-encryption, then remove the old key.
@@ -71,15 +71,31 @@ Counters are stored in PostgreSQL, so restarting the service does not reset them
 ## 6. Audit log (SEC-12)
 
 - Every authentication step, console token, session change and (later) every privileged job is recorded.
-- Rows are append-only: a database trigger rejects `UPDATE` and `DELETE`.
-- Rows are hash-chained (`hash = SHA-256(prev_hash + canonical row)`). `AuditLog.verifyChain()` detects a
-  row edited even by someone who disabled the trigger with superuser rights.
+- Entries are append-only for the service: its MongoDB role (`betazenApp`) has only `find` and `insert`
+  on `audit_logs` (no update, remove or drop). A test against an authenticated `mongod` proves this.
+- Entries are hash-chained (`hash = SHA-256(prev_hash + canonical entry)`) and numbered 1, 2, 3, …; a
+  chain-head document remembers the last position and hash. `AuditLog.verifyChain()` detects an entry that
+  was edited, inserted, deleted or reordered, and a truncated tail, even by someone with database admin rights.
+- Each append updates the chain head inside the same transaction as the action it records, so concurrent
+  appends cannot fork the chain, and a rolled-back action leaves no audit entry.
 - Detail fields named like passwords, secrets, tokens, OTPs, keys, cookies or credentials are replaced with
   `[REDACTED]` before storage.
 
+## 6a. Database access (INS-04)
+
+- Local MongoDB: bound to 127.0.0.1, authentication and an internal keyfile, replica set `rs0`.
+  Unauthenticated access is refused (checked by the installer's health stage).
+- Three users: `bz_root` (break-glass, `/etc/betazen-sip/mongodb-root.env`, root only), `betazen_admin`
+  (schema owner, `/etc/betazen-sip/mongodb-admin.env`, root only, used only for migrations) and
+  `betazen_api` (the service, least-privilege role, no schema changes).
+- The schema-owner URI reaches the CLI through an inherited file descriptor, never through argv or the
+  environment of another process.
+- Remote MongoDB: TLS is required for any non-loopback host (`mongodb+srv://` or `tls=true`); the API
+  refuses to start otherwise. Connection strings are never displayed with credentials.
+
 ## 7. Network exposure (SEC-10, SEC-20)
 
-Never public: PostgreSQL 5432, Redis 6379, ARI 8088, AMI 5038, the API listeners (loopback only), and the
+Never public: MongoDB 27017 (local install), Redis 6379, ARI 8088, AMI 5038, the API listeners (loopback only), and the
 agent Unix socket. The admin vhost is reachable only through the management VPN. Firewall baseline:
 blueprint §22.
 
@@ -91,9 +107,10 @@ The web application never runs as root and never offers a shell. See ARCHITECTUR
 
 | Area | Test file |
 |---|---|
-| Migrations, single owner, append-only audit | `apps/api/test/database/migrator.spec.ts` |
+| Migrations, single owner, validators, service-role limits, TLS rule | `apps/api/test/database/migrator.spec.ts` |
+| v0.2 PostgreSQL import (owner signs in with the same password/TOTP/recovery code) | `apps/api/test/database/legacy-import.spec.ts` |
 | TOTP (RFC vectors), Argon2id, redaction | `apps/api/test/security/primitives.spec.ts` |
-| Vault tamper/row swap/key rotation, audit chain tamper, throttle | `apps/api/test/security/storage.spec.ts` |
-| Enrollment, login, OTP limits, replay, recovery codes, lockout, sessions, step-up | `apps/api/test/auth/owner-auth.spec.ts` |
+| Vault tamper/value swap/key rotation, audit chain tamper/truncation/concurrency/rollback, throttle | `apps/api/test/security/storage.spec.ts` |
+| Enrollment, login, OTP limits, replay, concurrent TOTP/last-factor races, recovery codes, lockout, sessions, step-up | `apps/api/test/auth/owner-auth.spec.ts` |
 
 Run: `npm test -w @betazen/api`.
