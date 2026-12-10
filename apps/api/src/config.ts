@@ -41,6 +41,11 @@ const schema = z.object({
   BETAZEN_CDR_FILE: z.string().default('/var/lib/betazen-cdr/betazen.csv'),
   /** Unix socket of the privileged agent (ADR-12). */
   BETAZEN_AGENT_SOCKET: z.string().default('/run/betazen-sip/agent.sock'),
+  /** Phase 12: Prometheus text endpoint, always bound to 127.0.0.1 (0 = off). */
+  BETAZEN_METRICS_PORT: z.coerce.number().int().min(0).max(65535).default(9464),
+  BETAZEN_OPS_STATUS_DIR: z.string().default('/var/lib/betazen-ops'),
+  BETAZEN_BACKUPS_DIR: z.string().default('/var/lib/betazen-backups'),
+  BETAZEN_RELEASE_KEY_FILE: z.string().default('/etc/betazen-sip/release-signing.pub'),
   /** Cookies carry the Secure flag and the __Host- prefix unless explicitly disabled (local HTTP dev only). */
   COOKIE_SECURE: z
     .enum(['true', 'false'])

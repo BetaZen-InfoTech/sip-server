@@ -15,7 +15,7 @@ export const RECORDING_PROMPT_SOUND = 'custom/bz-recording-notice';
 // ---------------------------------------------------------------------------- API types
 
 export type CallState = 'created' | 'routing' | 'ringing' | 'answered' | 'active' | 'held' | 'transferring' | 'conference' | 'completed' | 'failed' | 'canceled';
-export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity';
+export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out';
 export interface CallLegView {
   id: string;
   role: 'caller' | 'callee' | 'participant' | 'transfer_target';

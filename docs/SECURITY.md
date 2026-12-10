@@ -188,3 +188,20 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
 Run: `npm test -w @betazen/api`.
 | Phase 8 events, outbox, worker, signing, WebSocket | `apps/api/test/events/*.spec.ts`, `apps/api/test/http/events-admin-api.spec.ts` |
 | Phase 8 tenants, policy, rate limits, usage, `/v1`, OpenAPI, idempotency | `apps/api/test/apps/tenancy.spec.ts`, `rate-limit.spec.ts`, `usage.spec.ts`, `apps/api/test/http/public-v1.spec.ts`, `tenancy-admin-api.spec.ts`, `apps/api/test/public-api/*.spec.ts` |
+
+## Phase 12: monitoring, billing, backup, recovery, updates, compliance
+
+Controls added in release 0.7.x (status IMPLEMENTED; reviewers can use this as a checklist, nothing is VERIFIED yet).
+
+1. **Metrics listener.** Binds `127.0.0.1` only, is not proxied by Nginx, refuses non-loopback peers and any request carrying `X-Forwarded-For`, `Forwarded` or `X-Real-IP`, and exposes no phone numbers, caller addresses or tenant names.
+2. **Alert email.** TLS is mandatory with certificate verification; the SMTP password is in the vault and write-only; the test email is rate-limited; mail text never contains phone numbers, credentials, audio or tokens.
+3. **Billing.** Decimal strings in, integer micro-units stored; the usage ledger is insert-only at the database role level; deterministic ids make retries idempotent; cards cannot be back-dated; usage statements are frozen with a checksum; usage records keep only a number prefix and a keyed hash. Over `/v1` an application reads its own price side only.
+4. **Backups.** age (X25519) to a server key and an owner key; recipients are public; identities travel only in job payloads (stdin) and short-lived `/run` files; root-only secrets are never in a backup (ADR-45); restore allow-lists files, checks tar listings and re-validates Asterisk files; restore needs step-up, a typed confirmation and takes a mandatory pre-restore snapshot with automatic rollback.
+5. **Privileged helper.** Every new argument is validated again; internal operations refuse `sudo` callers; database credentials reach `mongodump`/`mongorestore` through 0600 files, never argv; S3 credentials go to `curl` on stdin.
+6. **Updates.** The signing key is pinned from the server console only, never from the panel; Ed25519 is verified by the API and again by the helper; artifact and installer hashes and the tar listing are checked; downgrades are refused; a backup is taken first; calls are drained; health is checked and a failed upgrade rolls back.
+7. **Off-site storage.** https only, SSRF guard (private endpoints only with an explicit owner opt-in), no redirects, credentials in the vault; only ciphertext leaves the server.
+8. **Compliance.** The opt-out list fails closed in the call runtime; erasure and export need step-up and a typed phrase; the export download token is one-time, bound to the session and valid 10 minutes; what cannot be erased is stated in the panel.
+9. **Panel.** Every owner mutation is audited (details never contain passphrases, identities or S3 secrets); marked actions need a fresh MFA verification; confirmations are typed phrases rendered inline; BLOCKED states are shown as such and never as success.
+10. The API unit is unchanged (`ProtectSystem=strict`): it only reads the new directories.
+
+Known gaps: recordings are not encrypted at rest; multipart off-site upload is not implemented; network and VPN rollback waits for the Network Planner.

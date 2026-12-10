@@ -181,3 +181,17 @@ Secrets are generated on the server and are never printed or written to the inst
 3. Domain and DNS: in the panel, **Domains & SSL** lists the records to create, checks them and issues a
    Let's Encrypt certificate ([DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
 4. Management VPN, operator VPN, trunks: through the admin panel wizards in later releases.
+
+## 9. Phase 12: upgrade, rollback, release key, backup tools
+
+New `install.sh` flags:
+
+| Flag | Meaning |
+|---|---|
+| `--release-key=FILE` | pin the Ed25519 public key that signed releases must verify against (printed with its SHA-256 fingerprint). Only the console can set it, never the panel |
+| `--upgrade` | upgrade an existing installation through the idempotent stages; refuses a fresh server; prints `BZ-INSTALL-RESULT ok version=<v>` or `BZ-INSTALL-RESULT failed stage=<s>` |
+| `--rollback` | switch back to the previous release, restart API and agent, run the health check; refused if the database has migrations the previous release does not know |
+
+New stage `s150_ops` installs the `age` encryption tool and the MongoDB database tools (`mongodump`, `mongorestore`, `mongosh`), creates `/var/lib/betazen-backups`, `/var/lib/betazen-ops` and `/etc/betazen-sip/backup`, and installs the (initially disabled) backup timer. A failed tool installation is a warning: backups then report `tools_missing`. The health check now also lists the loopback-only metrics port 9464. No new public port is opened.
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for signing and hosting releases and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for backups.

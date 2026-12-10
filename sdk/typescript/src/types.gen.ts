@@ -1,5 +1,25 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.5.3
+// API version 0.6.1
+
+/** The application's own running charges for a month, from metered usage. Not a tax invoice. */
+export interface BillingSummary {
+  period: string;
+  currency: string;
+  lines: ({
+    kind: string;
+    direction: string | null;
+    quantity: number;
+    unit: string;
+    amountMicros: number;
+    amount: string;
+  })[];
+  totalMicros: number;
+  total: string;
+  /** Usage records of the period that are not final yet (their charges may still change). */
+  provisional: number;
+  /** Usage records of the period without a matching rate. */
+  unrated: number;
+}
 
 /** A call as the application sees it (also the `data` of call webhook events). */
 export interface Call {
@@ -40,12 +60,12 @@ export interface Did {
   usableAsCallerId: boolean;
 }
 
-export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable";
+export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "destination_opted_out";
 
 /** Every failure uses this envelope. */
 export interface ErrorEnvelope {
   error: {
-    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable";
+    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "destination_opted_out";
     message: string;
     [key: string]: unknown;
   };
@@ -69,6 +89,20 @@ export interface Me {
     allowOutbound: boolean;
     allowedPrefixes: string[];
   };
+}
+
+/** A number on the opt-out list. */
+export interface OptOutEntry {
+  number: string;
+  scope: "automated" | "all";
+  createdAt: string;
+}
+
+/** Whether calls to the number from applications are refused. */
+export interface OptOutLookup {
+  number: string;
+  optedOut: boolean;
+  scope: "automated" | "all" | null;
 }
 
 /** A business unit of the application. `usable` is false when it is disabled or its externalRef left the application mapping. */
@@ -100,6 +134,34 @@ export interface UsageDay {
   webhookFailedAttempts: number;
   webhookDead: number;
   wsEventsSent: number;
+}
+
+/** A usage statement issued by the owner for one closed month. It is not a tax invoice. */
+export interface UsageStatement {
+  id: string;
+  number: string;
+  state: "issued" | "void";
+  period: string;
+  currency: string;
+  lines: {
+    kind: string;
+    description: string;
+    quantity: number;
+    unit: string;
+    amountMicros: number;
+    amount: string;
+  }[];
+  subtotalMicros: number;
+  subtotal: string;
+  taxBps: number;
+  taxLabel: string;
+  taxMicros: number;
+  tax: string;
+  totalMicros: number;
+  total: string;
+  issuedAt: string;
+  voidedAt: string | null;
+  disclaimer: string;
 }
 
 export interface UsageTotals {
@@ -160,6 +222,23 @@ export type ActiveCallsResponse = {
   items: Call[];
 };
 
+export type AddOptOutRequest = {
+  /** E.164 number, for example +919876543210. */
+  number: string;
+  /** automated: no calls started by applications. all: no calls at all, also from the panel. */
+  scope?: "automated" | "all";
+  reason?: string;
+};
+
+export type AddOptOutResponse = OptOutEntry;
+
+export type BillingSummaryQuery = {
+  period?: string;
+  currency?: "INR" | "USD" | "EUR" | "GBP" | "AED" | "SGD";
+};
+
+export type BillingSummaryResponse = BillingSummary;
+
 export type ChannelsUsageResponse = ChannelsUsage;
 
 export type CreateCallRequest = {
@@ -195,6 +274,10 @@ export type EnableVoiceAccountRequest = Record<string, unknown>;
 export type EnableVoiceAccountResponse = VoiceAccount;
 
 export type GetCallResponse = Call;
+
+export type GetOptOutResponse = OptOutLookup;
+
+export type GetStatementResponse = UsageStatement;
 
 export type GetTenantResponse = Tenant;
 
@@ -236,6 +319,16 @@ export type ListDidsQuery = {
 
 export type ListDidsResponse = {
   items: Did[];
+  nextCursor: string | null;
+};
+
+export type ListStatementsQuery = {
+  cursor?: string;
+  limit?: number;
+};
+
+export type ListStatementsResponse = {
+  items: UsageStatement[];
   nextCursor: string | null;
 };
 
@@ -314,18 +407,23 @@ export type UsageResponse = {
 /** Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key. */
 export const OPERATIONS = {
   activeCalls: { method: "get", path: "/v1/calls/active", scope: "calls:read", idempotent: false, status: 200 },
+  addOptOut: { method: "post", path: "/v1/compliance/opt-outs", scope: "compliance:write", idempotent: false, status: 201 },
+  billingSummary: { method: "get", path: "/v1/billing/summary", scope: "billing:read", idempotent: false, status: 200 },
   channelsUsage: { method: "get", path: "/v1/channels/usage", scope: "usage:read", idempotent: false, status: 200 },
   createCall: { method: "post", path: "/v1/calls", scope: "calls:write", idempotent: true, status: 202 },
   createVoiceAccount: { method: "post", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: true, status: 201 },
   disableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/disable", scope: "sip:endpoints", idempotent: true, status: 200 },
   enableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/enable", scope: "sip:endpoints", idempotent: true, status: 200 },
   getCall: { method: "get", path: "/v1/calls/{id}", scope: "calls:read", idempotent: false, status: 200 },
+  getOptOut: { method: "get", path: "/v1/compliance/opt-outs/{number}", scope: "compliance:write", idempotent: false, status: 200 },
+  getStatement: { method: "get", path: "/v1/billing/statements/{id}", scope: "billing:read", idempotent: false, status: 200 },
   getTenant: { method: "get", path: "/v1/tenants/{id}", scope: "tenants:read", idempotent: false, status: 200 },
   getVoiceAccount: { method: "get", path: "/v1/voice-accounts/{id}", scope: "sip:endpoints", idempotent: false, status: 200 },
   hangupCall: { method: "post", path: "/v1/calls/{id}/hangup", scope: "calls:control", idempotent: true, status: 200 },
   health: { method: "get", path: "/v1/health", scope: null, idempotent: false, status: 200 },
   listCalls: { method: "get", path: "/v1/calls", scope: "calls:read", idempotent: false, status: 200 },
   listDids: { method: "get", path: "/v1/dids", scope: "numbers:read", idempotent: false, status: 200 },
+  listStatements: { method: "get", path: "/v1/billing/statements", scope: "billing:read", idempotent: false, status: 200 },
   listTenants: { method: "get", path: "/v1/tenants", scope: "tenants:read", idempotent: false, status: 200 },
   listVoiceAccounts: { method: "get", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: false, status: 200 },
   listWebhooks: { method: "get", path: "/v1/webhooks", scope: "webhooks:manage", idempotent: false, status: 200 },

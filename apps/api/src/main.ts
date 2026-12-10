@@ -35,6 +35,10 @@ async function bootstrap() {
   ctx.events.worker.start();
   ctx.usage.start();
   ctx.callRequests.startSweeper();
+  // Phase 12: usage rating, metrics collector, alert evaluation and the loopback metrics listener (a port conflict is logged, not fatal).
+  ctx.billing.start();
+  ctx.monitoring.start();
+  ctx.ops.start();
 
   if (callRuntimeEnabled(config)) {
     ctx.calls.start();
@@ -51,6 +55,9 @@ async function bootstrap() {
     await ctx.events.worker.stop().catch(() => undefined);
     await ctx.usage.stop().catch(() => undefined);
     ctx.callRequests.stopSweeper();
+    await ctx.monitoring.stop().catch(() => undefined);
+    await ctx.billing.stop().catch(() => undefined);
+    await ctx.ops.stop().catch(() => undefined);
     ctx.provisioning.stop();
     await ctx.calls.stop();
     ctx.cdr.stop();

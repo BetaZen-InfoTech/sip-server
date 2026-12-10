@@ -792,11 +792,205 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  // ---------------------------------------------------------------- Phase 12 (monitoring, billing, backups, updates, recovery, compliance)
+
+  const noOverflow = async (page: Page, where: string) => {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, `horizontal overflow on ${where}`).toBeLessThanOrEqual(1);
+  };
+
+  test('Monitoring: live tiles or "not measured", charts and call quality tabs; Alerts: rule edit needs step-up, SMTP shows BLOCKED', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'changes an alert rule; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Monitoring');
+    await expect(page.getByRole('heading', { name: 'Monitoring', exact: true })).toBeVisible();
+    // The harness has no Asterisk: either metric tiles or an explicit "not measured"/empty state, never a fake zero.
+    await expect(page.getByTestId('monitoring-live')).toBeVisible();
+    await expect(page.getByTestId('monitoring-live')).toContainText(/not measured|No samples yet|Metrics endpoint/);
+    await page.getByRole('tab', { name: 'Charts' }).click();
+    await expect(page.getByTestId('monitoring-charts')).toBeVisible();
+    await page.getByRole('tab', { name: 'Call quality' }).click();
+    await expect(page.getByTestId('monitoring-quality')).toBeVisible();
+    await noOverflow(page, 'Monitoring');
+
+    await openPage(page, 'Alerts');
+    await expect(page.getByRole('heading', { name: 'Alerts', exact: true })).toBeVisible();
+    await expect(page.getByTestId('alerts-firing')).toBeVisible();
+    await page.getByRole('tab', { name: 'Rules' }).click();
+    await expect(page.getByTestId('alerts-rules')).toBeVisible();
+    await ageMfa();
+    await page.getByRole('button', { name: /^Edit / }).first().click();
+    await page.getByLabel('Hold before firing (seconds)').fill('120');
+    await page.getByRole('button', { name: 'Save rule' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(page.getByRole('form', { name: /^Edit rule/ })).toHaveCount(0);
+    await page.getByRole('button', { name: /^Edit / }).first().click();
+    await expect(page.getByLabel('Hold before firing (seconds)')).toHaveValue('120');
+
+    await page.getByRole('tab', { name: 'Notifications' }).click();
+    await expect(page.getByTestId('smtp-blocked')).toContainText('BLOCKED');
+    await noOverflow(page, 'Alerts');
+    expect(problems).toEqual([]);
+  });
+
+  test('Billing: price rate card draft, simulate, activate (step-up), clone; invoice preview shows the disclaimer', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'Billing');
+    await expect(page.getByRole('heading', { name: 'Billing', exact: true })).toBeVisible();
+    await expect(page.getByTestId('billing-summary')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Rate cards' }).click();
+    const name = `E2E price ${Date.now()}`;
+    await page.getByRole('button', { name: 'New rate card' }).click();
+    await page.getByLabel('Card name').fill(name);
+    // A malformed rate is refused client-side before any request.
+    await page.getByLabel('Rule 1 rate').fill('abc');
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'rate is a decimal' })).toBeVisible();
+    await page.getByLabel('Rule 1 rate').fill('0.4500');
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    const card = page.getByTestId('rate-card-list').getByRole('button', { name: new RegExp(name) });
+    await expect(card).toBeVisible();
+    await card.click();
+
+    await ageMfa();
+    await page.getByRole('button', { name: 'Activate', exact: true }).click();
+    await page.getByRole('button', { name: 'Activate card' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(page.getByTestId('rate-card-list').getByText('active', { exact: true }).first()).toBeVisible();
+
+    // Simulate against the now-active card: 60 s at 0.45 per minute.
+    await page.getByLabel('Direction', { exact: true }).last().selectOption('outbound');
+    await page.getByRole('button', { name: 'Simulate', exact: true }).click();
+    await expect(page.getByTestId('simulate-result')).toContainText('0.45');
+
+    await page.getByRole('button', { name: 'Clone as new draft' }).click();
+    await expect(page.getByTestId('rate-card-list')).toContainText('v2');
+
+    // Invoice preview: zero lines and the "not a tax invoice" disclaimer.
+    await page.getByRole('tab', { name: 'Invoices' }).click();
+    const appSelect = page.getByRole('form', { name: 'Preview usage statement' }).getByLabel('Application');
+    if ((await appSelect.locator('option').count()) > 1) {
+      await appSelect.selectOption({ index: 1 });
+      const d = new Date();
+      d.setUTCMonth(d.getUTCMonth() - 1);
+      await page.getByLabel('Period (YYYY-MM)').first().fill(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+      await page.getByRole('button', { name: 'Preview', exact: true }).click();
+      await expect(page.getByTestId('invoice-preview')).toBeVisible();
+      await expect(page.getByTestId('invoice-no-lines')).toBeVisible();
+      await expect(page.getByTestId('invoice-disclaimer')).toContainText('Not a tax invoice');
+    }
+    await noOverflow(page, 'Billing');
+    expect(problems).toEqual([]);
+  });
+
+  test('Backups: validation, owner passphrase needs step-up, "Back up now" without an agent is an error; Update Center is BLOCKED without a key', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'changes settings; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Backups');
+    await expect(page.getByRole('heading', { name: 'Backups', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Schedule and retention' }).click();
+    await page.getByLabel('Back up automatically every day').check();
+    await page.getByLabel('Time of day (UTC, HH:MM)').fill('25:99');
+    await page.getByRole('button', { name: 'Save schedule' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'HH:MM' })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Encryption keys' }).click();
+    await page.getByLabel('Backup passphrase').fill('too short');
+    await page.getByLabel('Repeat passphrase').fill('too short');
+    await page.getByRole('button', { name: /owner passphrase/i }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'at least 16' })).toBeVisible();
+    await ageMfa();
+    const strong = `E2e-Backup-${Date.now()}-Passphrase!`;
+    await page.getByLabel('Backup passphrase').fill(strong);
+    await page.getByLabel('Repeat passphrase').fill(strong);
+    await page.getByRole('button', { name: /owner passphrase/i }).click();
+    await stepUpIfAsked(page, secret, true);
+
+    await page.getByRole('tab', { name: 'Off-site' }).click();
+    await expect(page.getByTestId('offsite-blocked')).toContainText('BLOCKED');
+
+    // No privileged agent in the harness: the failure is shown as an error and never as a started backup.
+    await page.getByRole('tab', { name: 'Backups', exact: true }).click();
+    await page.getByRole('button', { name: 'Back up now' }).click();
+    await expect(page.getByRole('alert').first()).toBeVisible();
+    await expect(page.getByText(/Backup .* started/)).toHaveCount(0);
+    await noOverflow(page, 'Backups');
+
+    await openPage(page, 'Update Center');
+    await expect(page.getByTestId('signing-key-blocked')).toContainText('BLOCKED');
+    await expect(page.getByRole('button', { name: 'Check release address' })).toBeDisabled();
+    await noOverflow(page, 'Update Center');
+    expect(problems).toEqual([]);
+  });
+
+  test('Recovery: checks render and a confirmation needs step-up; Compliance: opt-out add, find, remove; erasure needs the typed phrase', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Recovery Center');
+    await expect(page.getByRole('heading', { name: 'Recovery Center', exact: true })).toBeVisible();
+    await expect(page.getByTestId('recovery-checks')).toBeVisible();
+    await expect(page.getByTestId('check-console.access')).toBeVisible();
+    await ageMfa();
+    await page.getByTestId('check-console.access').getByRole('button', { name: 'I did this' }).click();
+    await page.getByLabel('Note (optional, 300 characters at most)').fill('e2e: console login tested');
+    await page.getByRole('button', { name: 'Record confirmation' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(page.getByTestId('check-console.access')).toContainText('confirmed by you');
+    await expect(page.getByTestId('runbook-lost_server')).toBeVisible();
+    await noOverflow(page, 'Recovery Center');
+
+    await openPage(page, 'Compliance');
+    await expect(page.getByRole('heading', { name: 'Compliance', exact: true })).toBeVisible();
+    await expect(page.getByText('Technical controls only')).toBeVisible();
+    await page.getByRole('tab', { name: 'Opt-out list' }).click();
+    const num = `+9198${String(Date.now()).slice(-8)}`;
+    await page.getByLabel('Phone number (E.164)').fill('not-a-number');
+    await page.getByRole('button', { name: 'Add to opt-out list' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'international form' })).toBeVisible();
+    await page.getByLabel('Phone number (E.164)').fill(num);
+    await page.getByRole('button', { name: 'Add to opt-out list' }).click();
+    await page.getByLabel('Search by number').fill(num);
+    await expect(page.getByTestId('optout-table')).toContainText(num);
+    page.once('dialog', (d) => void d.accept());
+    await ageMfa();
+    await page.getByRole('button', { name: `Remove ${num}` }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(page.getByTestId('optouts-empty')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Data requests' }).click();
+    await page.getByLabel('Request type').selectOption('erasure');
+    await page.getByLabel('Phone number (E.164)').fill(num);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    const panel = page.getByRole('form', { name: /^Erase call data/ });
+    await expect(panel).toBeVisible();
+    await panel.getByLabel('Confirmation phrase').fill('ERASE 0000');
+    await expect(panel.getByRole('button', { name: 'Erase', exact: true })).toBeDisabled();
+    await noOverflow(page, 'Compliance');
+    expect(problems).toEqual([]);
+  });
+
   test('every page loads without an error, also straight from its address', async ({ page }) => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Applications', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

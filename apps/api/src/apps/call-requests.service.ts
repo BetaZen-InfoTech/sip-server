@@ -4,7 +4,7 @@ import type { Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
 import { CALL_ERROR_STATUS, CallError, FINAL_STATES, INTERNAL_EXT_RE, isFinal, type CallSessionDoc } from '../telephony/call-model';
 import type { RequestMeta, ApplicationDoc } from './application.service';
-import { toPublicCallView, type EventBus, type OwnedSessionFields, type PublicCallView } from './contracts';
+import { toPublicCallView, type EventBus, type OptOutChecker, type OwnedSessionFields, type PublicCallView } from './contracts';
 import { afterCursor, decodeCursor, encodeCursor } from './paging';
 import type { PolicyService } from './policy.service';
 import { TokenBucketLimiter } from './rate-limit';
@@ -138,6 +138,12 @@ export class CallRequestService {
   }
 
   private readonly countedFailed = new WeakSet<object>();
+  private optOut: OptOutChecker | undefined;
+
+  /** Phase 12: connects the do-not-call list (wired once while the application context is built). */
+  useOptOut(checker: OptOutChecker): void {
+    this.optOut = checker;
+  }
 
   private async outboundBlocked(): Promise<boolean> {
     const s = await this.store.col<{ _id: string; value: unknown }>('server_settings').findOne({ _id: 'calls.outbound_blocked' });
@@ -190,6 +196,11 @@ export class CallRequestService {
       const ok = (list: string[]) => list.some((p) => input.destination.startsWith(p));
       if (!ok(policy.allowedPrefixes) || !ok(ep.allowed_prefixes)) throw new TenancyError(403, 'destination_not_allowed', 'the destination is not in the allowed prefixes');
       if (await this.outboundBlocked()) throw new TenancyError(409, 'outbound_blocked', 'outbound calling is blocked by the owner');
+      if (this.optOut) {
+        // Fail closed: when the list cannot be read the call is refused.
+        const oo = await this.optOut.isOptedOut(input.destination, 'automated', app._id).catch(() => ({ optedOut: true }));
+        if (oo.optedOut) throw new TenancyError(403, 'destination_opted_out', 'the destination has opted out of calls from applications');
+      }
     }
 
     const request = await this.serialised(app._id, async () => {

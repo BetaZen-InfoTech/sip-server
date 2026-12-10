@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { SCOPES, type Scope } from '../apps/catalog';
 import { CallMetadata, CreateCallInput, HangupCallInput } from '../apps/call-requests.service';
 import { CreateVoiceAccountInput, UpdateVoiceAccountInput } from '../apps/tenancy.service';
+import { BILLING_ROUTES } from './billing-contract';
+import { COMPLIANCE_ROUTES } from './compliance-contract';
 
 /**
  * The /v1 contract: every schema the controllers parse with, and one registry of routes. The scope a
@@ -40,6 +42,7 @@ export const ERROR_CODES = [
   'concurrency_limit',
   'quota_exceeded',
   'runtime_unavailable',
+  'destination_opted_out',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -495,6 +498,9 @@ export const ROUTES: readonly RouteSpec[] = [
     errors: COMMON,
     idempotent: false,
   },
+  // Phase 12: usage charges and statements (billing:read).
+  ...BILLING_ROUTES,
+  ...COMPLIANCE_ROUTES,
 ];
 
 

@@ -12,6 +12,16 @@ import { z } from 'zod';
 export const FQDN_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const fqdn = z.string().regex(FQDN_RE, 'must be a lower-case DNS name');
 
+// Phase 12 argument shapes (the helper validates the same shapes again).
+const HHMM_OR_OFF = /^(off|([01][0-9]|2[0-3]):[0-5][0-9])$/;
+const BACKUP_ID = /^bk-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/;
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const VERSION = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/;
+const RELEASE_DIR = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9a-f]{12}$/;
+const HTTPS_URL = /^https:\/\/[a-z0-9.-]{1,253}(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]{0,200})?$/;
+const AGE_RECIPIENT = /^age1[02-9ac-hj-np-z]{58}$/;
+const AGE_IDENTITY = /^AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}$/;
+
 export const OP_SCHEMAS = {
   /** Let's Encrypt certificate (HTTP-01, webroot) for the admin + API hostnames, then nginx sites for them. */
   'domains.activate': z
@@ -41,11 +51,45 @@ export const OP_SCHEMAS = {
     .strict(),
   /** Endpoints, contacts, registrations and channel count as Asterisk sees them; read-only. */
   'asterisk.status': z.object({}).strict(),
+
+  // ---- Phase 12 (ADR-46/47): backups, restore, updates, recovery. Long operations are started here
+  // and run as detached systemd units; identities and storage secrets only ever travel as payload.
+  /** Writes the backup schedule, retention and age recipients (public keys); (re)applies the timer. */
+  'backup.configure': z.object({ keepLast: z.number().int().min(1).max(90), keepDays: z.number().int().min(1).max(365), schedule: z.string().regex(HHMM_OR_OFF), includeRecordings: z.boolean() }).strict(),
+  'backup.start': z.object({ kind: z.enum(['manual', 'pre_upgrade', 'pre_restore']), backupId: z.string().regex(BACKUP_ID), includeRecordings: z.boolean() }).strict(),
+  'backup.verify': z.object({ backupId: z.string().regex(BACKUP_ID), runId: z.string().regex(RUN_ID) }).strict(),
+  'backup.restore': z.object({ backupId: z.string().regex(BACKUP_ID), runId: z.string().regex(RUN_ID), scope: z.array(z.enum(['database', 'asterisk', 'recordings', 'master_key'])).min(1).max(4) }).strict(),
+  'backup.delete': z.object({ backupId: z.string().regex(BACKUP_ID) }).strict(),
+  'backup.fetch': z.object({ backupId: z.string().regex(BACKUP_ID), bytes: z.number().int().min(1).max(1_073_741_824 * 64), sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  'backup.index': z.object({}).strict(),
+  'update.configure': z.object({ baseUrl: z.string().regex(HTTPS_URL).nullable(), channel: z.enum(['stable', 'beta']) }).strict(),
+  'update.inbox_scan': z.object({}).strict(),
+  'update.stage': z.object({ version: z.string().regex(VERSION), runId: z.string().regex(RUN_ID), source: z.enum(['url', 'inbox']) }).strict(),
+  'update.apply': z.object({ version: z.string().regex(VERSION), runId: z.string().regex(RUN_ID) }).strict(),
+  'update.rollback': z.object({ runId: z.string().regex(RUN_ID), releaseDir: z.string().regex(RELEASE_DIR), mode: z.enum(['code', 'restore']), backupId: z.string().regex(BACKUP_ID).nullable() }).strict(),
+  'releases.index': z.object({}).strict(),
+  /** Re-installs a kept Asterisk revision through the same validate/install/verify path as asterisk.apply. */
+  'asterisk.rollback': z.object({ revision: z.number().int().min(1).max(999_999_999) }).strict(),
+  /** Read-only firewall summary written to the ops status directory. */
+  'firewall.status': z.object({}).strict(),
 } as const;
 
 /** Data an operation needs that must not be stored with the job (generated files). */
 export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>> = {
   'asterisk.apply': z.object({ pjsip: z.string().max(2_000_000), dialplan: z.string().max(2_000_000) }).strict(),
+  'backup.configure': z.object({ recipients: z.array(z.object({ type: z.enum(['server', 'owner_passphrase', 'owner_key']), recipient: z.string().regex(AGE_RECIPIENT) }).strict()).min(1).max(4) }).strict(),
+  'backup.verify': z.object({ identity: z.string().regex(AGE_IDENTITY) }).strict(),
+  'backup.restore': z.object({ restoreIdentity: z.string().regex(AGE_IDENTITY), serverIdentity: z.string().regex(AGE_IDENTITY) }).strict(),
+  'backup.fetch': z
+    .object({
+      url: z.string().regex(HTTPS_URL),
+      region: z.string().regex(/^[a-z0-9-]{2,32}$/),
+      accessKeyId: z.string().regex(/^[A-Za-z0-9/+=_.-]{3,128}$/),
+      secretAccessKey: z.string().regex(/^[\x21-\x7e]{8,256}$/),
+      meta: z.record(z.string(), z.unknown()),
+    })
+    .strict(),
+  'update.rollback': z.object({ identities: z.array(z.string().regex(AGE_IDENTITY)).max(2) }).strict(),
 };
 
 export function isCidr(v: string): boolean {
@@ -104,6 +148,66 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
     case 'asterisk.status':
       OP_SCHEMAS['asterisk.status'].parse(raw);
       return [{ argv: ['asterisk-status'] }];
+    // ---- Phase 12. Identities and storage secrets are only ever on stdin, never in argv.
+    case 'backup.configure': {
+      const p = OP_SCHEMAS['backup.configure'].parse(raw);
+      const body = PAYLOAD_SCHEMAS['backup.configure']!.parse(payload) as { recipients: { type: string; recipient: string }[] };
+      return [{ argv: ['backup-configure', String(p.keepLast), String(p.keepDays), p.schedule, p.includeRecordings ? '1' : '0'], stdin: `${body.recipients.map((r) => `${r.type} ${r.recipient}`).join('\n')}\n` }];
+    }
+    case 'backup.start': {
+      const p = OP_SCHEMAS['backup.start'].parse(raw);
+      return [{ argv: ['backup-start', p.kind, p.backupId, p.includeRecordings ? '1' : '0'] }];
+    }
+    case 'backup.verify': {
+      const p = OP_SCHEMAS['backup.verify'].parse(raw);
+      const body = PAYLOAD_SCHEMAS['backup.verify']!.parse(payload) as { identity: string };
+      return [{ argv: ['backup-verify-start', p.backupId, p.runId], stdin: `${body.identity}\n` }];
+    }
+    case 'backup.restore': {
+      const p = OP_SCHEMAS['backup.restore'].parse(raw);
+      const body = PAYLOAD_SCHEMAS['backup.restore']!.parse(payload) as { restoreIdentity: string; serverIdentity: string };
+      return [{ argv: ['backup-restore-start', p.backupId, p.runId, [...new Set(p.scope)].join(',')], stdin: `${body.restoreIdentity}\n${body.serverIdentity}\n` }];
+    }
+    case 'backup.delete':
+      return [{ argv: ['backup-delete', OP_SCHEMAS['backup.delete'].parse(raw).backupId] }];
+    case 'backup.fetch': {
+      const p = OP_SCHEMAS['backup.fetch'].parse(raw);
+      const body = PAYLOAD_SCHEMAS['backup.fetch']!.parse(payload);
+      return [{ argv: ['backup-fetch', p.backupId, String(p.bytes), p.sha256], stdin: `${JSON.stringify(body)}\n` }];
+    }
+    case 'backup.index':
+      OP_SCHEMAS['backup.index'].parse(raw);
+      return [{ argv: ['backup-index'] }];
+    case 'update.configure': {
+      const p = OP_SCHEMAS['update.configure'].parse(raw);
+      return [{ argv: ['update-configure', p.baseUrl ?? '-', p.channel] }];
+    }
+    case 'update.inbox_scan':
+      OP_SCHEMAS['update.inbox_scan'].parse(raw);
+      return [{ argv: ['update-inbox-scan'] }];
+    case 'update.stage': {
+      const p = OP_SCHEMAS['update.stage'].parse(raw);
+      return [{ argv: ['update-stage', p.version, p.runId, p.source] }];
+    }
+    case 'update.apply': {
+      const p = OP_SCHEMAS['update.apply'].parse(raw);
+      return [{ argv: ['update-apply-start', p.version, p.runId] }];
+    }
+    case 'update.rollback': {
+      const p = OP_SCHEMAS['update.rollback'].parse(raw);
+      const body = PAYLOAD_SCHEMAS['update.rollback']!.parse(payload) as { identities: string[] };
+      if (p.mode === 'restore' && (!p.backupId || body.identities.length !== 2)) throw new Error('restore rollback needs a backup and two identities');
+      if (p.mode === 'code' && (p.backupId || body.identities.length)) throw new Error('code rollback takes no backup or identity');
+      return [{ argv: ['update-rollback-start', p.runId, p.releaseDir, p.mode, p.backupId ?? '-'], ...(body.identities.length ? { stdin: `${body.identities.join('\n')}\n` } : {}) }];
+    }
+    case 'releases.index':
+      OP_SCHEMAS['releases.index'].parse(raw);
+      return [{ argv: ['releases-index'] }];
+    case 'asterisk.rollback':
+      return [{ argv: ['asterisk-rollback', String(OP_SCHEMAS['asterisk.rollback'].parse(raw).revision)] }];
+    case 'firewall.status':
+      OP_SCHEMAS['firewall.status'].parse(raw);
+      return [{ argv: ['firewall-status'] }];
   }
 }
 

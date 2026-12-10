@@ -13,6 +13,12 @@
 #   (no flag)   run or resume the installation (completed stages are skipped)
 #   --check     preflight checks only, change nothing
 #   --dry-run   preflight + list the stages that would run, change nothing
+#   --upgrade   re-run the idempotent path on an existing installation (used by the Update
+#               Center); the last line is 'BZ-INSTALL-RESULT ok version=<v>' or '... failed stage=<s>'
+#   --rollback  switch back to the previous release (refused when the database has newer
+#               migrations than that release knows), restart the services, run the health check
+#   --release-key=FILE   pin the Ed25519 public key (PEM) that signs releases, then exit.
+#               Only this console command can set it; the panel can not.
 #
 # Database (MongoDB) - chosen on the first run, remembered afterwards:
 #   --mongodb=local            install MongoDB 8.0 on this server (default):
@@ -87,6 +93,8 @@ MIN_DISK_GB=20
 MIN_CPUS=2
 
 MODE=install
+UPGRADE=0
+RELEASE_KEY_FLAG=""
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
 DB_MODE_FLAG=""
 DB_URI_FILE=""
@@ -123,13 +131,38 @@ for arg in "$@"; do
       [[ "$ACME_EMAIL_FLAG" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]] || { echo "--acme-email is not a valid address"; exit 64; } ;;
     --version) echo "betazen-sip installer $INSTALLER_VERSION (Asterisk $ASTERISK_VERSION, MongoDB $MONGODB_SERIES)"; exit 0 ;;
     --help|-h) usage; exit 0 ;;
-    --upgrade|--rollback|--repair|--uninstall)
+    --upgrade) UPGRADE=1 ;;
+    --rollback) MODE=rollback ;;
+    --release-key=*) RELEASE_KEY_FLAG="${arg#--release-key=}"; MODE=release-key ;;
+    --repair|--uninstall)
       echo "$arg is not available in installer $INSTALLER_VERSION (planned: INS-08/INS-09/INS-12)."; exit 64 ;;
     *) echo "unknown option: $arg"; usage; exit 64 ;;
   esac
 done
 
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash install.sh)"
+
+# Machine-readable outcome for the Update Center (--upgrade only): the last line on failure.
+trap 'rc=$?; if [ "${UPGRADE:-0}" = 1 ] && [ "$rc" -ne 0 ]; then echo "BZ-INSTALL-RESULT failed stage=${CURRENT_STAGE:-preflight}"; fi' EXIT
+
+# --release-key=FILE: console-only, no installation work.
+if [ "$MODE" = release-key ]; then
+  [ -f "$RELEASE_KEY_FLAG" ] || die "--release-key: file not found"
+  openssl pkey -pubin -in "$RELEASE_KEY_FLAG" -noout -text 2>/dev/null | grep -q ED25519 || die "--release-key: the file must be an Ed25519 public key in PEM format"
+  fpr_new="$(openssl pkey -pubin -in "$RELEASE_KEY_FLAG" -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
+  install -d -m 0750 -o root -g root "$STATE"
+  if [ -s /etc/betazen-sip/release-signing.pub ]; then
+    fpr_old="$(openssl pkey -pubin -in /etc/betazen-sip/release-signing.pub -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
+    [ "$fpr_old" = "$fpr_new" ] && { ok "release signing key already pinned (sha256 $fpr_new)"; exit 0; }
+    warn "replacing the pinned release key $fpr_old"
+  fi
+  install -d -m 0750 -o root -g betazen-api /etc/betazen-sip 2>/dev/null || install -d -m 0755 /etc/betazen-sip
+  install -m 0644 -o root -g root "$RELEASE_KEY_FLAG" /etc/betazen-sip/release-signing.pub.new
+  mv -f /etc/betazen-sip/release-signing.pub.new /etc/betazen-sip/release-signing.pub
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) RELEASE-KEY pinned sha256=$fpr_new" >> "$STATE/install-journal.log"
+  ok "release signing key pinned: sha256 $fpr_new"
+  exit 0
+fi
 
 # ---------------------------------------------------------------------- logging + lock
 install -d -m 0750 "$LOGDIR" "$STATE"
@@ -140,6 +173,7 @@ fi
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || die "another BetaZen installer run is in progress (lock $LOCK_FILE)"
+if [ "$UPGRADE" = 1 ] && [ ! -d "$STAGES_DIR" ]; then die "--upgrade needs an existing installation (nothing found in $STAGES_DIR)"; fi
 
 CURRENT_STAGE=preflight
 on_error() {
@@ -147,6 +181,7 @@ on_error() {
   fail "stage '$CURRENT_STAGE' failed at line $line. Nothing after this stage was changed."
   fail "Fix the cause shown above, then run the installer again: completed stages are skipped."
   [ "$MODE" = install ] && echo "$(ts) FAILED stage=$CURRENT_STAGE line=$line version=$INSTALLER_VERSION" >> "$JOURNAL"
+  return 0
 }
 trap 'on_error $LINENO' ERR
 
@@ -367,7 +402,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s120_tls_selfsigned s130_admin_site s140_domain_tls)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s120_tls_selfsigned s130_admin_site s140_domain_tls s150_ops)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1737,6 +1772,78 @@ s140_domain_tls() {
 }
 
 # ---------------------------------------------------------------------- health (always)
+# Backups, restore, signed updates (Phase 12, ADR-44..47): tools, directories and units. The helper
+# operations (deploy/bz-helper) do the work; this stage only prepares what they need. A failed tool
+# install is a warning: the panel then reports tools_missing instead of the whole install failing.
+ensure_mongodb_repo() {
+  [ -s "$MONGODB_KEYRING" ] && [ -f "/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list" ] && return 0
+  local asc fpr; asc="$(mktemp)"
+  curl -fsSL --proto '=https' -o "$asc" "$MONGODB_KEY_URL" || { rm -f "$asc"; return 1; }
+  fpr="$(gpg --batch --show-keys --with-colons "$asc" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
+  [ "$fpr" = "$MONGODB_KEY_FPR" ] || { rm -f "$asc"; warn "MongoDB signing key fingerprint mismatch (got ${fpr:-none}): the repository was not added"; return 1; }
+  gpg --batch --yes --dearmor -o "$MONGODB_KEYRING" "$asc"; rm -f "$asc"; chmod 0644 "$MONGODB_KEYRING"
+  echo "deb [ arch=amd64 signed-by=$MONGODB_KEYRING ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/$MONGODB_SERIES multiverse" > "/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list"
+  apt-get update -q -o Dir::Etc::sourcelist="sources.list.d/mongodb-org-$MONGODB_SERIES.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+}
+
+s150_ops() {
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
+  if ! command -v age >/dev/null 2>&1; then
+    apt-get -y -q install --no-install-recommends age >/dev/null 2>&1 || warn "could not install age: backups will report tools_missing"
+  fi
+  if command -v age >/dev/null 2>&1; then ok "age $(age --version 2>/dev/null | head -1) (backup encryption)"; fi
+  if ! command -v mongodump >/dev/null 2>&1 || ! command -v mongosh >/dev/null 2>&1; then
+    if ensure_mongodb_repo; then
+      apt-get -y -q install --no-install-recommends mongodb-database-tools mongodb-mongosh >/dev/null 2>&1 || warn "could not install mongodb-database-tools: backups will report tools_missing"
+    else
+      warn "MongoDB tools repository unavailable: backups will report tools_missing"
+    fi
+  fi
+  if command -v mongodump >/dev/null 2>&1; then ok "mongodump $(mongodump --version 2>/dev/null | head -1)"; fi
+
+  install -d -m 0750 -o root -g betazen-api /var/lib/betazen-backups /var/lib/betazen-ops /var/lib/betazen-ops/status
+  install -d -m 0750 -o root -g root /var/lib/betazen-ops/pins /var/lib/betazen-ops/verified
+  install -d -m 0700 -o root -g root /etc/betazen-sip/backup "$STATE/updates" "$STATE/updates/inbox"
+  cat > /etc/tmpfiles.d/betazen-keys.conf <<'TMPFILES'
+d /run/betazen-sip-keys 0700 root root -
+TMPFILES
+  systemd-tmpfiles --create /etc/tmpfiles.d/betazen-keys.conf
+  [ -f /etc/betazen-sip/update.conf ] || ( umask 077; printf 'BASE_URL=\nCHANNEL=stable\n' > /etc/betazen-sip/update.conf )
+
+  write_managed /etc/systemd/system/betazen-backup.service root:root 0644 <<UNIT
+# Managed by BetaZen SIP Controller
+[Unit]
+Description=BetaZen SIP Controller - scheduled encrypted backup
+After=mongod.service
+[Service]
+Type=oneshot
+ExecStart=$HELPER backup-create scheduled auto conf
+Nice=10
+IOSchedulingClass=idle
+UNIT
+  write_managed /etc/systemd/system/betazen-backup.timer root:root 0644 <<UNIT
+# Managed by BetaZen SIP Controller
+# The schedule comes from the panel (bz-helper backup-configure writes betazen-backup.timer.d/schedule.conf).
+[Unit]
+Description=BetaZen SIP Controller - backup schedule
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+RandomizedDelaySec=300
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  # Disabled until the owner sets a schedule; re-applied from backup.conf when one exists.
+  if [ -f /etc/betazen-sip/backup/backup.conf ] && ! grep -q '^schedule=off' /etc/betazen-sip/backup/backup.conf; then
+    systemctl enable --now betazen-backup.timer >/dev/null 2>&1 || warn "betazen-backup.timer could not be enabled"
+  else
+    systemctl disable --now betazen-backup.timer >/dev/null 2>&1 || true
+  fi
+  "$HELPER" releases-index >/dev/null 2>&1 || warn "releases-index could not run (the Update Center shows no releases until it does)"
+  ok "Backups and update tooling prepared (backups: /var/lib/betazen-backups, status: /var/lib/betazen-ops)"
+}
+
 health() {
   CURRENT_STAGE=health
   echo
@@ -1751,7 +1858,7 @@ health() {
 
   # Private ports must never listen on a public address (SEC-20).
   local port line
-  for port in 27017 5432 6379 8088 5038 3001 3000; do
+  for port in 27017 5432 6379 8088 5038 3001 3000 9464; do
     while read -r line; do
       [ -z "$line" ] && continue
       case "$line" in
@@ -1760,6 +1867,8 @@ health() {
       esac
     done < <(ss -H -tuln "( sport = :$port )" | awk '{print $5}')
   done
+  # 9464 is the loopback-only Prometheus metrics listener of the controller (never proxied by nginx).
+  if command -v age >/dev/null 2>&1 && command -v mongodump >/dev/null 2>&1; then ok "backup tools present (age, mongodump)"; else warn "backup tools missing (age or mongodump): backups report tools_missing"; fi
   # 5060 is public on purpose (SIP); it is reachable only through the firewall-sip allow rules.
   ufw status verbose | grep -q "Default: deny (incoming)" && ok "SIP 5060 reachable only through firewall-sip rules" || { fail "ufw default incoming policy is not deny"; problems=$((problems+1)); }
   [ "$problems" -eq 0 ] && ok "private ports bound to loopback only"
@@ -1883,9 +1992,43 @@ health() {
   fi
   ok "Installation complete"
   echo "BETAZEN-INSTALL-END status=ok"
+  [ "$UPGRADE" != 1 ] || echo "BZ-INSTALL-RESULT ok version=$(sed -n 's/^version //p' "$PREFIX/current/MANIFEST" 2>/dev/null | head -1)"
+}
+
+
+# --rollback: switch to the previous release recorded in the journal. The database is never
+# touched; a release that does not know every applied migration is refused (restore a backup instead).
+do_rollback() {
+  CURRENT_STAGE=rollback
+  [ -d "$STAGES_DIR" ] || die "--rollback needs an existing installation"
+  DB_MODE="$(env_get "$INSTALL_CONF" MONGODB_MODE)"; [ -n "$DB_MODE" ] || DB_MODE="$(env_get "$ETC/api.env" BETAZEN_MONGODB_MODE)"; [ -n "$DB_MODE" ] || DB_MODE=local
+  local line prev cur known applied unknown admin_uri
+  line="$(grep ' RELEASE current=' "$JOURNAL" 2>/dev/null | tail -1 || true)"
+  prev="$(sed -n 's/.* previous=\(.*\)$/\1/p' <<<"$line")"
+  cur="$(readlink -f "$PREFIX/current" 2>/dev/null || true)"
+  [ -n "$prev" ] && [ "$prev" != none ] && [ -d "$prev" ] && [ -f "$prev/.deployed" ] || die "no previous release is kept on this server"
+  [ "$prev" != "$cur" ] || die "the previous release is the current release"
+  case "$prev" in "$PREFIX"/releases/*) ;; *) die "the recorded previous release is outside $PREFIX/releases" ;; esac
+  info "Rolling back $cur -> $prev"
+  admin_uri="$(env_get "$MONGO_ADMIN_ENV" MONGODB_ADMIN_URI)"
+  [ -n "$admin_uri" ] || die "schema-owner connection missing ($MONGO_ADMIN_ENV)"
+  known="$(setpriv --reuid=betazen-api --regid=betazen-api --init-groups --no-new-privs env -i PATH=/usr/bin:/bin "$NODE_BIN" -e "console.log(require('$prev/apps/api/dist/database/migrations.js').MIGRATIONS.map(m => m.id).join('\n'))")" || die "could not read the migration list of the previous release"
+  applied="$(BZ_MURI="$admin_uri" BZ_DB="$MONGODB_DB" mongosh --quiet --norc --nodb --eval 'const d = new Mongo(process.env.BZ_MURI).getDB(process.env.BZ_DB); print(d.getCollection("schema_migrations").find({}, {_id: 1}).toArray().map(x => x._id).join("\n"))')" || die "could not read the applied migrations from the database"
+  unknown="$(comm -13 <(sort <<<"$known") <(sort <<<"$applied") | grep -v '^$' || true)"
+  [ -z "$unknown" ] || die "the database has migrations that the previous release does not know ($(tr '\n' ' ' <<<"$unknown")): restore the pre-upgrade backup from the Backups page instead"
+  ln -sfn "$prev" "$PREFIX/current.new" && mv -Tf "$PREFIX/current.new" "$PREFIX/current"
+  journal "RELEASE current=$prev previous=$cur"
+  if [ -f "$prev/deploy/bz-helper" ]; then install -m 0755 -o root -g root "$prev/deploy/bz-helper" "$HELPER.new"; mv -f "$HELPER.new" "$HELPER"; fi
+  systemctl restart betazen-agent betazen-api
+  local i
+  for i in $(seq 1 30); do curl -fs -m 2 http://127.0.0.1:3001/admin/v1/health >/dev/null 2>&1 && break; sleep 1; done
+  health
+  "$HELPER" releases-index >/dev/null 2>&1 || true
+  echo "BZ-INSTALL-RESULT ok version=$(sed -n 's/^version //p' "$prev/MANIFEST" 2>/dev/null | head -1)"
 }
 
 # ---------------------------------------------------------------------- main
+if [ "$MODE" = rollback ]; then do_rollback; exit 0; fi
 preflight
 
 if [ "$MODE" = check ]; then exit 0; fi

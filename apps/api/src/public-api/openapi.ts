@@ -16,6 +16,7 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   tenant_not_mapped: 403,
   outbound_not_allowed: 403,
   destination_not_allowed: 403,
+  destination_opted_out: 403,
   not_found: 404,
   voice_account_not_ready: 409,
   voice_account_disabled: 409,

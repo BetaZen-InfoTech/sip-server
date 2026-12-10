@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { isDuplicateKey, type Store } from '../database/mongo';
-import type { CallEventSink, CallOwnershipResolver } from '../apps/contracts';
+import type { CallEventSink, CallOwnershipResolver, OptOutChecker } from '../apps/contracts';
 import type { RequestMeta } from '../jobs/job.service';
 import type { AuditLog } from '../security/audit-log';
 import { AriClient, AriError, loadAriConfig, seg, type AriChannel, type AriEvent, type AriSocket } from './ari-client';
@@ -121,6 +121,8 @@ export class CallRuntime extends EventEmitter {
   /** Phase 8 hooks: call-event routing (outbox) and call ownership (application tenancy). Optional: without them the runtime is unchanged. */
   private sink: CallEventSink | undefined;
   private ownership: CallOwnershipResolver | undefined;
+  /** Phase 12: the do-not-call list. Without it nothing is refused on that ground. */
+  private optOut: OptOutChecker | undefined;
   private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
 
   constructor(
@@ -145,7 +147,8 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Connects the Phase 8 event router and the ownership resolver (called once while the application context is built). */
-  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver }): void {
+  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver; optOut?: OptOutChecker }): void {
+    if (hooks.optOut) this.optOut = hooks.optOut;
     if (hooks.sink) this.sink = hooks.sink;
     if (hooks.ownership) this.ownership = hooks.ownership;
   }
@@ -818,6 +821,14 @@ export class CallRuntime extends EventEmitter {
     if (settings.outboundBlocked) return refuse('kill_switch', 21, 'outbound calling is blocked');
     if (!m) return refuse('failed', 21, 'the calling endpoint cannot be identified');
     if (!TRUNK_RE.test(trunkName) || !E164_RE.test(dest)) return refuse('failed', 21, 'invalid destination');
+    if (this.optOut) {
+      // Fail closed: a list that cannot be read must not let a call through to a number that opted out.
+      const oo = await this.optOut.isOptedOut(dest, 'any').catch((err) => {
+        this.o.log('warn', `opt-out check failed, refusing: ${err instanceof Error ? err.message : String(err)}`);
+        return { optedOut: true };
+      });
+      if (oo.optedOut) return refuse('opt_out', 21, 'the destination has opted out of calls');
+    }
     const [ep, trunk] = await Promise.all([
       this.store.col<EndpointDoc>('sip_endpoints').findOne({ username: m[1]!, enabled: true }),
       this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunkName, enabled: true }),
@@ -1411,6 +1422,14 @@ export class CallRuntime extends EventEmitter {
     if (external) {
       const s = await this.settings();
       if (s.outboundBlocked) throw new CallError('outbound_blocked', 'outbound calling is blocked');
+      if (this.optOut) {
+        const purpose = opts.actorType === 'application' ? 'automated' : 'any';
+        const oo = await this.optOut.isOptedOut(destination, purpose).catch((err) => {
+          this.o.log('warn', `opt-out check failed, refusing: ${err instanceof Error ? err.message : String(err)}`);
+          return { optedOut: true };
+        });
+        if (oo.optedOut) throw new CallError('outbound_blocked', 'the destination has opted out of calls');
+      }
       if (!ep.outbound_trunk_id) throw new CallError('validation_failed', 'this endpoint has no outbound trunk');
     }
     const st = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(ep.username)}`).catch((e) => {

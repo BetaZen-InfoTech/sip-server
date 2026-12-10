@@ -4,16 +4,23 @@ import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
 import { ApiReference } from './pages/ApiReference';
 import { Applications } from './pages/Applications';
+import { Alerts } from './pages/Alerts';
 import { Audit } from './pages/Audit';
+import { Backups } from './pages/Backups';
+import { Billing } from './pages/Billing';
 import { Calls } from './pages/Calls';
+import { Compliance } from './pages/Compliance';
 import { Domains } from './pages/Domains';
 import { Guides } from './pages/Guides';
 import { Jobs } from './pages/Jobs';
+import { Monitoring } from './pages/Monitoring';
 import { Overview } from './pages/Overview';
+import { Recovery } from './pages/Recovery';
 import { Security } from './pages/Security';
 import { Sessions } from './pages/Sessions';
 import { Setup } from './pages/Setup';
 import { Sip } from './pages/Sip';
+import { Updates } from './pages/Updates';
 import { StepUpProvider } from './StepUp';
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
@@ -23,6 +30,13 @@ const PAGES = [
   { id: 'domains', label: 'Domains & SSL' },
   { id: 'sip', label: 'SIP' },
   { id: 'calls', label: 'Calls' },
+  { id: 'monitoring', label: 'Monitoring' },
+  { id: 'alerts', label: 'Alerts' },
+  { id: 'billing', label: 'Billing' },
+  { id: 'backups', label: 'Backups' },
+  { id: 'updates', label: 'Update Center' },
+  { id: 'recovery', label: 'Recovery Center' },
+  { id: 'compliance', label: 'Compliance' },
   { id: 'applications', label: 'Applications' },
   { id: 'api', label: 'API reference' },
   { id: 'guides', label: 'Integration guides' },
@@ -181,6 +195,13 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'domains' && <Domains />}
           {page === 'sip' && <Sip />}
           {page === 'calls' && <Calls />}
+          {page === 'monitoring' && <Monitoring />}
+          {page === 'alerts' && <Alerts />}
+          {page === 'billing' && <Billing />}
+          {page === 'backups' && <Backups />}
+          {page === 'updates' && <Updates />}
+          {page === 'recovery' && <Recovery />}
+          {page === 'compliance' && <Compliance />}
           {page === 'applications' && <Applications />}
           {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}

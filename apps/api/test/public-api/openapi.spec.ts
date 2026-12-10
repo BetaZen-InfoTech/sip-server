@@ -8,6 +8,8 @@ import { ROUTE_ID, REQUIRED_SCOPE } from '../../src/public-api/guard';
 import { ROUTES, WEBSOCKET_SPEC } from '../../src/public-api/contract';
 import { PublicController } from '../../src/public-api/public-app';
 import { V1Controller } from '../../src/public-api/v1.controller';
+import { V1BillingController } from '../../src/public-api/v1-billing.controller';
+import { V1ComplianceController } from '../../src/public-api/v1-compliance.controller';
 import { buildOpenApi } from '../../src/public-api/openapi';
 import { generateDart, generateTypeScript } from '../../src/public-api/sdk-codegen';
 
@@ -17,7 +19,7 @@ const METHODS: Record<number, string> = { [RequestMethod.GET]: 'get', [RequestMe
 /** Every handler of the two public controllers with its path (below /v1), method and registry id. */
 function handlers() {
   const out: { id: string | undefined; method: string; path: string; scope: unknown }[] = [];
-  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, '']] as const) {
+  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, ''], [V1BillingController, ''], [V1ComplianceController, '']] as const) {
     const proto = ctrl.prototype as unknown as Record<string, unknown>;
     for (const name of Object.getOwnPropertyNames(proto)) {
       const fn = proto[name];

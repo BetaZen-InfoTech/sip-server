@@ -99,3 +99,31 @@ The migration also inserts the setting `apps.auto_apply` (`{ enabled: false }`) 
 ## Check the live schema
 
 `betazen-sip` (CLI) and the installer run `assertSchemaCurrent` after migrating. To list what a server has: `mongosh` as `betazen_admin`, then `db.getCollectionInfos()` and `db.<name>.getIndexes()`.
+
+## Migration 0009_ops_billing (Phase 12)
+
+Monitoring, alerts, billing, backups, updates, recovery and compliance. Idempotent; seeds use `$setOnInsert` and never overwrite owner data. Times are UTC. Money is an integer number of micro-units (1e-6 of the currency unit).
+
+| Collection | Purpose | Key constraints and indexes |
+|---|---|---|
+| `metric_samples` | one snapshot per minute (`m:<epoch-minute>`, `g` = gauge map, absent = not measured) | TTL 14 days on `at` |
+| `alert_rules` | built-in rules; owner edits thresholds only | `_id` = rule id; warn/crit nullable |
+| `alert_events` | alert history | partial unique `{dedupe_key}` where `state:'firing'` (one open alert); TTL 180 days after resolution |
+| `call_quality` | RTP quality per call leg | `_id` = `<session>:<channel>`; TTL 30 days |
+| `rate_cards` | versioned cost (per trunk) and price (per application) cards, rules embedded | unique `{kind,name,version}`; partial unique `{kind,scope_key}` where active |
+| `usage_records` | one per call leg, DID day, recording day, or CDR-only row; status provisional/final/unrated/excluded; only number prefix and keyed hash | `_id` patterns `leg:`, `cdr:`, `did:`, `rec:`, `ext:` |
+| `usage_ledger` | **insert-only** charges, reversals, adjustments | `_id` `<usageId>#<side>#r<rev>` (and `#x` for a reversal); service role: find and insert only |
+| `invoices` | usage statements (not tax invoices), frozen with a checksum | unique `number`; partial unique `{app_id,period,currency}` where issued |
+| `billing_reconciliations` | operator statement versus computed cost | `_id` `<period>:<trunk>` |
+| `backup_jobs`, `restore_runs` | backup index and restore/drill runs | partial unique `active_lock` on restore runs |
+| `release_manifests`, `update_runs` | verified manifests and upgrade/rollback runs | partial unique `active_lock` on update runs |
+| `recovery_checks` | readiness checks and owner attestations | `_id` = check id |
+| `opt_outs` | do-not-call list (E.164) | TTL on `expires_at` when set |
+| `compliance_requests` | erasure and export requests (subject stored as keyed hash and masked number) | |
+| `retention_runs` | retention job history | TTL 365 days; service role cannot remove |
+
+New settings rows: `monitoring.settings`, `alerts.settings`, `billing.settings`, `billing.cursor`, `backup.settings`, `update.settings`, `compliance.settings`, `ops.maintenance`. Optional rows created by the owner: `smtp.config`, `backup.owner_key`, `backup.offsite` (secrets live in the vault, never in settings).
+
+Indexes added to existing collections: `call_sessions` `rating_cursor` (partial on `ended_at`), `cdr_records` `rating_cursor`, `recordings` `{state, started_at}`.
+
+Retention (fixed): metric samples 14 days, call quality 30 days, resolved alerts 180 days, retention runs 365 days; call events 180 days and the event outbox 30 days are unchanged. Owner-set retention (call sessions, CDR, usage records) is in Compliance; the ledger is never deleted.

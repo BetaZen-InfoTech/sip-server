@@ -39,7 +39,7 @@ export async function api<T>(
   opts: { background?: boolean; quiet401?: boolean } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
-  const hasBody = method !== 'GET' && method !== 'DELETE';
+  const hasBody = method !== 'GET' && (method !== 'DELETE' || body !== undefined); // DELETE carries a body only when one is given (typed confirmations)
   if (method !== 'GET') {
     if (hasBody) headers['Content-Type'] = 'application/json';
     const csrf = csrfToken();
@@ -746,3 +746,111 @@ export function listOf<T>(r: unknown, ...keys: string[]): T[] {
   }
   return [];
 }
+
+// ------------------------------------------------------------------ Phase 12: monitoring, billing, backup, recovery
+
+export interface MetricValue { key: string; value: number | null; unit: 'ratio' | 'bytes' | 'seconds' | 'ms' | 'pct' | 'count' | 'bool'; status: 'ok' | 'warning' | 'critical' | 'unknown'; labels: Record<string, string> }
+export interface MonitoringSummary {
+  at: string | null;
+  collectedIn: number | null;
+  errors: string[];
+  metrics: MetricValue[];
+  services: { name: string; up: boolean | null }[];
+  trunks: { name: string; up: boolean | null; active: number; max: number }[];
+  quality: { sampledLegs: number; poorLegs: number; jitterAvgMs: number | null; lossAvgPct: number | null; rttAvgMs: number | null } | null;
+  firingAlerts: number;
+  maintenance: { active: boolean; kind: string | null; since: string | null };
+  metricsEndpoint: { port: number | null; listening: boolean };
+}
+export interface MetricSeries { range: '1h' | '6h' | '24h' | '7d'; stepSeconds: number; points: { t: string; values: Record<string, number | null> }[] }
+export interface CallQualityView {
+  id: string; sessionId: string; channelId: string; trunk: string | null; endpoint: string | null; samples: number;
+  last: { at: string; jitterMs: number | null; lossPct: number | null; rttMs: number | null } | null;
+  worst: { jitterMs: number | null; lossPct: number | null; rttMs: number | null } | null;
+  poor: boolean; updatedAt: string;
+}
+export interface AlertRuleView { id: string; title: string; description: string; unit: MetricValue['unit']; comparator: '>=' | '<=' | '=='; enabled: boolean; notify: boolean; warn: number | null; crit: number | null; forS: number; repeatS: number; updatedAt: string; updatedBy: string }
+export interface AlertEventView {
+  id: string; ruleId: string; title: string; labels: Record<string, string>; state: 'firing' | 'resolved'; severity: 'warning' | 'critical'; value: number | null; threshold: number | null; summary: string;
+  startedAt: string; lastSeenAt: string; resolvedAt: string | null; ackedAt: string | null; notifyState: string; notifications: { at: string; kind: string; result: string; error: string | null }[];
+}
+export interface AlertSettingsView { emailTo: string | null; effectiveEmailTo: string | null; quietHours: { enabled: boolean; start: string; end: string; tz: string }; criticalBypassQuiet: boolean; maxEmailsPerHour: number; smtpConfigured: boolean }
+export interface SmtpView { configured: boolean; host: string | null; port: number | null; security: 'starttls' | 'tls' | null; username: string | null; from: string | null; passwordSet: boolean; allowPrivate: boolean; verifiedAt: string | null }
+
+export interface RateRuleView { id: string; usageKind: string; direction: string; leg: string; prefix: string; unit: string; rateMicros: number; rate: string; connectFeeMicros: number; connectFee: string }
+export interface RateCardView {
+  id: string; name: string; kind: 'cost' | 'price'; scopeKey: string; scopeLabel: string; currency: string; version: number; state: 'draft' | 'active' | 'retired';
+  effectiveFrom: string | null; effectiveTo: string | null; rounding: { incrementS: number; minimumS: number }; rules: RateRuleView[]; notes: string; supersedesId: string | null; createdAt: string; activatedAt: string | null;
+}
+export interface RatedView { cardId: string; cardVersion: number; ruleId: string; currency: string; billableUnits: number; amountMicros: number; amount: string }
+export interface UsageRecordView {
+  id: string; kind: string; source: string; occurredAt: string; endedAt: string | null; period: string; appId: string | null; appName: string | null; tenantId: string | null; sessionId: string | null;
+  trunk: string | null; endpoint: string | null; direction: string | null; legKind: string | null; numberPrefix: string | null; quantity: number; quantityUnit: string; runtimeSeconds: number | null; cdrBillsec: number | null;
+  status: 'provisional' | 'final' | 'unrated' | 'excluded'; flags: string[]; cost: RatedView | null; price: RatedView | null;
+}
+export interface LedgerEntryView { id: string; usageId: string | null; side: 'cost' | 'price'; entryType: 'charge' | 'reversal' | 'adjustment'; reverses: string | null; appId: string | null; trunk: string | null; kind: string; period: string; currency: string; amountMicros: number; amount: string; units: number; reason: string | null; createdAt: string; createdBy: string }
+export interface RatingRunView { at: string; sessions: number; legsCreated: number; cdrMerged: number; cdrOnly: number; snapshots: number; rated: number; unrated: number; durationMs: number; error: string | null }
+export interface BillingSummaryView {
+  period: string; currencies: string[];
+  byApp: { appId: string | null; appName: string; currency: string; priceMicros: number; price: string; costMicros: number; cost: string; marginMicros: number; margin: string }[];
+  byTrunk: { trunk: string; currency: string; costMicros: number; cost: string; seconds: number }[];
+  counts: { provisional: number; unrated: number; final: number }; lastRun: RatingRunView | null;
+}
+export interface InvoiceLineView { kind: string; description: string; quantity: number; unit: string; amountMicros: number; amount: string }
+export interface InvoicePreviewView {
+  appId: string; appName: string; period: string; currency: string; lines: InvoiceLineView[]; subtotalMicros: number; subtotal: string; taxBps: number; taxLabel: string; taxMicros: number; tax: string; totalMicros: number; total: string;
+  blockers: { provisional: number; unrated: number }; periodOpen: boolean; existingInvoiceId: string | null; disclaimer: string;
+}
+export interface InvoiceView extends Omit<InvoicePreviewView, 'blockers' | 'periodOpen' | 'existingInvoiceId'> { id: string; number: string; state: 'issued' | 'void'; issuedAt: string; voidedAt: string | null; voidReason: string | null; ledgerCount: number; ledgerChecksum: string }
+export interface ReconciliationView {
+  period: string;
+  trunks: {
+    trunk: string; currency: string; computedCostMicros: number; computedCost: string; statementMicros: number | null; statement: string | null; varianceMicros: number | null; variance: string | null; status: 'open' | 'matched' | 'variance'; note: string;
+    counts: { legs: number; final: number; provisional: number; noCdr: number; cdrOnly: number; billsecMismatch: number; unrated: number };
+  }[];
+  missingUsage: number;
+}
+export interface BillingSettingsView { defaultCurrency: string; taxBps: number; taxLabel: string; provisionalGraceMin: number; billsecToleranceS: number }
+
+export interface BackupView {
+  id: string; kind: 'scheduled' | 'manual' | 'pre_upgrade' | 'pre_restore'; state: 'running' | 'local_ok' | 'failed' | 'pruned' | 'deleted' | 'missing'; includeRecordings: boolean; bytes: number | null; sha256: string | null;
+  components: { name: string; bytes: number | null; files: number | null }[]; recipients: { type: string; fingerprint: string }[]; release: string | null; startedAt: string; finishedAt: string | null; error: string | null; requestedBy: string;
+  verify: { state: 'never' | 'running' | 'ok' | 'failed'; at: string | null; runId: string | null }; offsite: { state: string; at: string | null; attempts: number; error: string | null };
+  progress: { step: string | null; steps: { name: string; state: string; at: string }[] } | null;
+}
+export interface OwnerKeyView { type: 'passphrase' | 'key'; fingerprint: string; setAt: string }
+export interface RestoreRunView {
+  id: string; mode: 'drill' | 'restore'; backupId: string; scope: string[]; state: string; preSnapshotId: string | null; drain: { activeAtStart: number; active: number | null; timeoutS: number; forced: boolean | null } | null;
+  steps: { name: string; state: string; at: string }[]; result: Record<string, unknown> | null; error: string | null; createdAt: string; finishedAt: string | null;
+}
+export interface BackupsOverview {
+  tools: { age: boolean | null; mongodump: boolean | null }; settings: { schedule: string; includeRecordings: boolean; keepLast: number; keepDays: number; appliedAt: string | null; applied: boolean };
+  serverKey: { fingerprint: string }; ownerKey: OwnerKeyView | null; offsite: { configured: boolean; endpoint: string | null; bucket: string | null; prefix: string | null; keepDays: number | null; verifiedAt: string | null; blockedReason: string | null };
+  disk: { freeBytes: number | null; totalBytes: number | null }; last: { ok: BackupView | null; verified: BackupView | null; offsite: BackupView | null }; activeRestore: RestoreRunView | null;
+}
+export interface ManifestView {
+  version: string; channel: string; publishedAt: string; minUpgradeFrom: string; disruptive: boolean; restartsAsterisk: boolean; migrations: string[]; irreversibleMigrations: string[]; changelog: string; rollbackNotes: string;
+  artifactBytes: number; verifiedAt: string; source: 'url' | 'inbox'; newer: boolean; compatible: boolean; incompatibleReason: string | null;
+}
+export interface UpdateRunView {
+  id: string; kind: 'upgrade' | 'rollback_code' | 'rollback_restore'; fromVersion: string; toVersion: string; state: string; backupId: string | null; steps: { name: string; state: string; at: string; detail: string }[];
+  drain: { activeAtStart: number; active: number | null; timeoutS: number; forced: boolean | null } | null; error: string | null; createdAt: string; finishedAt: string | null;
+}
+export interface UpdatesOverview {
+  installed: { version: string; releaseDir: string | null }; releases: { dir: string; version: string; deployedAt: string | null; current: boolean }[]; signingKey: { fingerprint: string } | null;
+  settings: { releaseBaseUrl: string | null; channel: 'stable' | 'beta'; applied: boolean }; latest: ManifestView | null; activeRun: UpdateRunView | null; runs: UpdateRunView[]; blocked: string[];
+}
+export interface RecoveryCheckView { id: string; title: string; status: 'ok' | 'warn' | 'fail' | 'blocked' | 'unknown'; evidence: string; checkedAt: string; attestable: boolean; attestedAt: string | null; attestExpiresAt: string | null; runbook: string }
+export interface RecoveryOverview {
+  checks: RecoveryCheckView[]; maintenance: { active: boolean; kind: string | null; since: string | null }; lastRestore: RestoreRunView | null;
+  firewall: { active: boolean | null; defaultIncoming: string | null; sipRules: number | null; at: string | null } | null; networkRollback: { available: false; reason: string };
+}
+export interface SipRevisionView { revision: number; createdAt: string; applied: boolean; kept: boolean }
+export interface ComplianceSettingsView {
+  aiDisclosure: { required: boolean; text: string }; recording: { mode: string; announce: boolean; promptAvailable: boolean };
+  retention: { callSessionsDays: number | null; cdrDays: number | null; usageRecordsDays: number | null; paused: boolean };
+  fixedRetention: { name: string; days: number; mechanism: 'ttl' | 'sweeper' }[];
+}
+export interface OptOutView { number: string; scope: 'all' | 'automated'; source: string; appId: string | null; reason: string; createdAt: string; createdBy: string; expiresAt: string | null }
+export interface RetentionRunView { id: string; trigger: string; state: string; counts: Record<string, number>; errors: string[]; startedAt: string; finishedAt: string | null }
+export interface ComplianceRequestView { id: string; type: 'erasure' | 'export'; subjectMasked: string; state: string; counts: Record<string, number>; error: string | null; createdAt: string; finishedAt: string | null; downloadUrl: string | null }

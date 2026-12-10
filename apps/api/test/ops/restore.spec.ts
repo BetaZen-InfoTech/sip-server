@@ -1,0 +1,141 @@
+import { makeOpsHarness, type OpsHarness, type StartedJob } from '../support/ops-harness';
+
+const META = { ip: '127.0.0.1', requestId: 'r1' };
+
+async function until<T>(fn: () => Promise<T | null | false>, ms = 8000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timeout');
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+describe('restore', () => {
+  let h: OpsHarness;
+  beforeEach(async () => {
+    h = await makeOpsHarness();
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  /** Plays the root helper for backup.restore: running first, the final status a little later. */
+  function helper(final: (id: string) => Record<string, unknown>, afterStart?: () => Promise<void>) {
+    h.onStart = async (j: StartedJob) => {
+      if (j.op !== 'backup.restore') return;
+      const id = j.params.runId as string;
+      const meta = { backupId: j.params.backupId, scope: j.params.scope };
+      h.writeStatus(id, { op: 'restore', step: 'restore', meta });
+      await afterStart?.();
+      setTimeout(() => h.writeStatus(id, { op: 'restore', meta, finishedAt: h.clock.now.toISOString(), ...final(id) }), 60);
+    };
+  }
+
+  it('checks the confirmation, the schema and where the backup is', async () => {
+    const id = await h.seedBackup();
+    await expect(h.ops.restores.restore(id, { scope: ['database'], confirm: 'RESTORE' }, 'o1', META)).rejects.toMatchObject({ code: 'confirmation_mismatch' });
+    const newer = await h.seedBackup({ migrations: ['9999_future'] });
+    await expect(h.ops.restores.restore(newer, { scope: ['database'], confirm: `RESTORE ${newer}` }, 'o1', META)).rejects.toMatchObject({ code: 'newer_schema' });
+    await expect(h.ops.restores.restore(id, { scope: ['master_key'], confirm: `RESTORE ${id}` }, 'o1', META)).rejects.toMatchObject({ code: 'validation_failed' });
+    expect(h.started.filter((j) => j.op === 'backup.restore')).toHaveLength(0);
+  });
+
+  it('restores: identities travel only in the payload, maintenance mode is entered and left', async () => {
+    const id = await h.seedBackup();
+    helper(() => ({ state: 'succeeded', result: { outcome: 'succeeded', preSnapshotId: 'bk-20261210T100000Z-aaaaaa' } }));
+    const run = await h.ops.restores.restore(id, { scope: ['database'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META);
+    expect(run.mode).toBe('restore');
+    const done = await until(async () => {
+      const r = await h.ops.restores.get(run.id);
+      return r.state === 'succeeded' ? r : null;
+    });
+    expect(done.preSnapshotId).toBe('bk-20261210T100000Z-aaaaaa');
+    const job = h.started.find((j) => j.op === 'backup.restore')!;
+    expect(JSON.stringify(job.params)).not.toContain('AGE-SECRET-KEY');
+    const payload = job.payload as { restoreIdentity: string; serverIdentity: string };
+    expect(payload.restoreIdentity).toMatch(/^AGE-SECRET-KEY-1/);
+    expect(payload.serverIdentity).toMatch(/^AGE-SECRET-KEY-1/);
+    expect((await h.ops.restores.maintenance()).active).toBe(false);
+    expect(await h.store.col('restore_runs').countDocuments({ active_lock: true } as never)).toBe(0);
+    // The kill switch is given back after the drain when the database was not what carried it.
+    expect(h.calls.blocked).toBe(true); // database scope: the restored data decides
+    const audit = JSON.stringify(await h.store.col('audit_logs').find({}).toArray());
+    expect(audit).not.toContain('AGE-SECRET-KEY');
+  });
+
+  it('gives the kill switch back when the database was not restored', async () => {
+    const id = await h.seedBackup();
+    helper(() => ({ state: 'succeeded', result: { outcome: 'succeeded' } }));
+    const run = await h.ops.restores.restore(id, { scope: ['asterisk'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META);
+    await until(async () => ((await h.ops.restores.get(run.id)).state === 'succeeded' ? true : null));
+    expect(h.calls.blocked).toBe(false);
+  });
+
+  it('reports an automatic rollback and releases the kill switch', async () => {
+    const id = await h.seedBackup();
+    helper(() => ({ state: 'failed', error: 'migration failed; restored the snapshot', result: { outcome: 'rolled_back', preSnapshotId: 'bk-20261210T100000Z-bbbbbb' } }));
+    const run = await h.ops.restores.restore(id, { scope: ['database'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META);
+    const done = await until(async () => {
+      const r = await h.ops.restores.get(run.id);
+      return r.state === 'rolled_back' ? r : null;
+    });
+    expect(done.error).toContain('restored the snapshot');
+    expect(h.calls.blocked).toBe(false);
+    expect((await h.ops.restores.maintenance()).active).toBe(false);
+  });
+
+  it('rebuilds the run from the status file when the restore replaced the database', async () => {
+    const id = await h.seedBackup();
+    helper(
+      () => ({ state: 'succeeded', result: { outcome: 'succeeded' } }),
+      async () => {
+        await h.store.col('restore_runs').deleteMany({});
+      },
+    );
+    const run = await h.ops.restores.restore(id, { scope: ['database'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META);
+    const done = await until(async () => {
+      const r = await h.ops.restores.get(run.id).catch(() => null);
+      return r?.state === 'succeeded' ? r : null;
+    });
+    expect(done.backupId).toBe(id);
+    expect(done.scope).toEqual(['database']);
+  });
+
+  it('waits for the owner when calls do not end, and cancel unblocks outbound', async () => {
+    const id = await h.seedBackup();
+    h.calls.active = 2;
+    const run = await h.ops.restores.restore(id, { scope: ['database'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META);
+    await until(async () => ((await h.ops.restores.get(run.id)).state === 'drain_timeout' ? true : null));
+    expect(h.calls.blocked).toBe(true);
+    expect(h.started.filter((j) => j.op === 'backup.restore')).toHaveLength(0);
+    await expect(h.ops.restores.restore(id, { scope: ['database'], confirm: `RESTORE ${id}` }, 'o1', META)).rejects.toMatchObject({ code: 'restore_in_progress' });
+    const c = await h.ops.restores.cancel(run.id, 'o1', META);
+    expect(c.state).toBe('canceled');
+    expect(h.calls.blocked).toBe(false);
+    expect((await h.ops.restores.maintenance()).active).toBe(false);
+  });
+
+  it('can force past the drain timeout', async () => {
+    const id = await h.seedBackup();
+    h.calls.active = 1;
+    helper(() => ({ state: 'succeeded', result: { outcome: 'succeeded' } }));
+    const run = await h.ops.restores.restore(id, { scope: ['asterisk'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META);
+    await until(async () => ((await h.ops.restores.get(run.id)).state === 'drain_timeout' ? true : null));
+    await h.ops.restores.force(run.id, 'o1', META);
+    await until(async () => ((await h.ops.restores.get(run.id)).state === 'succeeded' ? true : null));
+    expect(h.calls.blocked).toBe(false); // the earlier prior value (not blocked) was kept across the force
+  });
+
+  it('runs a verification drill and records the result on the backup', async () => {
+    const id = await h.seedBackup();
+    h.onStart = (j) => {
+      if (j.op === 'backup.verify') h.writeStatus(j.params.runId as string, { op: 'verify', state: 'succeeded', finishedAt: h.clock.now.toISOString(), result: { mode: 'scratch_restore' } });
+    };
+    const run = await h.ops.restores.verify(id, {}, 'o1', META);
+    expect(run.mode).toBe('drill');
+    await until(async () => ((await h.ops.backups.get(id)).verify.state === 'ok' ? true : null));
+    expect(h.started.find((j) => j.op === 'backup.verify')!.payload).toMatchObject({ identity: expect.stringMatching(/^AGE-SECRET-KEY-1/) });
+  });
+});

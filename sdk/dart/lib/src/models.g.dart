@@ -1,22 +1,27 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.5.3
+// API version 0.6.1
 // ignore_for_file: unnecessary_cast, unnecessary_null_comparison
 
 /// Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key.
 const Map<String, Map<String, Object?>> operations = {
   "activeCalls": {'method': "get", 'path': "/v1/calls/active", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "addOptOut": {'method': "post", 'path': "/v1/compliance/opt-outs", 'scope': "compliance:write", 'idempotent': false, 'status': 201},
+  "billingSummary": {'method': "get", 'path': "/v1/billing/summary", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "channelsUsage": {'method': "get", 'path': "/v1/channels/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
   "createCall": {'method': "post", 'path': "/v1/calls", 'scope': "calls:write", 'idempotent': true, 'status': 202},
   "createVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': true, 'status': 201},
   "disableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/disable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "enableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/enable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "getCall": {'method': "get", 'path': "/v1/calls/{id}", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "getOptOut": {'method': "get", 'path': "/v1/compliance/opt-outs/{number}", 'scope': "compliance:write", 'idempotent': false, 'status': 200},
+  "getStatement": {'method': "get", 'path': "/v1/billing/statements/{id}", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "getTenant": {'method': "get", 'path': "/v1/tenants/{id}", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "getVoiceAccount": {'method': "get", 'path': "/v1/voice-accounts/{id}", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "hangupCall": {'method': "post", 'path': "/v1/calls/{id}/hangup", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "health": {'method': "get", 'path': "/v1/health", 'scope': null, 'idempotent': false, 'status': 200},
   "listCalls": {'method': "get", 'path': "/v1/calls", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "listDids": {'method': "get", 'path': "/v1/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "listStatements": {'method': "get", 'path': "/v1/billing/statements", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "listTenants": {'method': "get", 'path': "/v1/tenants", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "listVoiceAccounts": {'method': "get", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "listWebhooks": {'method': "get", 'path': "/v1/webhooks", 'scope': "webhooks:manage", 'idempotent': false, 'status': 200},
@@ -41,6 +46,107 @@ class ActiveCallsResponse {
 
   Map<String, dynamic> toJson() => {
         "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+class AddOptOutRequest {
+  final String number;
+  final String? scope;
+  final String? reason;
+
+  const AddOptOutRequest({
+    required this.number,
+    this.scope,
+    this.reason,
+  });
+
+  factory AddOptOutRequest.fromJson(Map<String, dynamic> json) => AddOptOutRequest(
+        number: json["number"] as String,
+        scope: json["scope"] == null ? null : json["scope"] as String,
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "number": number,
+        if (scope != null) "scope": scope!,
+        if (reason != null) "reason": reason!,
+      };
+}
+
+/// The application's own running charges for a month, from metered usage. Not a tax invoice.
+class BillingSummary {
+  final String period;
+  final String currency;
+  final List<BillingSummaryLinesItem> lines;
+  final int totalMicros;
+  final String total;
+  final int provisional;
+  final int unrated;
+
+  const BillingSummary({
+    required this.period,
+    required this.currency,
+    required this.lines,
+    required this.totalMicros,
+    required this.total,
+    required this.provisional,
+    required this.unrated,
+  });
+
+  factory BillingSummary.fromJson(Map<String, dynamic> json) => BillingSummary(
+        period: json["period"] as String,
+        currency: json["currency"] as String,
+        lines: (json["lines"] as List<dynamic>).map((e) => BillingSummaryLinesItem.fromJson(e as Map<String, dynamic>)).toList(),
+        totalMicros: (json["totalMicros"] as num).toInt(),
+        total: json["total"] as String,
+        provisional: (json["provisional"] as num).toInt(),
+        unrated: (json["unrated"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "period": period,
+        "currency": currency,
+        "lines": lines.map((e) => e.toJson()).toList(),
+        "totalMicros": totalMicros,
+        "total": total,
+        "provisional": provisional,
+        "unrated": unrated,
+      };
+}
+
+class BillingSummaryLinesItem {
+  final String kind;
+  final String? direction;
+  final num quantity;
+  final String unit;
+  final int amountMicros;
+  final String amount;
+
+  const BillingSummaryLinesItem({
+    required this.kind,
+    this.direction,
+    required this.quantity,
+    required this.unit,
+    required this.amountMicros,
+    required this.amount,
+  });
+
+  factory BillingSummaryLinesItem.fromJson(Map<String, dynamic> json) => BillingSummaryLinesItem(
+        kind: json["kind"] as String,
+        direction: json["direction"] == null ? null : json["direction"] as String,
+        quantity: json["quantity"] as num,
+        unit: json["unit"] as String,
+        amountMicros: (json["amountMicros"] as num).toInt(),
+        amount: json["amount"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "kind": kind,
+        if (direction != null) "direction": direction!,
+        "quantity": quantity,
+        "unit": unit,
+        "amountMicros": amountMicros,
+        "amount": amount,
       };
 }
 
@@ -419,6 +525,26 @@ class ListDidsResponse {
       };
 }
 
+class ListStatementsResponse {
+  final List<UsageStatement> items;
+  final String? nextCursor;
+
+  const ListStatementsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory ListStatementsResponse.fromJson(Map<String, dynamic> json) => ListStatementsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => UsageStatement.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
 class ListTenantsResponse {
   final List<Tenant> items;
   final String? nextCursor;
@@ -592,6 +718,56 @@ class MeLimits {
         "requestsPerMinute": requestsPerMinute,
         "allowOutbound": allowOutbound,
         "allowedPrefixes": allowedPrefixes.map((e) => e).toList(),
+      };
+}
+
+/// A number on the opt-out list.
+class OptOutEntry {
+  final String number;
+  final String scope;
+  final String createdAt;
+
+  const OptOutEntry({
+    required this.number,
+    required this.scope,
+    required this.createdAt,
+  });
+
+  factory OptOutEntry.fromJson(Map<String, dynamic> json) => OptOutEntry(
+        number: json["number"] as String,
+        scope: json["scope"] as String,
+        createdAt: json["createdAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "number": number,
+        "scope": scope,
+        "createdAt": createdAt,
+      };
+}
+
+/// Whether calls to the number from applications are refused.
+class OptOutLookup {
+  final String number;
+  final bool optedOut;
+  final String? scope;
+
+  const OptOutLookup({
+    required this.number,
+    required this.optedOut,
+    this.scope,
+  });
+
+  factory OptOutLookup.fromJson(Map<String, dynamic> json) => OptOutLookup(
+        number: json["number"] as String,
+        optedOut: json["optedOut"] as bool,
+        scope: json["scope"] == null ? null : json["scope"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "number": number,
+        "optedOut": optedOut,
+        if (scope != null) "scope": scope!,
       };
 }
 
@@ -814,6 +990,123 @@ class UsageResponse {
         "to": to,
         "items": items.map((e) => e.toJson()).toList(),
         "totals": totals.toJson(),
+      };
+}
+
+/// A usage statement issued by the owner for one closed month. It is not a tax invoice.
+class UsageStatement {
+  final String id;
+  final String number;
+  final String state;
+  final String period;
+  final String currency;
+  final List<UsageStatementLinesItem> lines;
+  final int subtotalMicros;
+  final String subtotal;
+  final int taxBps;
+  final String taxLabel;
+  final int taxMicros;
+  final String tax;
+  final int totalMicros;
+  final String total;
+  final String issuedAt;
+  final String? voidedAt;
+  final String disclaimer;
+
+  const UsageStatement({
+    required this.id,
+    required this.number,
+    required this.state,
+    required this.period,
+    required this.currency,
+    required this.lines,
+    required this.subtotalMicros,
+    required this.subtotal,
+    required this.taxBps,
+    required this.taxLabel,
+    required this.taxMicros,
+    required this.tax,
+    required this.totalMicros,
+    required this.total,
+    required this.issuedAt,
+    this.voidedAt,
+    required this.disclaimer,
+  });
+
+  factory UsageStatement.fromJson(Map<String, dynamic> json) => UsageStatement(
+        id: json["id"] as String,
+        number: json["number"] as String,
+        state: json["state"] as String,
+        period: json["period"] as String,
+        currency: json["currency"] as String,
+        lines: (json["lines"] as List<dynamic>).map((e) => UsageStatementLinesItem.fromJson(e as Map<String, dynamic>)).toList(),
+        subtotalMicros: (json["subtotalMicros"] as num).toInt(),
+        subtotal: json["subtotal"] as String,
+        taxBps: (json["taxBps"] as num).toInt(),
+        taxLabel: json["taxLabel"] as String,
+        taxMicros: (json["taxMicros"] as num).toInt(),
+        tax: json["tax"] as String,
+        totalMicros: (json["totalMicros"] as num).toInt(),
+        total: json["total"] as String,
+        issuedAt: json["issuedAt"] as String,
+        voidedAt: json["voidedAt"] == null ? null : json["voidedAt"] as String,
+        disclaimer: json["disclaimer"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "number": number,
+        "state": state,
+        "period": period,
+        "currency": currency,
+        "lines": lines.map((e) => e.toJson()).toList(),
+        "subtotalMicros": subtotalMicros,
+        "subtotal": subtotal,
+        "taxBps": taxBps,
+        "taxLabel": taxLabel,
+        "taxMicros": taxMicros,
+        "tax": tax,
+        "totalMicros": totalMicros,
+        "total": total,
+        "issuedAt": issuedAt,
+        if (voidedAt != null) "voidedAt": voidedAt!,
+        "disclaimer": disclaimer,
+      };
+}
+
+class UsageStatementLinesItem {
+  final String kind;
+  final String description;
+  final num quantity;
+  final String unit;
+  final int amountMicros;
+  final String amount;
+
+  const UsageStatementLinesItem({
+    required this.kind,
+    required this.description,
+    required this.quantity,
+    required this.unit,
+    required this.amountMicros,
+    required this.amount,
+  });
+
+  factory UsageStatementLinesItem.fromJson(Map<String, dynamic> json) => UsageStatementLinesItem(
+        kind: json["kind"] as String,
+        description: json["description"] as String,
+        quantity: json["quantity"] as num,
+        unit: json["unit"] as String,
+        amountMicros: (json["amountMicros"] as num).toInt(),
+        amount: json["amount"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "kind": kind,
+        "description": description,
+        "quantity": quantity,
+        "unit": unit,
+        "amountMicros": amountMicros,
+        "amount": amount,
       };
 }
 

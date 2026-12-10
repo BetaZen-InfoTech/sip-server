@@ -77,6 +77,11 @@ export interface CallOwnershipResolver {
   outboundCallAllowed(callerUsername: string, destination: string): Promise<boolean>;
 }
 
+/** Implemented by ComplianceService (Phase 12); the do-not-call list. Callers fail closed when it throws. */
+export interface OptOutChecker {
+  isOptedOut(e164: string, purpose: 'automated' | 'any', appId?: string | null): Promise<{ optedOut: boolean }>;
+}
+
 /** Implemented by CallEventRouter (A); called by CallRuntime inside the call_events transaction. */
 export interface CallEventSink {
   onCallEvent(session: CallSessionDoc, event: CallEventDoc, tx: Tx): Promise<void>;

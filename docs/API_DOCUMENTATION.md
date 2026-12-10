@@ -244,3 +244,26 @@ Owner session (cookie) and the CSRF header on every change. All changes are audi
 | GET | `/events/status` | no | Delivery worker and stream status |
 
 The panel (Applications → tabs, API reference page) is the client of these routes.
+
+## Phase 12 additions to `/v1`
+
+New scopes (never part of the default scopes; grant them per application):
+
+| Scope | Meaning |
+|---|---|
+| `billing:read` | Read the application's own usage charges and usage statements |
+| `compliance:write` | Add numbers to the opt-out list and read an opt-out entry |
+
+| operationId | Method and path | Scope | Notes |
+|---|---|---|---|
+| `billingSummary` | `GET /v1/billing/summary?period=YYYY-MM` | `billing:read` | price side only: lines by kind and direction, total, counts of provisional and unrated records |
+| `listStatements` | `GET /v1/billing/statements` | `billing:read` | cursor paging |
+| `getStatement` | `GET /v1/billing/statements/{id}` | `billing:read` | issued or void statement with lines |
+| `addOptOut` | `POST /v1/compliance/opt-outs` | `compliance:write` | `{number, scope?: "automated"\|"all", reason?}`; 201 on create, 200 with the existing entry (natural idempotency) |
+| `getOptOut` | `GET /v1/compliance/opt-outs/{number}` | `compliance:write` | `{number, optedOut, scope}` |
+
+Every billing query is filtered by the calling application; cost, margin and trunk data are never returned. Applications cannot remove opt-out entries.
+
+New error code `destination_opted_out` (HTTP 403): `POST /v1/calls` refuses a destination on the opt-out list.
+
+The owner-facing routes of Phase 12 live under `/admin/v1`: `monitoring/*`, `alerts/*`, `email/smtp`, `billing/*`, `backups/*`, `restore-runs/*`, `updates/*`, `recovery/*`, `compliance/*`. They need the owner session; routes that change settings, keys, cards, statements, restores, upgrades or opt-outs additionally need a fresh MFA verification, and destructive ones a typed confirmation phrase.

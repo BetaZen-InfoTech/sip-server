@@ -11,6 +11,8 @@ import { ApiError, ApiExceptionFilter, RateLimiter, requestIdMiddleware, securit
 import { APP_CONTEXT } from '../http/tokens';
 import { AppTokenGuard, APP_LIMITER, PUBLIC_OPTIONS, RequireScope, Route, type PublicOptions, type PublicRequest } from './guard';
 import { buildOpenApi } from './openapi';
+import { V1BillingController } from './v1-billing.controller';
+import { V1ComplianceController } from './v1-compliance.controller';
 import { V1Controller } from './v1.controller';
 
 export { AppTokenGuard, RequireScope };
@@ -131,7 +133,7 @@ class PublicModule {
   static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController, V1Controller],
+      controllers: [PublicController, V1Controller, V1BillingController, V1ComplianceController],
       providers: [
         { provide: APP_CONTEXT, useValue: ctx },
         { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },

@@ -63,3 +63,34 @@ At the end it removes the test endpoints, sessions, events and CDR rows from the
 Last run: 0.5.3 on the dev server, 31 of 31 passed.
 
 **Phase 8 live checks** (release 0.6.0) are listed in the Phase 8 design and have **not** been run yet: migration 0006 as the admin role, `/v1/openapi.json` through nginx, voice-account provisioning to a registered SIP phone, `POST /v1/calls` between two voice accounts, the WebSocket through nginx with a resume cursor, retries and dead letters to an unreachable name, rate-limit headers, the cross-application call refusal and the five-browser run against the real server. Until they pass, nothing in Phase 8 is marked VERIFIED.
+
+## Phase 12 tests and live checks
+
+Automated tests written for release 0.7.x (not yet run together; the integration run decides TESTED):
+
+| Area | Test files |
+|---|---|
+| Monitoring, Prometheus, RTP, alerts | `apps/api/test/monitoring/*.spec.ts` |
+| SMTP client | `apps/api/test/notify/smtp-client.spec.ts` |
+| Billing money, rating, rater, invoices | `apps/api/test/billing/*.spec.ts` |
+| Migration 0009 and role limits | `apps/api/test/database/migration-0009.spec.ts` |
+| Admin monitoring and billing API, `/v1/billing` | `apps/api/test/http/monitoring-billing-api.spec.ts`, `apps/api/test/public-api/v1-billing.spec.ts` |
+| Backups, restore, updates, drain, compliance | `apps/api/test/ops/*.spec.ts`, `apps/api/test/agent/ops-phase12.spec.ts`, `helper-ops.spec.ts`, `apps/api/test/http/ops-api.spec.ts`, `apps/api/test/public-api/v1-compliance.spec.ts` |
+| Panel (browser) | `e2e/admin-panel.spec.ts`: Phase 12 tests and the extended "every page loads" test (written, **not run**; they run after the merge) |
+
+### Phase 12 live checks (to run on the dev server; none has run)
+
+1. Installer upgrade to the merged release: `s150_ops` installs `age` and `mongodb-database-tools`; directories and modes; backup timer present and disabled; health shows 9464 loopback-only; an external scan still shows only 22, 80 and 443.
+2. `curl -s 127.0.0.1:9464/metrics` on the server: host, service, Asterisk, trunk and TLS expiry series present; a request with `X-Forwarded-For` returns 403; the port is not reachable from outside.
+3. The Monitoring page shows the same values; CPU and memory agree with `top` and `free`.
+4. RTP: during a live test call `CHANNEL(rtcp,...)` returns values, `call_quality` rows appear, and the parser handles Asterisk 22's real format (adjust if not).
+5. Alerts: stop `fail2ban` (harmless), `service.down` fires after 60 s with `blocked_smtp`, start it again and it resolves. Quiet hours are unit-tested only.
+6. Billing: create cost and price cards with test rates (label them as test), make an outbound and an inbound test call: leg records provisional, CDR merged, final, ledger entries; invoice preview; idempotency after an API restart.
+7. Backups: set the owner passphrase; Back up now gives `.tar.age` and meta (0640, root:betazen-api); `age -d` with the derived identity lists the expected files and **no** `mongodb-root.env` or `letsencrypt`; drill into a scratch database (counts match, scratch database dropped); retention prune with keepLast=2; scheduled run (set the schedule two minutes ahead).
+8. Restore on the dev server: change a setting, restore the earlier backup (database scope): the API restarts, the change is reverted, the pre-restore snapshot exists; force a failure (asterisk scope with a corrupted test backup): automatic rollback.
+9. Update Center with a **test** key: build two releases, sign them, put them in the inbox, check, upgrade with drain, health, succeeded; an upgrade whose health fails rolls back; code rollback to the previous release.
+10. Recovery: SIP revision rollback to the previous kept revision, Asterisk verified, drift shown; firewall inspect.
+11. Compliance: opt out a test number, `/v1` originate returns 403 `destination_opted_out`, a SIP phone's outbound is refused (scope all); erasure of a test number redacts sessions and CDRs and deletes its recordings.
+12. Restart `betazen-api` during a running backup and during an upgrade: the runs resume and finish correctly.
+
+Blocked until the owner provides input: SMTP account (alert email), S3-compatible storage (off-site), release signing key and hosting URL, real rate sheets, legal review; network and VPN rollback needs Phase 5.

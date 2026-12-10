@@ -7,6 +7,14 @@ import type { AppContext } from '../app-context';
 import { AdminController, HealthController } from './admin.controller';
 import { ApplicationsController } from './applications.controller';
 import { CallsController, CdrController, RecordingsController } from './calls.controller';
+import { AlertsController } from './alerts.controller';
+import { BillingController } from './billing.controller';
+import { BackupsController } from './backups.controller';
+import { ComplianceController } from './compliance.controller';
+import { RecoveryController } from './recovery.controller';
+import { UpdatesController } from './updates.controller';
+import { EmailController } from './email.controller';
+import { MonitoringController } from './monitoring.controller';
 import { AuthController } from './auth.controller';
 import { DomainsController } from './domains.controller';
 import { EventsController } from './events.controller';
@@ -32,7 +40,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }

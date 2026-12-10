@@ -17,6 +17,8 @@ export const SCOPES = {
   'usage:read': 'Read channel usage and quotas',
   'tenants:read': 'List the application\'s tenants',
   'events:read': 'Receive events over the WebSocket stream',
+  'billing:read': 'Read the application\'s own usage charges and usage statements',
+  'compliance:write': 'Add numbers to the application\'s own do-not-call list and look numbers up',
 } as const;
 export type Scope = keyof typeof SCOPES;
 export const SCOPE_NAMES = Object.keys(SCOPES) as [Scope, ...Scope[]];

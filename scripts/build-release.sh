@@ -54,3 +54,44 @@ tar -C dist-release -czf "dist-release/$NAME.tar.gz" "$NAME"
 (cd dist-release && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
 echo "dist-release/$NAME.tar.gz"
 cat "dist-release/$NAME.tar.gz.sha256"
+
+# ---- Phase 12 (ADR-47): unsigned release manifest for the Update Center. Review it, then sign it
+# with scripts/sign-release.sh (the signing key stays with the owner, never on this machine's repo).
+# Tunables: CHANNEL (stable|beta), MIN_UPGRADE_FROM, DISRUPTIVE, RESTARTS_ASTERISK, IRREVERSIBLE_MIGRATIONS
+# (comma list), ROLLBACK_NOTES.
+node - "$VERSION" "$NAME" <<'NODE'
+const fs = require('fs');
+const { createHash } = require('crypto');
+const [version, name] = process.argv.slice(2);
+const sha = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+const tar = `dist-release/${name}.tar.gz`;
+const { MIGRATIONS } = require(process.cwd() + '/apps/api/dist/database/migrations.js');
+let changelog = '';
+try {
+  const c = fs.readFileSync('CHANGELOG.md', 'utf8');
+  const i = c.search(/^## /m);
+  const j = c.slice(i + 3).search(/^## /m);
+  changelog = (j < 0 ? c.slice(i) : c.slice(i, i + 3 + j)).trim().slice(0, 60000);
+} catch {}
+const list = (s) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : []);
+const manifest = {
+  schema: 1,
+  product: 'betazen-sip-controller',
+  version,
+  channel: process.env.CHANNEL === 'beta' ? 'beta' : 'stable',
+  publishedAt: new Date().toISOString(),
+  minUpgradeFrom: process.env.MIN_UPGRADE_FROM || '0.6.0',
+  os: ['ubuntu-24.04'],
+  arch: ['x86_64'],
+  artifact: { file: `${name}.tar.gz`, bytes: fs.statSync(tar).size, sha256: sha(tar) },
+  installerSha256: sha('install.sh'),
+  migrations: MIGRATIONS.map((m) => m.id),
+  irreversibleMigrations: list(process.env.IRREVERSIBLE_MIGRATIONS),
+  disruptive: process.env.DISRUPTIVE === 'true',
+  restartsAsterisk: process.env.RESTARTS_ASTERISK === 'true',
+  changelog,
+  rollbackNotes: process.env.ROLLBACK_NOTES || '',
+};
+fs.writeFileSync('dist-release/release-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
+console.log('dist-release/release-manifest.json (UNSIGNED: sign with scripts/sign-release.sh)');
+NODE

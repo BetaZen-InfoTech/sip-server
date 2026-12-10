@@ -10,6 +10,8 @@ import type { SafePostOptions } from './apps/safe-https';
 import { TenancyService } from './apps/tenancy.service';
 import { UsageService } from './apps/usage.service';
 import { WebhookService } from './apps/webhook.service';
+import { createBillingModule, type BillingModule } from './billing';
+import { createOpsModule, type OpsModule, type S3Transport, type HttpsGetFn } from './ops';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
 import type { AppConfig } from './config';
 import { MongoStore, type Store } from './database/mongo';
@@ -17,6 +19,8 @@ import type { DnsTransport, ResolverSpec } from './domains/dns-check';
 import { DomainService } from './domains/domain.service';
 import { createEventsModule, type EventsModule } from './events';
 import { JobService } from './jobs/job.service';
+import { createMonitoringModule, type MonitoringModule } from './monitoring';
+import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
 import { CallRuntime, type CallRuntimeOptions } from './telephony/call-runtime';
@@ -49,6 +53,10 @@ export interface AppContext {
   usage: UsageService;
   callRequests: CallRequestService;
   provisioning: ProvisioningApplier;
+  /** Phase 12: metrics, alerts and SMTP; usage rating, ledger and usage statements. */
+  monitoring: MonitoringModule;
+  billing: BillingModule;
+  ops: OpsModule;
   now: () => Date;
 }
 
@@ -100,6 +108,8 @@ export interface AppContextOptions {
   events?: EventsOptions;
   /** Tests: automatic apply timing. */
   provisioning?: { debounceMs?: number; retryMs?: number; maxRetries?: number };
+  /** Tests: Phase 12 overrides. */
+  phase12?: { alertMailer?: AlertMailer; procRoot?: string; metricsPort?: number; s3?: S3Transport; httpsGet?: HttpsGetFn; opsStatusDir?: string; backupsDir?: string; releaseKeyFile?: string };
 }
 
 export async function createAppContext(config: AppConfig, opts: AppContextOptions = {}): Promise<AppContext> {
@@ -166,7 +176,13 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   runtime.attach({ sink: events.router, ownership: tenancy });
   // Also runs when a successful apply is only discovered later (reconciliation), so voice accounts become active either way.
   sip.addApplyListener((job) => tenancy.onApplySucceeded(job));
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, now };
+  // Phase 12: billing first (no dependencies on the others), then monitoring, which reads everything through the database.
+  const ops = createOpsModule({ store, audit, vault, keyring, jobs, calls: runtime, recordings, config, now, log: (level, msg) => console.error(`[ops] ${level}: ${msg}`), opsStatusDir: opts.phase12?.opsStatusDir ?? config.BETAZEN_OPS_STATUS_DIR, backupsDir: opts.phase12?.backupsDir ?? config.BETAZEN_BACKUPS_DIR, releaseKeyFile: opts.phase12?.releaseKeyFile ?? config.BETAZEN_RELEASE_KEY_FILE, s3: opts.phase12?.s3, httpsGet: opts.phase12?.httpsGet });
+  runtime.attach({ optOut: ops.compliance });
+  callRequests.useOptOut(ops.compliance);
+  const billing = createBillingModule({ store, audit, keyring, now, log: warn });
+  const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort });
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, monitoring, billing, ops, now };
 }
 
 /** What a successful job changes in the recorded state. */

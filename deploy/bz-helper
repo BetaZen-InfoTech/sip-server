@@ -17,6 +17,12 @@
 #                                                                restore the previous files on any failure
 #   asterisk-status                                              endpoints/contacts/registrations/channels (read-only)
 #   firewall-sip <cidr>... | -                                   sync the ufw rules tagged "betazen-sip" (SIP + RTP)
+#   asterisk-rollback <revision>                                 re-install a kept Asterisk revision (same validation as apply)
+#   firewall-status                                              read-only firewall summary (ops status directory)
+#   backup-configure|backup-start|backup-verify-start|backup-restore-start|backup-delete|backup-fetch|backup-index
+#   update-configure|update-inbox-scan|update-stage|update-apply-start|update-rollback-start|releases-index
+#                                                                Phase 12: age-encrypted backups, drills, restore, signed updates
+#   backup-create|backup-verify-run|backup-restore-run|update-apply-run|update-rollback-run   internal: started by systemd units only
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -358,38 +364,11 @@ ast_put() { # <source> <dest basename>: atomic replace in the same directory
   mv -f "$tmp" "$AST_DIR/$2"
 }
 
-op_asterisk_apply() {
-  [ "$#" -eq 5 ] || die "usage: asterisk-apply <revision> <pjsipBytes> <pjsipSha256> <dialplanBytes> <dialplanSha256>"
-  local rev="$1" pb="$2" ps="$3" db="$4" ds="$5"
-  [[ "$rev" =~ ^[1-9][0-9]{0,8}$ ]] || die "invalid revision"
-  [[ "$pb" =~ ^[0-9]{1,7}$ && "$db" =~ ^[0-9]{1,7}$ ]] || die "invalid size"
-  pb=$((10#$pb)); db=$((10#$db))
-  [ "$pb" -ge 1 ] && [ "$pb" -le 2000000 ] && [ "$db" -ge 1 ] && [ "$db" -le 2000000 ] || die "size out of range"
-  [[ "$ps" =~ ^[0-9a-f]{64}$ && "$ds" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
-  command -v asterisk >/dev/null || die "asterisk is not installed"
-  [ -d "$AST_DIR" ] || die "$AST_DIR missing: re-run the installer (v0.5.0 or later)"
-  grep -q '^#include betazen/pjsip.conf' /etc/asterisk/pjsip.conf 2>/dev/null || die "/etc/asterisk/pjsip.conf does not include betazen/pjsip.conf: re-run the installer (v0.5.0 or later)"
-  grep -q '^#include betazen/extensions.conf' /etc/asterisk/extensions.conf 2>/dev/null || die "/etc/asterisk/extensions.conf does not include betazen/extensions.conf: re-run the installer (v0.5.0 or later)"
-
-  install -d -m 0700 -o root -g root "$AST_STATE" "$AST_STAGING" "$AST_KEEP"
-  local stage; stage="$(mktemp -d "$AST_STAGING/apply.XXXXXX")"
-  chmod 0700 "$stage"
-  # shellcheck disable=SC2064
-  trap "rm -rf -- '${stage:?}'" EXIT
-
-  # stdin = pjsip bytes followed by dialplan bytes; never read more than expected.
-  head -c "$((pb + db + 1))" > "$stage/all"
-  [ "$(stat -c %s "$stage/all")" -eq "$((pb + db))" ] || die "received $(stat -c %s "$stage/all") bytes, expected $((pb + db))"
-  head -c "$pb" "$stage/all" > "$stage/pjsip.conf"
-  tail -c "$db" "$stage/all" > "$stage/extensions.conf"
-  rm -f -- "${stage:?}/all"
-  [ "$(sha256sum < "$stage/pjsip.conf" | cut -d' ' -f1)" = "$ps" ] || die "pjsip.conf does not match its sha256"
-  [ "$(sha256sum < "$stage/extensions.conf" | cut -d' ' -f1)" = "$ds" ] || die "extensions.conf does not match its sha256"
-  local why
-  why="$(validate_pjsip "$stage/pjsip.conf")" || die "pjsip.conf rejected: $why"
-  why="$(validate_dialplan "$stage/extensions.conf")" || die "extensions.conf rejected: $why"
-  say "content verified: hashes match, every line allowed"
-
+# Installs the staged pjsip.conf + extensions.conf (already hash- and content-verified), reloads or
+# restarts Asterisk, verifies every expected object is loaded and restores the previous files on
+# any failure. Shared by asterisk-apply and asterisk-rollback.
+ast_install_stage() {
+  local stage="$1" rev="$2" ps="$3" ds="$4"
   # Back up what is live now (it is restored on any failure).
   install -d -m 0700 "$stage/prev"
   local f
@@ -451,10 +430,47 @@ op_asterisk_apply() {
   local keep="$AST_KEEP/rev-$rev" old
   rm -rf -- "${keep:?}"; install -d -m 0700 "$keep"
   install -m 0600 "$stage/pjsip.conf" "$keep/pjsip.conf"; install -m 0600 "$stage/extensions.conf" "$keep/extensions.conf"
+  # The SIP/RTP networks the firewall admitted with this revision (asterisk-rollback restores them too).
+  if [ -f "$AST_STAGING/last-firewall.cidrs" ]; then install -m 0600 "$AST_STAGING/last-firewall.cidrs" "$keep/firewall.cidrs"; fi
   printf '%s\n' "$rev $ps $ds $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$AST_KEEP/applied-revision.new"
   mv -f "$AST_KEEP/applied-revision.new" "$AST_KEEP/applied-revision"
   while IFS= read -r old; do rm -rf -- "${AST_KEEP:?}/${old:?}"; done < <(ls -1 "$AST_KEEP" | grep -E '^rev-[0-9]+$' | sort -t- -k2 -n | head -n -10)
   say "applied revision $rev: $NEP endpoint(s), $NCTX dialplan context(s) verified$( [ "$restarted" = yes ] && echo ', Asterisk restarted')"
+}
+
+op_asterisk_apply() {
+  [ "$#" -eq 5 ] || die "usage: asterisk-apply <revision> <pjsipBytes> <pjsipSha256> <dialplanBytes> <dialplanSha256>"
+  local rev="$1" pb="$2" ps="$3" db="$4" ds="$5"
+  [[ "$rev" =~ ^[1-9][0-9]{0,8}$ ]] || die "invalid revision"
+  [[ "$pb" =~ ^[0-9]{1,7}$ && "$db" =~ ^[0-9]{1,7}$ ]] || die "invalid size"
+  pb=$((10#$pb)); db=$((10#$db))
+  [ "$pb" -ge 1 ] && [ "$pb" -le 2000000 ] && [ "$db" -ge 1 ] && [ "$db" -le 2000000 ] || die "size out of range"
+  [[ "$ps" =~ ^[0-9a-f]{64}$ && "$ds" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
+  command -v asterisk >/dev/null || die "asterisk is not installed"
+  [ -d "$AST_DIR" ] || die "$AST_DIR missing: re-run the installer (v0.5.0 or later)"
+  grep -q '^#include betazen/pjsip.conf' /etc/asterisk/pjsip.conf 2>/dev/null || die "/etc/asterisk/pjsip.conf does not include betazen/pjsip.conf: re-run the installer (v0.5.0 or later)"
+  grep -q '^#include betazen/extensions.conf' /etc/asterisk/extensions.conf 2>/dev/null || die "/etc/asterisk/extensions.conf does not include betazen/extensions.conf: re-run the installer (v0.5.0 or later)"
+
+  install -d -m 0700 -o root -g root "$AST_STATE" "$AST_STAGING" "$AST_KEEP"
+  local stage; stage="$(mktemp -d "$AST_STAGING/apply.XXXXXX")"
+  chmod 0700 "$stage"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '${stage:?}'" EXIT
+
+  # stdin = pjsip bytes followed by dialplan bytes; never read more than expected.
+  head -c "$((pb + db + 1))" > "$stage/all"
+  [ "$(stat -c %s "$stage/all")" -eq "$((pb + db))" ] || die "received $(stat -c %s "$stage/all") bytes, expected $((pb + db))"
+  head -c "$pb" "$stage/all" > "$stage/pjsip.conf"
+  tail -c "$db" "$stage/all" > "$stage/extensions.conf"
+  rm -f -- "${stage:?}/all"
+  [ "$(sha256sum < "$stage/pjsip.conf" | cut -d' ' -f1)" = "$ps" ] || die "pjsip.conf does not match its sha256"
+  [ "$(sha256sum < "$stage/extensions.conf" | cut -d' ' -f1)" = "$ds" ] || die "extensions.conf does not match its sha256"
+  local why
+  why="$(validate_pjsip "$stage/pjsip.conf")" || die "pjsip.conf rejected: $why"
+  why="$(validate_dialplan "$stage/extensions.conf")" || die "extensions.conf rejected: $why"
+  say "content verified: hashes match, every line allowed"
+
+  ast_install_stage "$stage" "$rev" "$ps" "$ds"
 }
 
 op_asterisk_status() {
@@ -521,6 +537,1095 @@ op_firewall_sip() {
     done
   done
   say "firewall: ${#want[@]} network(s) allowed for SIP/RTP; ${#del[@]} rule(s) removed, $added added"
+  # Remembered for the revision that is applied next (see ast_install_stage).
+  install -d -m 0700 "$AST_STAGING"
+  if [ "${#want[@]}" -gt 0 ]; then printf '%s\n' "${want[@]}" > "$AST_STAGING/last-firewall.cidrs"; else : > "$AST_STAGING/last-firewall.cidrs"; fi
+  chmod 0600 "$AST_STAGING/last-firewall.cidrs"
+}
+
+# ---------------------------------------------------------------------- Phase 12: backups, restore, updates (ADR-44..47)
+# Long operations (backup, verify, restore, upgrade, rollback) are started here with systemd-run as
+# detached units and report through root-written JSON status files that the API only reads. The
+# internal "*-run" and "backup-create" operations are started by systemd, never through sudo.
+# Backups hold only data the API user can read (ADR-45); they are age-encrypted to PUBLIC recipients,
+# and identities only ever arrive on stdin and live in variables, never in argv or on disk.
+OPS_DIR=/var/lib/betazen-ops
+STATUS_DIR=$OPS_DIR/status
+BK_DIR=/var/lib/betazen-backups
+BK_ETC=/etc/betazen-sip/backup
+BZ_ETC=/etc/betazen-sip
+UPD_DIR=/var/lib/betazen-sip/updates
+KEY_RUN=/run/betazen-sip-keys
+RELEASE_KEY=/etc/betazen-sip/release-signing.pub
+APP_PREFIX=/opt/betazen-sip
+JOURNAL_FILE=/var/lib/betazen-sip/install-journal.log
+BZ_GROUP=betazen-api
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+
+# --- BEGIN ops validators (extracted by the local self-test; keep free of root-only code)
+valid_backup_id() { [[ "$1" =~ ^bk-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$ ]]; }
+valid_run_id() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
+valid_recipient() { [[ "$1" =~ ^age1[02-9ac-hj-np-z]{58}$ ]]; }
+valid_identity() { [[ "$1" =~ ^AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}$ ]]; }
+valid_hhmm() { [[ "$1" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; }
+valid_version() { [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; }
+valid_release_dir() { [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9a-f]{12}$ ]]; }
+valid_https_url() { [[ "$1" =~ ^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,200})?$ ]]; }
+# Object-storage URL: a DNS name whose last label is alphabetic. That rules out dotted, decimal and hex IP
+# literals (https://2130706433/, https://0xa9fea9fe/) and single-label names such as localhost.
+valid_storage_url() {
+  valid_https_url "$1" || return 1
+  local host="${1#https://}"; host="${host%%/*}"; host="${host%%:*}"
+  [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z][a-z]+$ ]] || return 1
+  [[ "$host" != *.local && "$host" != *.internal && "$host" != *.localhost && "$host" != localhost.* ]]
+}
+# Access key id and secret go into a curl config: no whitespace, quotes or control characters.
+valid_s3_key_id() { [[ "$1" =~ ^[A-Za-z0-9/+=_.-]{3,128}$ ]]; }
+valid_s3_secret() { local LC_ALL=C; [[ "$1" =~ ^[[:graph:]]{8,255}$ ]]; }
+# The database a restore may write to: never a MongoDB system database.
+valid_restore_db() { [[ "$1" =~ ^[A-Za-z0-9_]{1,63}$ ]] && [ "$1" != admin ] && [ "$1" != config ] && [ "$1" != local ]; }
+# True when the base64 text decodes to exactly 32 bytes (counted in bytes, not characters).
+b64_is_32_bytes() { local n; n="$(printf '%s' "$1" | base64 -d 2>/dev/null | wc -c)" || return 1; [ "$n" -eq 32 ]; }
+# True when $1 is strictly newer than $2 (both x.y.z).
+version_gt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+
+# Reads `tar -tv` output on stdin. Accepts only regular files and directories whose names are
+# relative and contain no ".." component; prints the reason and returns 1 otherwise.
+check_tar_listing() {
+  local line type name n=0 part
+  local re='^([-dlhcbps])[rwxsStT-]{9} [^ ]+ +[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})? (.*)$'
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    n=$((n+1))
+    if ! [[ "$line" =~ $re ]]; then echo "archive entry $n: unreadable listing line"; return 1; fi
+    type="${BASH_REMATCH[1]}"; name="${BASH_REMATCH[3]}"
+    case "$type" in
+      -|d) ;;
+      *) echo "archive entry $n: only regular files and directories are allowed"; return 1 ;;
+    esac
+    if [[ "$name" == /* ]]; then echo "archive entry $n: absolute path"; return 1; fi
+    if [[ "$name" == *' -> '* || "$name" == *' link to '* ]]; then echo "archive entry $n: link"; return 1; fi
+    local -a parts; IFS=/ read -ra parts <<<"$name"
+    for part in "${parts[@]}"; do
+      if [ "$part" = ".." ]; then echo "archive entry $n: .. in a path"; return 1; fi
+    done
+  done
+  [ "$n" -gt 0 ] || { echo "archive is empty"; return 1; }
+  return 0
+}
+# --- END ops validators
+
+# --- BEGIN ops functions (extracted by the local self-test)
+now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+refuse_sudo() { [ -z "${SUDO_USER:-}" ] || die "internal operation: it is started only by systemd units, not through sudo"; }
+own_ops() { [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$1"; chmod 0640 "$1"; }
+
+# Status files: {v,id,op,state,step,steps[],startedAt,finishedAt,error,result,seq}, replaced atomically.
+st_write() { # <id> <json>
+  local f="$STATUS_DIR/$1.json" tmp
+  tmp="$(mktemp "$STATUS_DIR/.tmp.XXXXXX")"
+  printf '%s\n' "$2" > "$tmp"; own_ops "$tmp"; mv -f "$tmp" "$f"
+}
+st_init() { # <id> <op> [meta-json]: meta (ids, scopes: never secrets) lets the API rebuild a run whose database was replaced
+  install -d -m 0750 "$STATUS_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR" "$STATUS_DIR"
+  st_write "$1" "$(jq -nc --arg id "$1" --arg op "$2" --arg at "$(now_utc)" --argjson meta "${3:-null}" '{v:1,id:$id,op:$op,state:"running",step:null,steps:[],startedAt:$at,finishedAt:null,error:null,result:null,seq:0,meta:$meta}')"
+}
+st_step() { # <id> <name> <running|ok|failed|skipped>
+  local cur
+  cur="$(cat "$STATUS_DIR/$1.json")"
+  st_write "$1" "$(jq -c --arg n "$2" --arg s "$3" --arg at "$(now_utc)" '
+    .steps |= (if (length > 0 and .[-1].name == $n and .[-1].state == "running") then (.[-1].state = $s | .[-1].at = $at) else . + [{name: $n, state: $s, at: $at}] end)
+    | .steps |= .[-50:] | .step = (if $s == "running" then $n else .step end) | .seq += 1' <<<"$cur")"
+}
+st_done() { # <id> <succeeded|failed> <error|-> <result-json|->
+  local cur err="" res="null"
+  cur="$(cat "$STATUS_DIR/$1.json")"
+  [ "$3" = - ] || err="$3"
+  [ "$4" = - ] || res="$4"
+  st_write "$1" "$(jq -c --arg s "$2" --arg e "$err" --argjson r "$res" --arg at "$(now_utc)" '
+    .state = $s | .finishedAt = $at | .error = (if $e == "" then null else $e[0:500] end) | .result = $r | .step = null | .seq += 1' <<<"$cur")"
+}
+
+# Ids of the newest backups to keep: everything newer than keepDays, the newest keepLast, the newest
+# verified one, the last 3 pre_upgrade and pre_restore, pinned ones, and always at least the newest.
+# stdin: sidecars (JSON objects). Prints the ids to DELETE, one per line.
+bk_prune_candidates() { # <keepLast> <keepDays> <verifiedIds> <pinnedIds> <nowEpoch>
+  jq -rs --argjson kl "$1" --argjson kd "$2" --arg ver "$3" --arg pin "$4" --argjson now "$5" '
+    ([.[] | select(type == "object" and has("id"))] | sort_by(.createdAt) | reverse) as $all
+    | ($ver | split("\n")) as $V | ($pin | split("\n")) as $P
+    | ( [$all | to_entries[] | select(.key < $kl) | .value.id]
+      + [$all[] | select(($now - (.finishedAt | fromdateiso8601)) < ($kd * 86400)) | .id]
+      + [($all | map(select(.id | IN($V[]))) | .[0].id) // empty]
+      + [($all | map(select(.kind == "pre_upgrade")) | .[:3][].id)]
+      + [($all | map(select(.kind == "pre_restore")) | .[:3][].id)]
+      + [$all[] | select(.id | IN($P[])) | .id]
+      + [$all[0].id // empty] ) | unique as $keep
+    | $all[] | select(.id | IN($keep[]) | not) | .id'
+}
+# --- END ops functions
+
+backup_conf_get() { [ -f "$BK_ETC/backup.conf" ] && sed -n "s/^$1=//p" "$BK_ETC/backup.conf" | tail -1 || true; }
+list_dir() { [ -d "$1" ] && ls -1 "$1" 2>/dev/null || true; }
+
+# Rewrites backups.json from the sidecars; "removed" remembers pruned and deleted ids for the API.
+op_backup_index() {
+  [ "$#" -eq 0 ] || die "usage: backup-index"
+  install -d -m 0750 "$OPS_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR"
+  local removed="[]" f="$OPS_DIR/backups.json" tmp
+  [ -f "$f" ] && removed="$(jq -c '.removed // []' "$f" 2>/dev/null || echo '[]')"
+  tmp="$(mktemp "$OPS_DIR/.tmp.XXXXXX")"
+  local metas=()
+  for m in "$BK_DIR"/bk-*.meta.json; do [ -f "$m" ] && metas+=("$m"); done
+  if [ "${#metas[@]}" -gt 0 ]; then
+    jq -cs --argjson removed "$removed" '{v:1, backups: ([.[] | select(type == "object" and has("id"))] | sort_by(.createdAt) | reverse), removed: ($removed | .[-200:])}' "${metas[@]}" > "$tmp"
+  else
+    jq -nc --argjson removed "$removed" '{v:1, backups: [], removed: ($removed | .[-200:])}' > "$tmp"
+  fi
+  own_ops "$tmp"; mv -f "$tmp" "$f"
+  say "backup index rebuilt: ${#metas[@]} backup(s)"
+}
+
+note_removed() { # <id> <pruned|deleted>
+  local f="$OPS_DIR/backups.json" cur tmp
+  cur='{"v":1,"backups":[],"removed":[]}'; [ -f "$f" ] && cur="$(cat "$f")"
+  tmp="$(mktemp "$OPS_DIR/.tmp.XXXXXX")"
+  jq -c --arg id "$1" --arg why "$2" --arg at "$(now_utc)" '.removed = ((.removed // []) + [{id: $id, reason: $why, removedAt: $at}] | .[-200:])' <<<"$cur" > "$tmp"
+  own_ops "$tmp"; mv -f "$tmp" "$f"
+}
+
+op_backup_prune() {
+  local kl kd verified pinned m ids id metas=()
+  kl="$(backup_conf_get keep_last)"; kd="$(backup_conf_get keep_days)"
+  [[ "$kl" =~ ^[0-9]{1,2}$ ]] || kl=7
+  [[ "$kd" =~ ^[0-9]{1,3}$ ]] || kd=14
+  verified="$(list_dir "$OPS_DIR/verified")"; pinned="$(list_dir "$OPS_DIR/pins")"
+  for m in "$BK_DIR"/bk-*.meta.json; do [ -f "$m" ] && metas+=("$m"); done
+  [ "${#metas[@]}" -gt 0 ] || return 0
+  ids="$(cat "${metas[@]}" | bk_prune_candidates "$kl" "$kd" "$verified" "$pinned" "$(date +%s)")" || { echo "WARNING: retention could not be evaluated" >&2; return 0; }
+  for id in $ids; do
+    valid_backup_id "$id" || continue
+    rm -f -- "$BK_DIR/$id.tar.age" "$BK_DIR/$id.meta.json"
+    note_removed "$id" pruned
+    say "retention: removed $id"
+  done
+  op_backup_index >/dev/null
+}
+
+# ---------------------------------------------------------------------- backup configuration
+op_backup_configure() {
+  [ "$#" -eq 4 ] || die "usage: backup-configure <keepLast> <keepDays> <off|HH:MM> <recordings 0|1>"
+  local kl="$1" kd="$2" sched="$3" rec="$4" line type recip n=0 fp
+  [[ "$kl" =~ ^[0-9]{1,2}$ ]] && [ "$kl" -ge 1 ] && [ "$kl" -le 90 ] || die "keepLast must be 1..90"
+  [[ "$kd" =~ ^[0-9]{1,3}$ ]] && [ "$kd" -ge 1 ] && [ "$kd" -le 365 ] || die "keepDays must be 1..365"
+  [ "$sched" = off ] || valid_hhmm "$sched" || die "schedule must be off or HH:MM"
+  [ "$rec" = 0 ] || [ "$rec" = 1 ] || die "recordings must be 0 or 1"
+  local lines=""
+  while IFS=' ' read -r type recip extra; do
+    [ -n "${type:-}" ] || continue
+    [ -z "${extra:-}" ] || die "invalid recipient line"
+    case "$type" in server|owner_passphrase|owner_key) ;; *) die "invalid recipient type" ;; esac
+    valid_recipient "$recip" || die "invalid age recipient"
+    n=$((n+1)); [ "$n" -le 4 ] || die "at most 4 recipients"
+    fp="$(printf '%s' "$recip" | sha256sum | cut -c1-16)"
+    lines+="# type=$type fp=$fp"$'\n'"$recip"$'\n'
+  done
+  [ "$n" -ge 1 ] || die "at least one recipient is required"
+  install -d -m 0700 -o root -g root "$BK_ETC"
+  printf '%s' "$lines" > "$BK_ETC/recipients.txt.new"; chmod 0600 "$BK_ETC/recipients.txt.new"; mv -f "$BK_ETC/recipients.txt.new" "$BK_ETC/recipients.txt"
+  printf 'keep_last=%s\nkeep_days=%s\nschedule=%s\nrecordings=%s\n' "$kl" "$kd" "$sched" "$rec" > "$BK_ETC/backup.conf.new"
+  chmod 0600 "$BK_ETC/backup.conf.new"; mv -f "$BK_ETC/backup.conf.new" "$BK_ETC/backup.conf"
+  local dropin=/etc/systemd/system/betazen-backup.timer.d
+  install -d -m 0755 "$dropin"
+  if [ "$sched" = off ]; then
+    printf '# Managed by BetaZen SIP Controller (bz-helper backup-configure)\n[Timer]\nOnCalendar=\n' > "$dropin/schedule.conf"
+  else
+    printf '# Managed by BetaZen SIP Controller (bz-helper backup-configure)\n[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s:00 UTC\n' "$sched" > "$dropin/schedule.conf"
+  fi
+  systemctl daemon-reload
+  if [ "$sched" = off ]; then systemctl disable --now betazen-backup.timer >/dev/null 2>&1 || true
+  else systemctl enable --now betazen-backup.timer >/dev/null 2>&1 || die "could not enable betazen-backup.timer (re-run the installer to create the unit)"; fi
+  install -d -m 0750 "$OPS_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR"
+  local tmp; tmp="$(mktemp "$OPS_DIR/.tmp.XXXXXX")"
+  jq -nc --arg sched "$sched" --argjson kl "$kl" --argjson kd "$kd" --argjson rec "$([ "$rec" = 1 ] && echo true || echo false)" --arg at "$(now_utc)" \
+    --argjson rcp "$(grep '^# type=' "$BK_ETC/recipients.txt" | sed -E 's/^# type=([a-z_]+) fp=([0-9a-f]+)$/\1 \2/' | jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | {type: .[0], fingerprint: .[1]})')" \
+    '{schedule: $sched, keepLast: $kl, keepDays: $kd, includeRecordings: $rec, recipients: $rcp, appliedAt: $at}' > "$tmp"
+  own_ops "$tmp"; mv -f "$tmp" "$OPS_DIR/backup-config.json"
+  say "backup settings applied: schedule=$sched, keep $kl backups / $kd days, $n recipient(s)"
+  op_backup_prune
+}
+
+# ---------------------------------------------------------------------- starting detached runs
+start_unit() { # <unit-name> <description> <helper args...>
+  local unit="$1" desc="$2"; shift 2
+  systemd-run --quiet --unit="$unit" --collect --property=Type=exec --description="$desc" "$SELF" "$@" || die "could not start $unit"
+}
+
+op_backup_start() {
+  [ "$#" -eq 3 ] || die "usage: backup-start <manual|pre_upgrade|pre_restore> <backupId> <recordings 0|1>"
+  case "$1" in manual|pre_upgrade|pre_restore) ;; *) die "invalid backup kind" ;; esac
+  valid_backup_id "$2" || die "invalid backup id"
+  [ "$3" = 0 ] || [ "$3" = 1 ] || die "recordings must be 0 or 1"
+  [ -s "$BK_ETC/recipients.txt" ] || die "not_configured: no backup recipients yet (set the backup keys in the panel first)"
+  command -v age >/dev/null && command -v mongodump >/dev/null || die "tools_missing: age and mongodump must be installed (re-run the installer)"
+  if ! flock -n /run/betazen-backup.lock true; then die "backup_running: another backup is already running"; fi
+  start_unit "betazen-backup-$2" "BetaZen backup $2" backup-create "$1" "$2" "$3"
+  say "started $2"
+}
+
+read_identity_lines() { # <count> -> sets IDS array from stdin; validates each
+  IDS=(); local line n=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    valid_identity "$line" || die "invalid identity on stdin"
+    IDS+=("$line"); n=$((n+1)); [ "$n" -le "$1" ] || die "too many identities"
+  done
+  [ "$n" -eq "$1" ] || die "expected $1 identity line(s) on stdin"
+}
+
+op_backup_verify_start() {
+  [ "$#" -eq 2 ] || die "usage: backup-verify-start <backupId> <runId>"
+  valid_backup_id "$1" || die "invalid backup id"; valid_run_id "$2" || die "invalid run id"
+  [ -f "$BK_DIR/$1.tar.age" ] || die "backup $1 is not on this server"
+  read_identity_lines 1
+  install -d -m 0700 -o root -g root "$KEY_RUN"
+  ( umask 077; printf '%s\n' "${IDS[0]}" > "$KEY_RUN/$2.key" )
+  install -d -m 0750 "$OPS_DIR/pins"; : > "$OPS_DIR/pins/$1"
+  st_init "$2" verify "$(jq -nc --arg b "$1" '{backupId: $b}')"
+  start_unit "betazen-verify-${2:0:8}" "BetaZen backup verify $1" backup-verify-run "$1" "$2"
+  say "started verify $2"
+}
+
+op_backup_restore_start() {
+  [ "$#" -eq 3 ] || die "usage: backup-restore-start <backupId> <runId> <scope,csv>"
+  valid_backup_id "$1" || die "invalid backup id"; valid_run_id "$2" || die "invalid run id"
+  local s; for s in ${3//,/ }; do case "$s" in database|asterisk|recordings|master_key) ;; *) die "invalid scope" ;; esac; done
+  [ -f "$BK_DIR/$1.tar.age" ] || die "backup $1 is not on this server"
+  read_identity_lines 2
+  install -d -m 0700 -o root -g root "$KEY_RUN"
+  ( umask 077; printf '%s\n%s\n' "${IDS[0]}" "${IDS[1]}" > "$KEY_RUN/$2.key" )
+  install -d -m 0750 "$OPS_DIR/pins"; : > "$OPS_DIR/pins/$1"
+  st_init "$2" restore "$(jq -nc --arg b "$1" --arg sc "$3" '{backupId: $b, scope: ($sc | split(","))}')"
+  start_unit "betazen-restore-${2:0:8}" "BetaZen restore $1" backup-restore-run "$1" "$2" "$3"
+  say "started restore $2"
+}
+
+op_backup_delete() {
+  [ "$#" -eq 1 ] || die "usage: backup-delete <backupId>"
+  valid_backup_id "$1" || die "invalid backup id"
+  [ -f "$BK_DIR/$1.tar.age" ] || [ -f "$BK_DIR/$1.meta.json" ] || die "backup $1 is not on this server"
+  [ ! -e "$OPS_DIR/pins/$1" ] || die "backup $1 is in use by a running verify or restore"
+  local count newest_verified="" m id
+  count="$(ls -1 "$BK_DIR"/bk-*.tar.age 2>/dev/null | wc -l)"
+  [ "$count" -gt 1 ] || die "last_verified_backup: this is the only local backup; it is not deleted"
+  for m in $(ls -1 "$BK_DIR"/bk-*.meta.json 2>/dev/null | sort -r); do
+    id="$(basename "$m" .meta.json)"
+    if [ -e "$OPS_DIR/verified/$id" ]; then newest_verified="$id"; break; fi
+  done
+  [ "$newest_verified" != "$1" ] || die "last_verified_backup: this is the newest verified backup; verify another one first"
+  rm -f -- "$BK_DIR/$1.tar.age" "$BK_DIR/$1.meta.json" "$OPS_DIR/verified/$1"
+  note_removed "$1" deleted
+  op_backup_index >/dev/null
+  say "deleted $1"
+}
+
+op_backup_fetch() {
+  [ "$#" -eq 3 ] || die "usage: backup-fetch <backupId> <bytes> <sha256>"
+  valid_backup_id "$1" || die "invalid backup id"
+  [[ "$2" =~ ^[0-9]{1,13}$ ]] || die "invalid size"
+  [[ "$3" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
+  [ ! -e "$BK_DIR/$1.tar.age" ] || die "backup $1 already exists on this server"
+  local payload url region akid secret meta
+  payload="$(head -c 70000)"
+  url="$(jq -er '.url' <<<"$payload")" || die "payload: url"
+  region="$(jq -er '.region' <<<"$payload")" || die "payload: region"
+  akid="$(jq -er '.accessKeyId' <<<"$payload")" || die "payload: accessKeyId"
+  secret="$(jq -er '.secretAccessKey' <<<"$payload")" || die "payload: secretAccessKey"
+  meta="$(jq -ce '.meta' <<<"$payload")" || die "payload: meta"
+  valid_storage_url "$url" || die "invalid storage URL (a public DNS name is required)"
+  valid_s3_key_id "$akid" || die "invalid access key id"
+  valid_s3_secret "$secret" || die "invalid secret access key"
+  [[ "$region" =~ ^[a-z0-9-]{2,32}$ ]] || die "invalid region"
+  jq -e --arg id "$1" --arg sha "$3" '.v == 1 and .id == $id and .sha256 == $sha' <<<"$meta" >/dev/null || die "the sidecar does not describe this backup"
+  install -d -m 0750 "$BK_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$BK_DIR"
+  # Same room rule as backup-create: the size comes from a remote sidecar, so check the disk before downloading.
+  local favail ftotal fneed
+  favail="$(df -B1 --output=avail "$BK_DIR" | tail -1 | tr -d ' ')"; ftotal="$(df -B1 --output=size "$BK_DIR" | tail -1 | tr -d ' ')"
+  fneed=$(($2 + 2147483648))
+  [ "$favail" -ge "$fneed" ] || die "insufficient_space: about $((fneed / 1048576)) MiB are needed, $((favail / 1048576)) MiB are free on the backup volume"
+  [ $(((favail - fneed) * 100 / ftotal)) -ge 10 ] || die "insufficient_space: the backup volume would have less than 10% free"
+  local tmp="$BK_DIR/.fetch-$1.tmp" esc_u esc_p
+  rm -f -- "$tmp"
+  # curl reads its configuration (including the credentials) from stdin: nothing secret in argv.
+  esc_u="${akid//\\/\\\\}"; esc_u="${esc_u//\"/\\\"}"
+  esc_p="${secret//\\/\\\\}"; esc_p="${esc_p//\"/\\\"}"
+  say "downloading $1 ($2 bytes)"
+  if ! curl --proto =https --proto-redir =https --fail --silent --show-error --max-redirs 0 --max-filesize "$2" --connect-timeout 15 --max-time 7200 -K - -o "$tmp" <<EOF
+url = "$url"
+user = "$esc_u:$esc_p"
+aws-sigv4 = "aws:amz:$region:s3"
+EOF
+  then rm -f -- "$tmp"; die "download failed"; fi
+  [ "$(stat -c %s "$tmp")" -eq "$2" ] || { rm -f -- "$tmp"; die "size mismatch"; }
+  [ "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$3" ] || { rm -f -- "$tmp"; die "sha256 mismatch: the downloaded object does not match its sidecar (the sidecar itself is not authenticated)"; }
+  chmod 0640 "$tmp"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$tmp"
+  local mt="$BK_DIR/.fetch-$1.meta.tmp"
+  jq -c --argjson bytes "$2" --arg sha "$3" '. + {bytes: $bytes, sha256: $sha}' <<<"$meta" > "$mt"
+  chmod 0640 "$mt"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$mt"
+  mv -f "$tmp" "$BK_DIR/$1.tar.age"; mv -f "$mt" "$BK_DIR/$1.meta.json"
+  op_backup_index >/dev/null
+  say "fetched $1 and verified its size and sha256"
+}
+
+# ---------------------------------------------------------------------- database access for backups
+mongo_mode() { sed -n 's/^BETAZEN_MONGODB_MODE=//p' "$BZ_ETC/api.env" 2>/dev/null | tail -1; }
+mongo_db_name() {
+  local u; u="$(sed -n 's/^MONGODB_URI=//p' "$BZ_ETC/api.env" 2>/dev/null | tail -1)"
+  sed -n 's#^mongodb\(+srv\)\{0,1\}://[^/]*/\([^?]*\).*#\2#p' <<<"$u"
+}
+mongo_root_uri() { # prints the URI; callers write it only to a 0600 file or an environment variable
+  if [ "$(mongo_mode)" = remote ]; then
+    sed -n 's/^MONGODB_ADMIN_URI=//p' "$BZ_ETC/mongodb-admin.env" | tail -1
+  else
+    local pw; pw="$(sed -n 's/^MONGODB_ROOT_PASSWORD=//p' "$BZ_ETC/mongodb-root.env" | tail -1)"
+    [ -n "$pw" ] || return 1
+    printf 'mongodb://bz_root:%s@127.0.0.1:27017/?authSource=admin&replicaSet=rs0' "$pw"
+  fi
+}
+write_mongo_config() { # <file>: YAML with the URI (JSON strings are valid YAML), 0600
+  local uri; uri="$(mongo_root_uri)" || return 1
+  [ -n "$uri" ] || return 1
+  install -d -m 0700 -o root -g root "$KEY_RUN"
+  ( umask 077; jq -rn --arg u "$uri" '"uri: " + ($u | tojson)' > "$1" )
+}
+mongo_js() { # <uri> <db> <js>
+  BZ_MURI="$1" BZ_DB="$2" mongosh --quiet --norc --nodb --eval "$3"
+}
+
+# ---------------------------------------------------------------------- backup-create (runs as root from a systemd unit)
+BK_ID=""; BK_WORK=""
+bk_cleanup() {
+  [ -z "$BK_ID" ] || rm -f -- "$KEY_RUN/$BK_ID.mongo.yaml" "$BK_DIR/.$BK_ID.tar.age.tmp" "$BK_DIR/.$BK_ID.meta.tmp"
+  [ -z "$BK_WORK" ] || rm -rf -- "$BK_WORK"
+}
+bk_fail() {
+  local msg="$1"
+  echo "ERROR: $msg" >&2
+  rm -f -- "$BK_DIR/$BK_ID.tar.age" "$BK_DIR/$BK_ID.meta.json" 2>/dev/null || true
+  st_done "$BK_ID" failed "$msg" - 2>/dev/null || true
+  exit 2
+}
+
+op_backup_create() {
+  [ "$#" -eq 3 ] || die "usage: backup-create <scheduled|manual|pre_upgrade|pre_restore> <backupId|auto> <0|1|conf>"
+  refuse_sudo
+  local kind="$1" id="$2" rec="$3"
+  case "$kind" in scheduled|manual|pre_upgrade|pre_restore) ;; *) die "invalid backup kind" ;; esac
+  if [ "$rec" = conf ]; then [ "$(backup_conf_get recordings)" = 1 ] && rec=1 || rec=0; fi
+  [ "$rec" = 0 ] || [ "$rec" = 1 ] || die "recordings must be 0, 1 or conf"
+  [ "$id" != auto ] || id="bk-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
+  valid_backup_id "$id" || die "invalid backup id"
+  exec 9>/run/betazen-backup.lock
+  flock -n 9 || die "backup already running"
+  BK_ID="$id"
+  trap bk_cleanup EXIT
+  install -d -m 0750 "$STATUS_DIR" "$BK_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR" "$STATUS_DIR" "$BK_DIR"
+  st_init "$id" backup
+  local started; started="$(now_utc)"
+
+  st_step "$id" preflight running
+  local missing=""
+  for t in age mongodump mongosh jq; do command -v "$t" >/dev/null || missing+="$t "; done
+  [ -z "$missing" ] || bk_fail "tools_missing: $missing(re-run the installer to install them)"
+  [ -s "$BK_ETC/recipients.txt" ] || bk_fail "not_configured: no backup recipients (set the backup keys in the panel)"
+  local -a rargs=() ; local r
+  while IFS= read -r r; do [[ "$r" == '#'* ]] && continue; [ -n "$r" ] || continue; valid_recipient "$r" || bk_fail "recipients.txt contains an invalid entry"; rargs+=(-r "$r"); done < "$BK_ETC/recipients.txt"
+  [ "${#rargs[@]}" -gt 0 ] || bk_fail "not_configured: recipients.txt is empty"
+  [ -s "$BZ_ETC/master.key" ] && [ -f "$BZ_ETC/api.env" ] && [ -f "$BZ_ETC/runtime.env" ] || bk_fail "the master key or the environment files are missing"
+  local db uri dbsize=0 migs='[]' js out
+  db="$(mongo_db_name)"; [ -n "$db" ] || bk_fail "could not determine the database name"
+  uri="$(mongo_root_uri)" || bk_fail "database credentials are not available (mongodb-root.env)"
+  js='const c = new Mongo(process.env.BZ_MURI); const d = c.getDB(process.env.BZ_DB); print(JSON.stringify({size: Number(d.stats().dataSize), mig: d.getCollection("schema_migrations").find({}, {_id: 1}).sort({_id: 1}).toArray().map(x => x._id)}));'
+  out="$(mongo_js "$uri" "$db" "$js" 2>/dev/null | tail -1)" || out=""
+  if jq -e . >/dev/null 2>&1 <<<"$out"; then dbsize="$(jq -r '.size' <<<"$out")"; migs="$(jq -c '.mig' <<<"$out")"; else bk_fail "the database could not be read (check MongoDB)"; fi
+  local est=$((dbsize)) cfgdu recdu=0
+  cfgdu="$(du -sb "$BZ_ETC/master.key" "$AST_DIR" "$AST_KEEP" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+  est=$((est + cfgdu))
+  if [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ]; then recdu="$(du -sb /var/spool/asterisk/recording | cut -f1)"; est=$((est + recdu)); fi
+  local avail total need
+  avail="$(df -B1 --output=avail "$BK_DIR" | tail -1 | tr -d ' ')"; total="$(df -B1 --output=size "$BK_DIR" | tail -1 | tr -d ' ')"
+  need=$((est * 12 / 10 + 2147483648))
+  [ "$avail" -ge "$need" ] || bk_fail "insufficient_space: about $((need / 1048576)) MiB are needed, $((avail / 1048576)) MiB are free on the backup volume"
+  [ $(((avail - need) * 100 / total)) -ge 10 ] || bk_fail "insufficient_space: the backup volume would have less than 10% free"
+  st_step "$id" preflight ok
+
+  BK_WORK="$BK_DIR/.work-$id"
+  rm -rf -- "$BK_WORK"; install -d -m 0700 -o root -g root "$BK_WORK"
+  st_step "$id" database running
+  write_mongo_config "$KEY_RUN/$id.mongo.yaml" || bk_fail "could not prepare the database credentials"
+  mongodump --config="$KEY_RUN/$id.mongo.yaml" --db="$db" --archive="$BK_WORK/mongo.archive.gz" --gzip 2> "$BK_WORK/dump.log" || bk_fail "mongodump failed: $(tail -n 2 "$BK_WORK/dump.log" | tr '\n' ' ' | cut -c1-200)"
+  local counts
+  counts="$(sed -n 's/.*done dumping [^.]*\.\([A-Za-z0-9_]*\) (\([0-9]*\) documents\{0,1\}).*/\1 \2/p' "$BK_WORK/dump.log" | jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: (.[1] | tonumber)}) | from_entries')"
+  [ -n "$counts" ] || counts='{}'
+  st_step "$id" database ok
+  st_step "$id" files running
+  local -a paths=(etc/betazen-sip/master.key etc/betazen-sip/api.env etc/betazen-sip/runtime.env)
+  [ -f "$BZ_ETC/domain.env" ] && paths+=(etc/betazen-sip/domain.env)
+  [ -d "$AST_DIR" ] && paths+=(etc/asterisk/betazen)
+  [ -d "$AST_KEEP" ] && paths+=(var/lib/betazen-sip/asterisk-config)
+  # Recordings are listed one regular file at a time: a symlink or FIFO planted in the Asterisk-owned
+  # directory must not make every later backup unrestorable.
+  local reclist=""
+  if [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ]; then
+    reclist="$BK_WORK/recordings.list"
+    ( cd / && find var/spool/asterisk/recording -maxdepth 1 -type f -name '*.wav' -print0 ) > "$reclist"
+  fi
+  local nconf=3 nast=0 nrec=0
+  [ -f "$BZ_ETC/domain.env" ] && nconf=4
+  [ -d "$AST_DIR" ] && nast=$(( $(find "$AST_DIR" -type f | wc -l) + $( [ -d "$AST_KEEP" ] && find "$AST_KEEP" -type f | wc -l || echo 0) ))
+  [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ] && nrec="$(find /var/spool/asterisk/recording -type f | wc -l)"
+  local dbbytes; dbbytes="$(stat -c %s "$BK_WORK/mongo.archive.gz")"
+  local release="" cur; cur="$(readlink -f "$APP_PREFIX/current" 2>/dev/null || true)"
+  [ -n "$cur" ] && release="$(sed -n 's/^version //p' "$cur/MANIFEST" 2>/dev/null | head -1)"
+  local recjson
+  recjson="$(grep '^# type=' "$BK_ETC/recipients.txt" | sed -E 's/^# type=([a-z_]+) fp=([0-9a-f]+)$/\1 \2/' | jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | {type: .[0], fingerprint: .[1], keyVersion: null})')"
+  jq -nc --arg id "$id" --arg kind "$kind" --arg created "$started" --arg fin "$(now_utc)" --arg host "$(hostname)" --arg node "$(sed -n 's/^BETAZEN_NODE_ID=//p' "$BZ_ETC/api.env" | tail -1)" \
+    --arg rel "$release" --argjson migs "$migs" --arg db "$db" --arg mode "$(mongo_mode)" --argjson counts "$counts" --argjson dbbytes "$dbbytes" \
+    --argjson nconf "$nconf" --argjson nast "$nast" --argjson nrec "$nrec" --argjson rec "$([ "$rec" = 1 ] && echo true || echo false)" --argjson recbytes "$recdu" --argjson recipients "$recjson" \
+    '{v:1, id:$id, kind:$kind, createdAt:$created, finishedAt:$fin, hostname:$host, nodeId:(if $node == "" then "primary-node" else $node end), release:(if $rel == "" then null else $rel end), migrations:$migs,
+      db:{name:$db, mode:(if $mode == "" then "local" else $mode end), collections:$counts},
+      components: ([{name:"database", bytes:$dbbytes, files:1}, {name:"config", files:$nconf}, {name:"asterisk", files:$nast}] + (if $rec then [{name:"recordings", files:$nrec, bytes:$recbytes}] else [] end)),
+      recipients:$recipients, encryption:"age-x25519", includeRecordings:$rec}' > "$BK_WORK/manifest.json"
+  # One stream: tar -> age (X25519 recipients) -> file. The identity is never needed to create a backup.
+  ( set -o pipefail
+    tar --create --file=- --owner=0 --group=0 --numeric-owner -C "$BK_WORK" manifest.json mongo.archive.gz -C / "${paths[@]}" ${reclist:+--null -T "$reclist"} 2> "$BK_WORK/tar.log" \
+      | age "${rargs[@]}" > "$BK_DIR/.$id.tar.age.tmp" 2>> "$BK_WORK/tar.log" ) || bk_fail "packaging failed: $(tail -n 2 "$BK_WORK/tar.log" | tr '\n' ' ' | cut -c1-200)"
+  local bytes sha
+  bytes="$(stat -c %s "$BK_DIR/.$id.tar.age.tmp")"; sha="$(sha256sum "$BK_DIR/.$id.tar.age.tmp" | cut -d' ' -f1)"
+  jq -c --argjson bytes "$bytes" --arg sha "$sha" '. + {bytes: $bytes, sha256: $sha}' "$BK_WORK/manifest.json" > "$BK_DIR/.$id.meta.tmp" || bk_fail "could not write the sidecar"
+  chmod 0640 "$BK_DIR/.$id.tar.age.tmp" "$BK_DIR/.$id.meta.tmp"
+  if [ "$(id -u)" -eq 0 ]; then chown "root:$BZ_GROUP" "$BK_DIR/.$id.tar.age.tmp" "$BK_DIR/.$id.meta.tmp"; fi
+  mv -f "$BK_DIR/.$id.tar.age.tmp" "$BK_DIR/$id.tar.age"; mv -f "$BK_DIR/.$id.meta.tmp" "$BK_DIR/$id.meta.json"
+  st_step "$id" files ok
+  op_backup_index >/dev/null
+  op_backup_prune || true
+  st_done "$id" succeeded - "$(jq -nc --argjson bytes "$bytes" --arg sha "$sha" '{bytes: $bytes, sha256: $sha}')"
+  say "backup $id created: $bytes bytes, sha256 $sha"
+}
+
+# ---------------------------------------------------------------------- opening a backup
+# The identity is read from the per-run key file and the file is deleted at once; the identity then
+# lives only in a shell variable and reaches age through stdin.
+take_identities() { # <runId> <count> -> sets IDENT array
+  local f="$KEY_RUN/$1.key" line
+  [ -f "$f" ] || { echo "the identity file for this run is missing" >&2; return 1; }
+  IDENT=()
+  while IFS= read -r line; do [ -n "$line" ] || continue; valid_identity "$line" || { rm -f -- "$f"; return 1; }; IDENT+=("$line"); done < "$f"
+  rm -f -- "$f"
+  [ "${#IDENT[@]}" -eq "$2" ]
+}
+age_open() { # <archive> <identity>  -> plaintext tar on stdout
+  age --decrypt -i - "$1" <<<"$2"
+}
+
+unpin() { rm -f -- "$OPS_DIR/pins/$1" 2>/dev/null || true; }
+
+# ---------------------------------------------------------------------- verify (drill)
+VF_ID=""; VF_RUN=""; VF_WORK=""; VF_DRILL=""; VF_CFG=""
+vf_cleanup() {
+  if [ -n "$VF_DRILL" ] && [ -n "$VF_CFG" ] && [ -f "$VF_CFG" ]; then
+    local uri; uri="$(mongo_root_uri 2>/dev/null)" && mongo_js "$uri" "$VF_DRILL" 'new Mongo(process.env.BZ_MURI).getDB(process.env.BZ_DB).dropDatabase(); print("dropped")' >/dev/null 2>&1 || true
+  fi
+  [ -z "$VF_CFG" ] || rm -f -- "$VF_CFG"
+  [ -z "$VF_WORK" ] || rm -rf -- "$VF_WORK"
+  [ -z "$VF_RUN" ] || rm -f -- "$KEY_RUN/$VF_RUN.key"
+  [ -z "$VF_ID" ] || unpin "$VF_ID"
+}
+vf_fail() { echo "ERROR: $1" >&2; st_done "$VF_RUN" failed "$1" - 2>/dev/null || true; exit 2; }
+
+op_backup_verify_run() {
+  [ "$#" -eq 2 ] || die "usage: backup-verify-run <backupId> <runId>"
+  refuse_sudo
+  valid_backup_id "$1" || die "invalid backup id"; valid_run_id "$2" || die "invalid run id"
+  VF_ID="$1"; VF_RUN="$2"
+  trap vf_cleanup EXIT
+  local arc="$BK_DIR/$1.tar.age"
+  take_identities "$2" 1 || vf_fail "the identity could not be read"
+  local ident="${IDENT[0]}"
+  st_step "$2" listing running
+  age_open "$arc" "$ident" | tar -tv 2>/dev/null | check_tar_listing >"$KEY_RUN/.vf-$2.out" 2>&1 || { local why; why="$(cat "$KEY_RUN/.vf-$2.out" 2>/dev/null | head -c 200)"; rm -f "$KEY_RUN/.vf-$2.out"; vf_fail "the archive could not be opened or its listing was refused: ${why:-wrong key or damaged file}"; }
+  rm -f "$KEY_RUN/.vf-$2.out"
+  st_step "$2" listing ok
+  VF_WORK="$BK_DIR/.vwork-$2"; rm -rf -- "$VF_WORK"; install -d -m 0700 "$VF_WORK"
+  st_step "$2" extract running
+  age_open "$arc" "$ident" | tar -x --no-same-owner --no-same-permissions -C "$VF_WORK" manifest.json mongo.archive.gz 2>/dev/null || vf_fail "could not extract the manifest and the database dump"
+  [ "$(jq -r .id "$VF_WORK/manifest.json")" = "$1" ] || vf_fail "the manifest inside the archive belongs to another backup"
+  st_step "$2" extract ok
+  local db mode; db="$(jq -r '.db.name' "$VF_WORK/manifest.json")"; mode="$(mongo_mode)"
+  valid_restore_db "$db" || vf_fail "invalid database name in the manifest"
+  VF_CFG="$KEY_RUN/$2.mongo.yaml"
+  write_mongo_config "$VF_CFG" || vf_fail "could not prepare the database credentials"
+  if [ "$mode" = remote ]; then
+    st_step "$2" restore_dry_run running
+    mongorestore --config="$VF_CFG" --archive="$VF_WORK/mongo.archive.gz" --gzip --dryRun --nsInclude="$db.*" --nsExclude='*.system.*' >/dev/null 2>"$VF_WORK/restore.log" || vf_fail "mongorestore --dryRun failed: $(tail -n 2 "$VF_WORK/restore.log" | tr '\n' ' ' | cut -c1-200)"
+    st_step "$2" restore_dry_run ok
+    mkdir -p "$OPS_DIR/verified"; : > "$OPS_DIR/verified/$1"
+    st_done "$2" succeeded - "$(jq -nc '{mode: "dry_run", note: "remote database: the dump was parsed, not restored into a scratch database"}')"
+    return 0
+  fi
+  VF_DRILL="bzdrill_$(openssl rand -hex 3)"
+  st_step "$2" restore_scratch running
+  mongorestore --config="$VF_CFG" --archive="$VF_WORK/mongo.archive.gz" --gzip --nsInclude="$db.*" --nsExclude='*.system.*' --nsFrom="$db.*" --nsTo="$VF_DRILL.*" 2>"$VF_WORK/restore.log" >/dev/null || vf_fail "restore into the scratch database failed: $(tail -n 2 "$VF_WORK/restore.log" | tr '\n' ' ' | cut -c1-200)"
+  local failures=0 docs=0 line
+  while IFS= read -r line; do
+    docs=$((docs + $(sed -n 's/.*(\([0-9]*\) documents\{0,1\}, \([0-9]*\) failures\{0,1\}).*/\1/p' <<<"$line" | head -1 | awk '{print $1+0}')))
+    failures=$((failures + $(sed -n 's/.*(\([0-9]*\) documents\{0,1\}, \([0-9]*\) failures\{0,1\}).*/\2/p' <<<"$line" | head -1 | awk '{print $1+0}')))
+  done < <(grep 'finished restoring' "$VF_WORK/restore.log" || true)
+  [ "$failures" -eq 0 ] || vf_fail "the scratch restore reported $failures failure(s)"
+  local uri js out
+  uri="$(mongo_root_uri)"
+  js='const c = new Mongo(process.env.BZ_MURI); const d = c.getDB(process.env.BZ_DB); const o = {}; d.getCollectionNames().forEach(n => { o[n] = d.getCollection(n).countDocuments({}); }); print(JSON.stringify(o));'
+  out="$(mongo_js "$uri" "$VF_DRILL" "$js" 2>/dev/null | tail -1)" || vf_fail "could not count the restored collections"
+  local mism
+  mism="$(jq -nr --argjson got "$out" --slurpfile m "$VF_WORK/manifest.json" '($m[0].db.collections | to_entries | map(select(($got[.key] // -1) != .value) | .key)) | join(",")')"
+  [ -z "$mism" ] || vf_fail "restored document counts differ from the manifest: $mism"
+  [ "$(jq -r '.owner_account // 0' <<<"$out")" -ge 1 ] && [ "$(jq -r '.schema_migrations // 0' <<<"$out")" -ge 1 ] || vf_fail "the restored database has no owner account or no migration history"
+  st_step "$2" restore_scratch ok
+  mkdir -p "$OPS_DIR/verified"; : > "$OPS_DIR/verified/$1"
+  [ "$(id -u)" -ne 0 ] || chown -R "root:$BZ_GROUP" "$OPS_DIR/verified"
+  st_done "$2" succeeded - "$(jq -nc --argjson docs "$docs" --argjson counts "$out" '{mode: "scratch_restore", documents: $docs, collections: ($counts | length), failures: 0}')"
+  say "verified $1: $docs documents restored into a scratch database and compared with the manifest"
+}
+
+# ---------------------------------------------------------------------- restore (detached, with automatic rollback)
+RS_ID=""; RS_RUN=""; RS_WORK=""; RS_CFG=""; RS_API_STOPPED=0
+rs_cleanup() {
+  [ -z "$RS_CFG" ] || rm -f -- "$RS_CFG"
+  [ -z "$RS_WORK" ] || rm -rf -- "$RS_WORK"
+  [ -z "$RS_RUN" ] || rm -f -- "$KEY_RUN/$RS_RUN.key"
+  [ -z "$RS_ID" ] || unpin "$RS_ID"
+}
+rs_api_health() {
+  local i
+  for i in $(seq 1 60); do curl -fs -m 2 http://127.0.0.1:3001/admin/v1/health >/dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
+
+# Restores the selected scopes from an encrypted archive. Runs in a subshell with errexit on.
+restore_scopes() { # <archive> <identity> <scopes csv> <workdir> <cfg>
+  local arc="$1" ident="$2" scopes="$3" work="$4" cfg="$5" s db
+  rm -rf -- "$work"; install -d -m 0700 "$work"
+  age_open "$arc" "$ident" | tar -tv | check_tar_listing >/dev/null || return 1
+  age_open "$arc" "$ident" | tar -x --no-same-owner --no-same-permissions -C "$work"
+  db="$(jq -r '.db.name' "$work/manifest.json")"
+  valid_restore_db "$db" || return 1
+  local dst; dst="$(mongo_db_name)"
+  valid_restore_db "$dst" || return 1
+  local -a rn=(); [ "$db" = "$dst" ] || rn=(--nsFrom="$db.*" --nsTo="$dst.*")
+  [ "$(jq -r '.id' "$work/manifest.json")" = "$(basename "$arc" .tar.age)" ] || { echo "the manifest inside the archive belongs to another backup" >&2; return 1; }
+  for s in ${scopes//,/ }; do
+    case "$s" in
+      database)
+        local log="$work/restore.log" f
+        mongorestore --config="$cfg" --drop --archive="$work/mongo.archive.gz" --gzip --nsInclude="$db.*" --nsExclude='*.system.*' "${rn[@]}" 2>"$log" >/dev/null
+        f="$(sed -n 's/.*, \([0-9]*\) failures\{0,1\}).*/\1/p' "$log" | awk '{s+=$1} END {print s+0}')"
+        [ "$f" -eq 0 ] || { echo "the database restore reported $f failure(s)" >&2; return 1; }
+        ;;
+      asterisk)
+        if [ -d "$work/etc/asterisk/betazen" ] && [ -s "$work/var/lib/betazen-sip/asterisk-config/applied-revision" ]; then
+          local rev ps ds
+          read -r rev ps ds _ < "$work/var/lib/betazen-sip/asterisk-config/applied-revision"
+          [[ "$rev" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+          local stage; stage="$(mktemp -d "$AST_STAGING/restore.XXXXXX")"; chmod 0700 "$stage"
+          cp "$work/etc/asterisk/betazen/pjsip.conf" "$stage/pjsip.conf"; cp "$work/etc/asterisk/betazen/extensions.conf" "$stage/extensions.conf"
+          ps="$(sha256sum < "$stage/pjsip.conf" | cut -d' ' -f1)"; ds="$(sha256sum < "$stage/extensions.conf" | cut -d' ' -f1)"
+          validate_pjsip "$stage/pjsip.conf" >/dev/null || { rm -rf "$stage"; return 1; }
+          validate_dialplan "$stage/extensions.conf" >/dev/null || { rm -rf "$stage"; return 1; }
+          ast_install_stage "$stage" "$rev" "$ps" "$ds"
+          rm -rf -- "$stage"
+          local d
+          for d in "$work"/var/lib/betazen-sip/asterisk-config/rev-*; do
+            [ -d "$d" ] || continue
+            [[ "$(basename "$d")" =~ ^rev-[0-9]+$ ]] || continue
+            rm -rf -- "${AST_KEEP:?}/$(basename "$d")"; install -d -m 0700 "$AST_KEEP/$(basename "$d")"
+            local g; for g in pjsip.conf extensions.conf firewall.cidrs; do [ -f "$d/$g" ] && install -m 0600 "$d/$g" "$AST_KEEP/$(basename "$d")/$g"; done
+          done
+        else
+          echo "WARNING: the backup holds no applied Asterisk configuration; the asterisk scope was skipped" >&2
+        fi
+        ;;
+      recordings)
+        if [ -d "$work/var/spool/asterisk/recording" ]; then
+          local rf bn
+          while IFS= read -r -d '' rf; do
+            bn="$(basename "$rf")"
+            [[ "$bn" =~ ^[A-Za-z0-9._-]{1,200}\.wav$ ]] || continue
+            [ -e "/var/spool/asterisk/recording/$bn" ] || install -o asterisk -g asterisk -m 0640 "$rf" "/var/spool/asterisk/recording/$bn"
+          done < <(find "$work/var/spool/asterisk/recording" -maxdepth 1 -type f -print0)
+        else
+          echo "WARNING: the backup holds no recordings; the recordings scope was skipped" >&2
+        fi
+        ;;
+      master_key)
+        local mk="$work/etc/betazen-sip/master.key" owner
+        jq -e '(.current | type == "number") and (.keys | type == "object") and (.keys | length > 0) and ([.keys[] | type == "string"] | all)' "$mk" >/dev/null || return 1
+        local mkk
+        while IFS= read -r mkk; do b64_is_32_bytes "$mkk" || { echo "the master key file holds a key that is not 32 bytes" >&2; return 1; }; done < <(jq -r '.keys[]' "$mk")
+        owner="$(stat -c %U:%G "$BZ_ETC/master.key" 2>/dev/null || echo betazen-api:betazen-api)"
+        install -m 0400 "$mk" "$BZ_ETC/master.key.new" && chown "$owner" "$BZ_ETC/master.key.new" && mv -f "$BZ_ETC/master.key.new" "$BZ_ETC/master.key"
+        ;;
+    esac
+  done
+}
+
+op_backup_restore_run() {
+  [ "$#" -eq 3 ] || die "usage: backup-restore-run <backupId> <runId> <scope,csv>"
+  refuse_sudo
+  valid_backup_id "$1" || die "invalid backup id"; valid_run_id "$2" || die "invalid run id"
+  RS_ID="$1"; RS_RUN="$2"
+  trap rs_cleanup EXIT
+  local scopes="$3" run="$2" arc="$BK_DIR/$1.tar.age"
+  take_identities "$run" 2 || { st_done "$run" failed "the identities could not be read" '{"outcome":"failed_clean"}'; exit 2; }
+  local rid="${IDENT[0]}" sid="${IDENT[1]}"
+  RS_CFG="$KEY_RUN/$run.mongo.yaml"; RS_WORK="$BK_DIR/.rwork-$run"
+  install -d -m 0700 "$AST_STAGING" 2>/dev/null || true
+  write_mongo_config "$RS_CFG" || { st_done "$run" failed "could not prepare the database credentials" '{"outcome":"failed_clean"}'; exit 2; }
+
+  # (a) Mandatory snapshot of the current state: the way back.
+  local snap="bk-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
+  st_step "$run" pre_snapshot running
+  if ! "$SELF" backup-create pre_restore "$snap" 0 >/dev/null 2>&1; then
+    st_step "$run" pre_snapshot failed
+    st_done "$run" failed "the pre-restore snapshot could not be made; nothing was changed" "$(jq -nc '{outcome: "failed_clean"}')"
+    exit 2
+  fi
+  st_step "$run" pre_snapshot ok
+
+  # (b)-(h) Stop the API, restore, migrate, start, health check. Any failure rolls back to the snapshot.
+  st_step "$run" stop_api running
+  systemctl stop betazen-api || true
+  RS_API_STOPPED=1
+  st_step "$run" stop_api ok
+  st_step "$run" restore running
+  set +e
+  ( set -e; restore_scopes "$arc" "$rid" "$scopes" "$RS_WORK" "$RS_CFG" ) >"$BK_DIR/.restore-$run.log" 2>&1
+  local rc=$?
+  set -e
+  local why; why="$(tail -n 3 "$BK_DIR/.restore-$run.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; rm -f "$BK_DIR/.restore-$run.log"
+  if [ "$rc" -eq 0 ]; then
+    st_step "$run" restore ok
+    st_step "$run" migrate running
+    if /usr/local/sbin/betazen-sip migrate >/dev/null 2>&1; then
+      st_step "$run" migrate ok
+      st_step "$run" start_api running
+      systemctl start betazen-api || true
+      if rs_api_health && /usr/local/sbin/betazen-sip status >/dev/null 2>&1; then
+        st_step "$run" start_api ok
+        st_done "$run" succeeded - "$(jq -nc --arg s "$snap" --arg sc "$scopes" '{outcome: "succeeded", preSnapshotId: $s, scope: ($sc | split(","))}')"
+        say "restore of $1 finished; pre-restore snapshot $snap"
+        return 0
+      fi
+      st_step "$run" start_api failed
+      why="the API did not become healthy after the restore"
+    else
+      st_step "$run" migrate failed
+      why="migrations failed after the restore"
+    fi
+  else
+    st_step "$run" restore failed
+    why="the restore failed: ${why:-unknown error}"
+  fi
+
+  # Automatic rollback to the snapshot (server identity), then start the API again.
+  st_step "$run" rolling_back running
+  systemctl stop betazen-api || true
+  set +e
+  ( set -e; restore_scopes "$BK_DIR/$snap.tar.age" "$sid" "$(sed 's/recordings,\{0,1\}//; s/,$//' <<<"$scopes")" "$BK_DIR/.rwork-snap-$run" "$RS_CFG" ) >/dev/null 2>&1
+  local rrc=$?
+  set -e
+  rm -rf -- "$BK_DIR/.rwork-snap-$run"
+  systemctl start betazen-api || true
+  if [ "$rrc" -eq 0 ] && rs_api_health; then
+    st_step "$run" rolling_back ok
+    st_done "$run" failed "$why; the previous state was restored from the snapshot" "$(jq -nc --arg s "$snap" '{outcome: "rolled_back", preSnapshotId: $s}')"
+  else
+    st_step "$run" rolling_back failed
+    st_done "$run" failed "$why; the automatic rollback FAILED: restore snapshot $snap from the server console (see the Recovery Center runbook)" "$(jq -nc --arg s "$snap" '{outcome: "rollback_failed", preSnapshotId: $s}')"
+  fi
+  exit 2
+}
+
+# ---------------------------------------------------------------------- releases and the Update Center (ADR-47)
+NODE_BIN_PATH=$APP_PREFIX/runtime/node/bin/node
+HELPER_PATH=/usr/lib/betazen-sip/helpers/bz-helper
+
+op_releases_index() {
+  [ "$#" -eq 0 ] || die "usage: releases-index"
+  local cur prev="" d v dep list="[]" line
+  cur="$(readlink -f "$APP_PREFIX/current" 2>/dev/null || true)"
+  line="$(grep ' RELEASE current=' "$JOURNAL_FILE" 2>/dev/null | tail -1 || true)"
+  [ -z "$line" ] || prev="$(sed -n 's/.* previous=\(.*\)$/\1/p' <<<"$line")"
+  [ "$prev" != none ] || prev=""
+  for d in "$APP_PREFIX"/releases/*/; do
+    d="${d%/}"; [ -f "$d/.deployed" ] || continue
+    valid_release_dir "$(basename "$d")" || continue
+    v="$(sed -n 's/^version //p' "$d/MANIFEST" 2>/dev/null | head -1)"
+    valid_version "$v" || continue
+    dep="$(date -u -r "$d/.deployed" +%Y-%m-%dT%H:%M:%SZ)"
+    list="$(jq -c --arg dir "$(basename "$d")" --arg v "$v" --arg dep "$dep" '. + [{dir: $dir, version: $v, deployedAt: $dep}]' <<<"$list")"
+  done
+  install -d -m 0750 "$OPS_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR"
+  local tmp; tmp="$(mktemp "$OPS_DIR/.tmp.XXXXXX")"
+  jq -nc --arg cur "$(basename "${cur:-none}")" --arg prev "$(basename "${prev:-none}")" --argjson av "$list" \
+    '{current: (if $cur == "none" or $cur == "" then null else $cur end), previous: (if $prev == "none" or $prev == "" then null else $prev end), available: ($av | sort_by(.deployedAt) | reverse)}' > "$tmp"
+  own_ops "$tmp"; mv -f "$tmp" "$OPS_DIR/releases.json"
+  say "releases index written"
+}
+
+op_update_configure() {
+  [ "$#" -eq 2 ] || die "usage: update-configure <https-url|-> <stable|beta>"
+  [ "$1" = - ] || valid_https_url "$1" || die "invalid release URL (https only)"
+  [ "$2" = stable ] || [ "$2" = beta ] || die "channel must be stable or beta"
+  install -d -m 0755 "$BZ_ETC"
+  printf 'BASE_URL=%s\nCHANNEL=%s\n' "$([ "$1" = - ] && echo '' || echo "${1%/}")" "$2" > "$BZ_ETC/update.conf.new"
+  chmod 0600 "$BZ_ETC/update.conf.new"; mv -f "$BZ_ETC/update.conf.new" "$BZ_ETC/update.conf"
+  say "update settings written (channel $2)"
+}
+
+# openssl pkeyutl -verify with the pinned Ed25519 key; the signature file is base64 of the raw 64 bytes.
+verify_release_sig() { # <manifest> <sig-b64-file> <workdir>
+  local raw="$3/sig.bin"
+  tr -d ' \r\n' < "$2" | base64 -d > "$raw" 2>/dev/null || return 1
+  [ "$(stat -c %s "$raw")" -eq 64 ] || return 1
+  openssl pkeyutl -verify -pubin -inkey "$RELEASE_KEY" -rawin -in "$1" -sigfile "$raw" >/dev/null 2>&1
+}
+
+op_update_inbox_scan() {
+  [ "$#" -eq 0 ] || die "usage: update-inbox-scan"
+  [ -s "$RELEASE_KEY" ] || die "signing_key_missing: no pinned release key (install it with: sudo bash install.sh --release-key=FILE)"
+  install -d -m 0700 "$UPD_DIR/inbox"
+  install -d -m 0750 "$OPS_DIR/releases"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR" "$OPS_DIR/releases"
+  local work m v n=0 bad=0; work="$(mktemp -d)"
+  for m in "$UPD_DIR"/inbox/*.manifest.json; do
+    [ -f "$m" ] || continue
+    v="$(basename "$m" .manifest.json)"
+    valid_version "$v" || { say "skipped $(basename "$m"): not named <version>.manifest.json"; continue; }
+    [ -f "$m.sig" ] && [ "$(stat -c %s "$m")" -le 262144 ] || { say "skipped $v: signature file missing or manifest too large"; bad=$((bad+1)); continue; }
+    if verify_release_sig "$m" "$m.sig" "$work" && [ "$(jq -r .version "$m")" = "$v" ]; then
+      install -m 0640 "$m" "$OPS_DIR/releases/$v.manifest.json"; install -m 0640 "$m.sig" "$OPS_DIR/releases/$v.manifest.json.sig"
+      [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR/releases/$v.manifest.json" "$OPS_DIR/releases/$v.manifest.json.sig"
+      n=$((n+1)); say "verified $v"
+    else
+      say "REJECTED $v: the signature does not match the pinned key"; bad=$((bad+1))
+    fi
+  done
+  rm -rf -- "$work"
+  say "inbox scan: $n manifest(s) verified, $bad rejected"
+}
+
+US_RUN=""; US_WORK=""
+us_cleanup() { [ -z "$US_WORK" ] || rm -rf -- "$US_WORK"; }
+us_fail() { echo "ERROR: $1" >&2; st_done "$US_RUN" failed "$1" - 2>/dev/null || true; exit 2; }
+
+op_update_stage() {
+  [ "$#" -eq 3 ] || die "usage: update-stage <version> <runId> <url|inbox>"
+  local version="$1" run="$2" source="$3"
+  valid_version "$version" || die "invalid version"; valid_run_id "$run" || die "invalid run id"
+  [ "$source" = url ] || [ "$source" = inbox ] || die "source must be url or inbox"
+  [ -s "$RELEASE_KEY" ] || die "signing_key_missing: no pinned release key (install it with: sudo bash install.sh --release-key=FILE)"
+  US_RUN="$run"; trap us_cleanup EXIT
+  st_init "$run" stage
+  install -d -m 0700 "$UPD_DIR"
+  US_WORK="$UPD_DIR/.stage-$run"; rm -rf -- "$US_WORK"; install -d -m 0700 "$US_WORK"
+  local m="$US_WORK/manifest.json" sig="$US_WORK/manifest.sig" art
+  st_step "$run" fetch running
+  if [ "$source" = url ]; then
+    local base; base="$(sed -n 's/^BASE_URL=//p' "$BZ_ETC/update.conf" 2>/dev/null | tail -1)"
+    [ -n "$base" ] || us_fail "release_url_not_set: no release URL is configured"
+    valid_https_url "$base" || us_fail "the configured release URL is invalid"
+    curl --proto =https --proto-redir =https --fail --silent --show-error --max-redirs 0 --max-filesize 262144 --connect-timeout 15 --max-time 60 -o "$m" "$base/$version/release-manifest.json" || us_fail "could not download the manifest"
+    curl --proto =https --proto-redir =https --fail --silent --show-error --max-redirs 0 --max-filesize 1024 --connect-timeout 15 --max-time 60 -o "$sig" "$base/$version/release-manifest.json.sig" || us_fail "could not download the signature"
+  else
+    [ -f "$UPD_DIR/inbox/$version.manifest.json" ] && [ -f "$UPD_DIR/inbox/$version.manifest.json.sig" ] || us_fail "the inbox has no $version.manifest.json and .sig"
+    [ "$(stat -c %s "$UPD_DIR/inbox/$version.manifest.json")" -le 262144 ] || us_fail "the manifest is too large"
+    cp "$UPD_DIR/inbox/$version.manifest.json" "$m"; cp "$UPD_DIR/inbox/$version.manifest.json.sig" "$sig"
+  fi
+  verify_release_sig "$m" "$sig" "$US_WORK" || us_fail "signature_invalid: the manifest signature does not match the pinned release key"
+  jq -e . "$m" >/dev/null 2>&1 || us_fail "manifest_invalid: not JSON"
+  [ "$(jq -r .version "$m")" = "$version" ] || us_fail "manifest_invalid: the manifest is for another version"
+  [ "$(jq -r .product "$m")" = betazen-sip-controller ] || us_fail "manifest_invalid: wrong product"
+  # The helper does not rely on the API for the direction of an upgrade: only a newer release is staged.
+  local curver minfrom mchan cchan
+  curver="$(sed -n 's/^version //p' "$APP_PREFIX/current/MANIFEST" 2>/dev/null | head -1)"
+  if valid_version "$curver"; then
+    version_gt "$version" "$curver" || us_fail "not_newer: version $version is not newer than the installed $curver (use the rollback for older releases)"
+    minfrom="$(jq -r '.minUpgradeFrom // empty' "$m")"
+    if valid_version "$minfrom" && [ "$minfrom" != "$curver" ] && ! version_gt "$curver" "$minfrom"; then us_fail "upgrade_path_unsupported: this release needs at least $minfrom installed"; fi
+  fi
+  mchan="$(jq -r '.channel // empty' "$m")"; cchan="$(sed -n 's/^CHANNEL=//p' "$BZ_ETC/update.conf" 2>/dev/null | tail -1)"
+  [ -z "$cchan" ] || [ "$mchan" = "$cchan" ] || us_fail "channel_mismatch: the manifest is for the $mchan channel, this server follows $cchan"
+  local afile abytes asha isha
+  afile="$(jq -r .artifact.file "$m")"; abytes="$(jq -r .artifact.bytes "$m")"; asha="$(jq -r .artifact.sha256 "$m")"; isha="$(jq -r .installerSha256 "$m")"
+  [ "$afile" = "betazen-sip-$version.tar.gz" ] || us_fail "manifest_invalid: unexpected artifact name"
+  [[ "$abytes" =~ ^[0-9]{1,10}$ ]] && [ "$abytes" -ge 1 ] && [ "$abytes" -le 1073741824 ] || us_fail "manifest_invalid: artifact size"
+  [[ "$asha" =~ ^[0-9a-f]{64}$ && "$isha" =~ ^[0-9a-f]{64}$ ]] || us_fail "manifest_invalid: hashes"
+  art="$US_WORK/$afile"
+  if [ "$source" = url ]; then
+    curl --proto =https --proto-redir =https --fail --silent --show-error --max-redirs 0 --max-filesize "$abytes" --connect-timeout 15 --max-time 3600 -o "$art" "$base/$version/$afile" || us_fail "could not download the release artifact"
+  else
+    [ -f "$UPD_DIR/inbox/$afile" ] || us_fail "the inbox has no $afile"
+    cp "$UPD_DIR/inbox/$afile" "$art"
+  fi
+  st_step "$run" fetch ok
+  st_step "$run" verify running
+  [ "$(stat -c %s "$art")" -eq "$abytes" ] || us_fail "the artifact size does not match the manifest"
+  [ "$(sha256sum "$art" | cut -d' ' -f1)" = "$asha" ] || us_fail "the artifact sha256 does not match the signed manifest"
+  local why
+  why="$(tar -tvzf "$art" | check_tar_listing)" || us_fail "the artifact was refused: $why"
+  install -d -m 0700 "$US_WORK/tree"
+  # The artifact is the build-release tarball: every path lives under betazen-sip-<version>/.
+  if tar -tzf "$art" | grep -qv "^betazen-sip-$version/"; then us_fail "the artifact has paths outside betazen-sip-$version/"; fi
+  tar -xzf "$art" --strip-components=1 --no-same-owner --no-same-permissions -C "$US_WORK/tree" || us_fail "could not extract the artifact"
+  [ -f "$US_WORK/tree/install.sh" ] && [ -f "$US_WORK/tree/release/MANIFEST" ] || us_fail "the artifact has no install.sh and release/MANIFEST"
+  [ "$(sha256sum "$US_WORK/tree/install.sh" | cut -d' ' -f1)" = "$isha" ] || us_fail "install.sh does not match the signed manifest"
+  bash -n "$US_WORK/tree/install.sh" || us_fail "install.sh has a syntax error"
+  [ "$(sed -n 's/^version //p' "$US_WORK/tree/release/MANIFEST" | head -1)" = "$version" ] || us_fail "release/MANIFEST is for another version"
+  st_step "$run" verify ok
+  rm -rf -- "${UPD_DIR:?}/$version"
+  mv "$US_WORK/tree" "$UPD_DIR/$version"
+  install -m 0600 "$m" "$UPD_DIR/$version/manifest.json"
+  touch "$UPD_DIR/$version/.verified"
+  st_done "$run" succeeded - "$(jq -nc --arg v "$version" '{version: $v, verified: true}')"
+  say "staged $version: signature, sha256, installer hash and archive listing verified"
+}
+
+op_update_apply_start() {
+  [ "$#" -eq 2 ] || die "usage: update-apply-start <version> <runId>"
+  valid_version "$1" || die "invalid version"; valid_run_id "$2" || die "invalid run id"
+  [ -f "$UPD_DIR/$1/.verified" ] || die "version $1 is not staged and verified"
+  local curver; curver="$(sed -n 's/^version //p' "$APP_PREFIX/current/MANIFEST" 2>/dev/null | head -1)"
+  ! valid_version "$curver" || version_gt "$1" "$curver" || die "not_newer: version $1 is not newer than the installed $curver"
+  st_init "$2" upgrade "$(jq -nc --arg v "$1" '{toVersion: $v}')"
+  start_unit "betazen-upgrade-${2:0:8}" "BetaZen upgrade to $1" update-apply-run "$1" "$2"
+  say "started upgrade $2"
+}
+
+up_health() {
+  local i
+  /usr/local/sbin/betazen-sip status >/dev/null 2>&1 || return 1
+  for i in $(seq 1 60); do curl -fs -m 2 http://127.0.0.1:3001/admin/v1/health >/dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
+
+switch_current() { # <release directory (absolute)>
+  ln -sfn "$1" "$APP_PREFIX/current.new" && mv -Tf "$APP_PREFIX/current.new" "$APP_PREFIX/current"
+}
+reinstall_helper_from() { # <release directory>
+  [ -f "$1/deploy/bz-helper" ] || return 0
+  install -m 0755 -o root -g root "$1/deploy/bz-helper" "$HELPER_PATH.new" && mv -f "$HELPER_PATH.new" "$HELPER_PATH"
+}
+
+op_update_apply_run() {
+  [ "$#" -eq 2 ] || die "usage: update-apply-run <version> <runId>"
+  refuse_sudo
+  valid_version "$1" || die "invalid version"; valid_run_id "$2" || die "invalid run id"
+  local version="$1" run="$2" from to log irc=0 res="" health=false rolled=false norb=""
+  from="$(readlink -f "$APP_PREFIX/current")"
+  install -d -m 0750 /var/log/betazen-sip
+  log="/var/log/betazen-sip/upgrade-$run.log"
+  st_step "$run" installer running
+  set +e
+  bash "$UPD_DIR/$version/install.sh" --upgrade >"$log" 2>&1
+  irc=$?
+  set -e
+  res="$(grep '^BZ-INSTALL-RESULT' "$log" | tail -1 || true)"
+  if [ "$irc" -eq 0 ]; then st_step "$run" installer ok; else st_step "$run" installer failed; fi
+  st_step "$run" health running
+  if up_health; then health=true; st_step "$run" health ok; else st_step "$run" health failed; fi
+  to="$(readlink -f "$APP_PREFIX/current")"
+  if { [ "$irc" -ne 0 ] || [ "$health" != true ]; } && [ "$to" != "$from" ]; then
+    st_step "$run" rollback running
+    # Old code must not run on a schema it does not know (ADR-47): when the failed upgrade already applied
+    # migrations, or this cannot be checked, the code is left alone and the pre-upgrade backup is the way back.
+    local unk urc=0; unk="$(unknown_migrations "$from")" && urc=0 || urc=$?
+    if [ "$urc" -ne 0 ] || [ -n "$unk" ]; then
+      norb="; the database already has migrations the previous release does not know, so the code was NOT switched back: restore the pre-upgrade backup (Backups > Restore)"
+      st_step "$run" rollback failed
+    else
+      switch_current "$from"
+      reinstall_helper_from "$from"
+      echo "$(now_utc) RELEASE current=$from previous=$to" >> "$JOURNAL_FILE"
+      systemctl restart betazen-agent betazen-api || true
+      if up_health; then rolled=true; st_step "$run" rollback ok; else st_step "$run" rollback failed; fi
+      to="$(readlink -f "$APP_PREFIX/current")"
+    fi
+  fi
+  op_releases_index >/dev/null 2>&1 || true
+  local result
+  result="$(jq -nc --arg f "$(basename "$from")" --arg t "$(basename "$to")" --argjson irc "$irc" --argjson h "$health" --argjson rb "$rolled" --arg res "$res" \
+    '{fromRelease: $f, toRelease: $t, installerExit: $irc, health: $h, rolledBack: $rb, installerResult: ($res | .[0:200])}')"
+  if [ "$irc" -eq 0 ] && [ "$health" = true ]; then
+    st_done "$run" succeeded - "$result"
+  else
+    st_done "$run" failed "the upgrade did not complete$( [ "$rolled" = true ] && echo '; the previous release was restored' || echo "${norb:-; the previous release could NOT be restored automatically}")" "$result"
+    exit 2
+  fi
+}
+
+op_update_rollback_start() {
+  [ "$#" -eq 4 ] || die "usage: update-rollback-start <runId> <releaseDir> <code|restore> <backupId|->"
+  valid_run_id "$1" || die "invalid run id"; valid_release_dir "$2" || die "invalid release"
+  [ -f "$APP_PREFIX/releases/$2/.deployed" ] || die "release $2 is not deployed on this server"
+  case "$3" in
+    code) [ "$4" = - ] || die "code rollback takes no backup"; ;;
+    restore)
+      valid_backup_id "$4" || die "invalid backup id"; [ -f "$BK_DIR/$4.tar.age" ] || die "backup $4 is not on this server"
+      read_identity_lines 2
+      install -d -m 0700 -o root -g root "$KEY_RUN"
+      ( umask 077; printf '%s\n%s\n' "${IDS[0]}" "${IDS[1]}" > "$KEY_RUN/$1.key" )
+      install -d -m 0750 "$OPS_DIR/pins"; : > "$OPS_DIR/pins/$4" ;;
+    *) die "mode must be code or restore" ;;
+  esac
+  st_init "$1" rollback "$(jq -nc --arg r "$2" --arg m "$3" --arg b "$4" '{releaseDir: $r, mode: $m, backupId: (if $b == "-" then null else $b end)}')"
+  start_unit "betazen-rollback-${1:0:8}" "BetaZen rollback to $2" update-rollback-run "$1" "$2" "$3" "$4"
+  say "started rollback $1"
+}
+
+# Migrations the database has that the target release does not know: a code-only rollback is unsafe then.
+unknown_migrations() { # <release dir>
+  local target="$1" uri known applied
+  uri="$(mongo_root_uri)" || return 2
+  known="$(setpriv --reuid=betazen-api --regid=betazen-api --init-groups --no-new-privs env -i PATH=/usr/bin:/bin "$NODE_BIN_PATH" -e "console.log(require('$target/apps/api/dist/database/migrations.js').MIGRATIONS.map(m => m.id).join('\n'))" 2>/dev/null)" || return 2
+  applied="$(mongo_js "$uri" "$(mongo_db_name)" 'const d = new Mongo(process.env.BZ_MURI).getDB(process.env.BZ_DB); print(d.getCollection("schema_migrations").find({}, {_id: 1}).toArray().map(x => x._id).join("\n"))' 2>/dev/null)" || return 2
+  comm -13 <(sort <<<"$known") <(sort <<<"$applied") | grep -v '^$' || true
+}
+
+op_update_rollback_run() {
+  [ "$#" -eq 4 ] || die "usage: update-rollback-run <runId> <releaseDir> <code|restore> <backupId|->"
+  refuse_sudo
+  valid_run_id "$1" || die "invalid run id"; valid_release_dir "$2" || die "invalid release"
+  local run="$1" rel="$2" mode="$3" bid="$4" target to_before rc=0 res
+  target="$APP_PREFIX/releases/$rel"
+  to_before="$(readlink -f "$APP_PREFIX/current")"
+  if [ "$mode" = code ]; then
+    st_step "$run" schema_check running
+    local unknown; unknown="$(unknown_migrations "$target")" && rc=0 || rc=$?
+    if [ "$rc" -ne 0 ] || [ -n "$unknown" ]; then
+      st_step "$run" schema_check failed
+      st_done "$run" failed "rollback_needs_restore: the database has migrations that release $rel does not know (${unknown:-could not be checked}); use the restore rollback" '{"outcome":"refused"}'
+      exit 2
+    fi
+    st_step "$run" schema_check ok
+  else
+    valid_backup_id "$bid" || die "invalid backup id"
+    local work="$BK_DIR/.rwork-$run" cfg="$KEY_RUN/$run.mongo.yaml"
+    take_identities "$run" 2 || { st_done "$run" failed "the identities could not be read" '{"outcome":"refused"}'; exit 2; }
+    local rid="${IDENT[0]}" sid="${IDENT[1]}"
+    write_mongo_config "$cfg" || { st_done "$run" failed "could not prepare the database credentials" '{"outcome":"refused"}'; exit 2; }
+    # Mandatory snapshot of the current state first (as for a normal restore): calls, CDRs and ledger rows
+    # written since the upgrade are dropped by this restore and must stay recoverable.
+    local snap="bk-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
+    st_step "$run" pre_snapshot running
+    if ! "$SELF" backup-create pre_restore "$snap" 0 >/dev/null 2>&1; then
+      st_step "$run" pre_snapshot failed
+      rm -rf -- "$work" "$cfg"; unpin "$bid"
+      st_done "$run" failed "the pre-rollback snapshot could not be made; nothing was changed" '{"outcome":"failed_clean"}'
+      exit 2
+    fi
+    st_step "$run" pre_snapshot ok
+    st_step "$run" restore_backup running
+    systemctl stop betazen-api || true
+    set +e
+    ( set -e; restore_scopes "$BK_DIR/$bid.tar.age" "$rid" database,asterisk "$work" "$cfg" ) >/dev/null 2>&1
+    rc=$?
+    set -e
+    rm -rf -- "$work"; unpin "$bid"
+    if [ "$rc" -ne 0 ]; then
+      st_step "$run" restore_backup failed
+      # The database may be half restored: go back to the snapshot, then start the API again.
+      st_step "$run" rolling_back running
+      set +e
+      ( set -e; restore_scopes "$BK_DIR/$snap.tar.age" "$sid" database,asterisk "$BK_DIR/.rwork-snap-$run" "$cfg" ) >/dev/null 2>&1
+      local rrc=$?
+      set -e
+      rm -rf -- "$BK_DIR/.rwork-snap-$run" "$cfg"
+      systemctl start betazen-api || true
+      if [ "$rrc" -eq 0 ] && up_health; then
+        st_step "$run" rolling_back ok
+        st_done "$run" failed "the database restore failed; the state before the rollback was restored from snapshot $snap" "$(jq -nc --arg s "$snap" '{outcome: "rolled_back", preSnapshotId: $s}')"
+      else
+        st_step "$run" rolling_back failed
+        st_done "$run" failed "the database restore failed and going back to snapshot $snap FAILED: restore it from the server console (see the Recovery Center runbook)" "$(jq -nc --arg s "$snap" '{outcome: "rollback_failed", preSnapshotId: $s}')"
+      fi
+      exit 2
+    fi
+    rm -f -- "$cfg"
+    st_step "$run" restore_backup ok
+  fi
+  st_step "$run" switch running
+  switch_current "$target"
+  reinstall_helper_from "$target"
+  echo "$(now_utc) RELEASE current=$target previous=$to_before" >> "$JOURNAL_FILE"
+  systemctl daemon-reload || true
+  systemctl restart betazen-agent betazen-api || true
+  st_step "$run" switch ok
+  st_step "$run" health running
+  if up_health; then
+    st_step "$run" health ok
+    op_releases_index >/dev/null 2>&1 || true
+    res="$(jq -nc --arg t "$rel" --arg m "$mode" '{outcome: "succeeded", toRelease: $t, mode: $m}')"
+    st_done "$run" succeeded - "$res"
+  else
+    st_step "$run" health failed
+    res="$(jq -nc --arg t "$rel" '{outcome: "unhealthy", toRelease: $t}')"
+    st_done "$run" failed "the service is not healthy after the rollback; check journalctl -u betazen-api" "$res"
+    exit 2
+  fi
+}
+
+# ---------------------------------------------------------------------- Asterisk revision rollback, firewall status
+op_asterisk_rollback() {
+  [ "$#" -eq 1 ] || die "usage: asterisk-rollback <revision>"
+  [[ "$1" =~ ^[1-9][0-9]{0,8}$ ]] || die "invalid revision"
+  local rev="$1" keep="$AST_KEEP/rev-$1"
+  command -v asterisk >/dev/null || die "asterisk is not installed"
+  [ -f "$keep/pjsip.conf" ] && [ -f "$keep/extensions.conf" ] || die "revision $rev is not kept on this server"
+  [ -d "$AST_DIR" ] || die "$AST_DIR missing: re-run the installer"
+  install -d -m 0700 -o root -g root "$AST_STATE" "$AST_STAGING" "$AST_KEEP"
+  local stage; stage="$(mktemp -d "$AST_STAGING/rollback.XXXXXX")"; chmod 0700 "$stage"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '${stage:?}'" EXIT
+  cp "$keep/pjsip.conf" "$stage/pjsip.conf"; cp "$keep/extensions.conf" "$stage/extensions.conf"
+  local why ps ds
+  why="$(validate_pjsip "$stage/pjsip.conf")" || die "pjsip.conf of revision $rev rejected: $why"
+  why="$(validate_dialplan "$stage/extensions.conf")" || die "extensions.conf of revision $rev rejected: $why"
+  ps="$(sha256sum < "$stage/pjsip.conf" | cut -d' ' -f1)"; ds="$(sha256sum < "$stage/extensions.conf" | cut -d' ' -f1)"
+  say "content verified: revision $rev passes the same line-by-line validation as a new apply"
+  if [ -f "$keep/firewall.cidrs" ]; then
+    local -a cidrs=(); local c
+    while IFS= read -r c; do [ -n "$c" ] || continue; valid_cidr "$c" || die "invalid network in firewall.cidrs"; cidrs+=("$c"); done < "$keep/firewall.cidrs"
+    if [ "${#cidrs[@]}" -gt 0 ]; then op_firewall_sip "${cidrs[@]}"; else op_firewall_sip -; fi
+  else
+    echo "WARNING: revision $rev has no recorded firewall networks (it was applied before this feature); only Asterisk is rolled back" >&2
+  fi
+  ast_install_stage "$stage" "$rev" "$ps" "$ds"
+}
+
+op_firewall_status() {
+  [ "$#" -eq 0 ] || die "usage: firewall-status"
+  command -v ufw >/dev/null || die "ufw is not installed"
+  local verbose active=false def="" rules tag_count
+  verbose="$(ufw status verbose)"
+  grep -q '^Status: active' <<<"$verbose" && active=true
+  def="$(sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' <<<"$verbose" | head -1)"
+  rules="$(ufw status numbered | sed -n "s/^\[ *[0-9]*\] *//p" | grep -F "$FW_TAG" | head -64 || true)"
+  tag_count="$(printf '%s\n' "$rules" | grep -c . || true)"
+  install -d -m 0750 "$OPS_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR"
+  local tmp; tmp="$(mktemp "$OPS_DIR/.tmp.XXXXXX")"
+  jq -nc --argjson a "$active" --arg d "$def" --argjson n "${tag_count:-0}" --arg at "$(now_utc)" --arg r "$rules" \
+    '{at: $at, active: $a, defaultIncoming: (if $d == "" then null else $d end), sipRules: $n, rules: ($r | split("\n") | map(select(length > 0)))}' > "$tmp"
+  own_ops "$tmp"; mv -f "$tmp" "$OPS_DIR/firewall.json"
+  say "$verbose" | head -n 12
+  say "firewall: active=$active default incoming=${def:-unknown}; $tag_count rule(s) tagged $FW_TAG"
 }
 
 op="${1:-}"; [ "$#" -gt 0 ] && shift
@@ -532,5 +1637,25 @@ case "$op" in
   asterisk-apply) op_asterisk_apply "$@" ;;
   asterisk-status) op_asterisk_status "$@" ;;
   firewall-sip) op_firewall_sip "$@" ;;
+  backup-configure) op_backup_configure "$@" ;;
+  backup-start) op_backup_start "$@" ;;
+  backup-create) op_backup_create "$@" ;;
+  backup-verify-start) op_backup_verify_start "$@" ;;
+  backup-verify-run) op_backup_verify_run "$@" ;;
+  backup-restore-start) op_backup_restore_start "$@" ;;
+  backup-restore-run) op_backup_restore_run "$@" ;;
+  backup-delete) op_backup_delete "$@" ;;
+  backup-fetch) op_backup_fetch "$@" ;;
+  backup-index) op_backup_index "$@" ;;
+  update-configure) op_update_configure "$@" ;;
+  update-inbox-scan) op_update_inbox_scan "$@" ;;
+  update-stage) op_update_stage "$@" ;;
+  update-apply-start) op_update_apply_start "$@" ;;
+  update-apply-run) op_update_apply_run "$@" ;;
+  update-rollback-start) op_update_rollback_start "$@" ;;
+  update-rollback-run) op_update_rollback_run "$@" ;;
+  releases-index) op_releases_index "$@" ;;
+  asterisk-rollback) op_asterisk_rollback "$@" ;;
+  firewall-status) op_firewall_status "$@" ;;
   *) die "unknown operation" ;;
 esac

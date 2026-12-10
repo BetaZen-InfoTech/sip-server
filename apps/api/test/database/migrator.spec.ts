@@ -24,7 +24,7 @@ describe('migrator (DB-01)', () => {
     expect(second.alreadyApplied).toContain('0001_security_foundation');
     await expect(assertSchemaCurrent(store)).resolves.toBeUndefined();
     // Seeds are present once.
-    expect(await store.col('server_settings').countDocuments()).toBe(8);
+    expect(await store.col('server_settings').countDocuments()).toBe(16);
   });
 
   it('0005_calls: seeds settings once, never overwrites the owner, rejects bad documents', async () => {

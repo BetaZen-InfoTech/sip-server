@@ -52,6 +52,24 @@ export const COLLECTIONS = [
   'idempotency_keys',
   'event_outbox',
   'webhook_dispatches',
+  // 0009: ops, billing, compliance
+  'metric_samples',
+  'alert_rules',
+  'alert_events',
+  'call_quality',
+  'rate_cards',
+  'usage_records',
+  'usage_ledger',
+  'invoices',
+  'billing_reconciliations',
+  'backup_jobs',
+  'restore_runs',
+  'release_manifests',
+  'update_runs',
+  'recovery_checks',
+  'opt_outs',
+  'compliance_requests',
+  'retention_runs',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 
