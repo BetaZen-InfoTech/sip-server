@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
+import { DEFAULT_RING_POLICY, RingPolicyInput, ringPolicyFromDoc, ringPolicyToDoc, type RingPolicy, type RingPolicyDoc } from '../rtc/ring-model';
+import type { PushSender } from '../rtc/contracts';
 import type { RequestMeta } from './application.service';
 
 /** Owner-set quotas and permissions per application (APP-03). A missing document means the safe defaults. */
@@ -13,6 +15,8 @@ export interface AppPolicyDoc {
   allow_outbound: boolean;
   allowed_prefixes: string[];
   extension_range: { from: number; to: number } | null;
+  /** Phase 9 incoming-call (ring session) settings; absent = defaults. */
+  ring?: RingPolicyDoc;
   updated_at: Date;
   updated_by: string;
 }
@@ -25,6 +29,7 @@ export interface Policy {
   allowOutbound: boolean;
   allowedPrefixes: string[];
   extensionRange: { from: number; to: number } | null;
+  ring: RingPolicy;
 }
 
 export const DEFAULT_POLICY: Policy = {
@@ -35,6 +40,7 @@ export const DEFAULT_POLICY: Policy = {
   allowOutbound: false,
   allowedPrefixes: [],
   extensionRange: null,
+  ring: { ...DEFAULT_RING_POLICY },
 };
 
 const ext = z.number().int().min(100).max(999_999);
@@ -53,6 +59,7 @@ export const PolicyInput = z
       .refine((r) => r.from <= r.to, 'the range start must not be above its end')
       .refine((r) => r.to - r.from + 1 <= 10_000, 'at most 10000 extensions')
       .nullable(),
+    ring: RingPolicyInput.optional(),
   })
   .strict();
 export type PolicyInput = z.infer<typeof PolicyInput>;
@@ -74,18 +81,25 @@ const CACHE_MS = 10_000;
 export class PolicyService {
   private readonly cache = new Map<string, { at: number; policy: Policy }>();
 
+  private push: Pick<PushSender, 'configured'> | null = null;
+
   constructor(
     private readonly store: Store,
     private readonly audit: AuditLog,
     private readonly now: () => Date,
   ) {}
 
+  /** Lets the policy refuse `directPush` while the application has no push credentials (wired once in the app context). */
+  usePush(push: Pick<PushSender, 'configured'>) {
+    this.push = push;
+  }
+
   private col() {
     return this.store.col<AppPolicyDoc>('app_policies');
   }
 
   private static fromDoc(d: AppPolicyDoc | null): Policy {
-    if (!d) return { ...DEFAULT_POLICY, allowedPrefixes: [] };
+    if (!d) return { ...DEFAULT_POLICY, allowedPrefixes: [], ring: { ...DEFAULT_RING_POLICY } };
     return {
       maxVoiceAccounts: d.max_voice_accounts,
       maxConcurrentCalls: d.max_concurrent_calls,
@@ -94,6 +108,7 @@ export class PolicyService {
       allowOutbound: d.allow_outbound,
       allowedPrefixes: d.allowed_prefixes,
       extensionRange: d.extension_range ?? null,
+      ring: ringPolicyFromDoc(d.ring),
     };
   }
 
@@ -135,6 +150,13 @@ export class PolicyService {
       }
     }
     const before = await this.get(appId);
+    const ring: RingPolicy = { ...before.ring, ...(input.ring ?? {}) };
+    if (ring.directPush && (input.ring?.directPush !== undefined || !before.ring.directPush)) {
+      const configured = this.push ? await this.push.configured(appId).catch(() => ({ fcm: false, apns: false })) : { fcm: false, apns: false };
+      if (!configured.fcm && !configured.apns) {
+        throw new PolicyError('invalid', 'direct push needs push credentials: configure FCM or APNs for this application first', [{ path: 'ring.directPush', message: 'configure push credentials first' }]);
+      }
+    }
     const doc: AppPolicyDoc = {
       _id: appId,
       max_voice_accounts: input.maxVoiceAccounts,
@@ -144,6 +166,7 @@ export class PolicyService {
       allow_outbound: input.allowOutbound,
       allowed_prefixes: [...new Set(input.allowedPrefixes)],
       extension_range: input.extensionRange,
+      ring: ringPolicyToDoc(ring),
       updated_at: this.now(),
       updated_by: actorId,
     };

@@ -51,8 +51,20 @@ export const OP_SCHEMAS = {
     .strict(),
   /** Endpoints, contacts, registrations and channel count as Asterisk sees them; read-only. */
   'asterisk.status': z.object({}).strict(),
+  /**
+   * Writes the coturn configuration and its nftables egress rules, starts or stops coturn and syncs the TURN firewall
+   * rules (WebRTC media relay). The secret and the public address are read by the helper from runtime.env, never sent.
+   */
+  'rtc.apply': z
+    .object({ enabled: z.boolean(), relayMin: z.number().int(), relayMax: z.number().int() })
+    .strict()
+    .superRefine((v, ctx) => {
+      if (!validTurnRange(v.relayMin, v.relayMax)) ctx.addIssue({ code: 'custom', path: ['relayMin'], message: 'relay ports: 1024-65535, 100-16384 ports, not overlapping the RTP range 10000-20000 or a service port of this server' });
+    }),
+  /** coturn state, listeners, relay range, TLS and egress rules; read-only. */
+  'rtc.status': z.object({}).strict(),
 
-  // ---- Phase 12 (ADR-49/47): backups, restore, updates, recovery. Long operations are started here
+  // ---- Phase 12 (ADR-49/50): backups, restore, updates, recovery. Long operations are started here
   // and run as detached systemd units; identities and storage secrets only ever travel as payload.
   /** Writes the backup schedule, retention and age recipients (public keys); (re)applies the timer. */
   'backup.configure': z.object({ keepLast: z.number().int().min(1).max(90), keepDays: z.number().int().min(1).max(365), schedule: z.string().regex(HHMM_OR_OFF), includeRecordings: z.boolean() }).strict(),
@@ -73,6 +85,15 @@ export const OP_SCHEMAS = {
   /** Read-only firewall summary written to the ops status directory. */
   'firewall.status': z.object({}).strict(),
 } as const;
+
+/** Ports of this server's own services the TURN relay range must never cover (mirrors bz-helper valid_turn_range). */
+const TURN_RESERVED_PORTS = [3478, 5349, 5060, 8088, 3000, 3001, 27017, 6379];
+export function validTurnRange(min: number, max: number): boolean {
+  if (!Number.isInteger(min) || !Number.isInteger(max)) return false;
+  if (min < 1024 || max > 65535 || max - min < 99 || max - min > 16383) return false;
+  if (min <= 20000 && max >= 10000) return false;
+  return !TURN_RESERVED_PORTS.some((p) => p >= min && p <= max);
+}
 
 /** Data an operation needs that must not be stored with the job (generated files). */
 export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>> = {
@@ -148,6 +169,13 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
     case 'asterisk.status':
       OP_SCHEMAS['asterisk.status'].parse(raw);
       return [{ argv: ['asterisk-status'] }];
+    case 'rtc.apply': {
+      const p = OP_SCHEMAS['rtc.apply'].parse(raw);
+      return [{ argv: ['turn-apply', p.enabled ? 'enabled' : 'disabled', String(p.relayMin), String(p.relayMax)] }];
+    }
+    case 'rtc.status':
+      OP_SCHEMAS['rtc.status'].parse(raw);
+      return [{ argv: ['turn-status'] }];
     // ---- Phase 12. Identities and storage secrets are only ever on stdin, never in argv.
     case 'backup.configure': {
       const p = OP_SCHEMAS['backup.configure'].parse(raw);

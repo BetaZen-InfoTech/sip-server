@@ -18,6 +18,7 @@ import {
 } from '../api';
 import { useStepUp } from '../StepUp';
 import { useAppNames } from './applications/hooks';
+import { CallAiControls } from './voice/CallAiControls';
 import { Badge, ErrorNote, Field, PageHeader, Spinner, SubmitButton, formatBytes, formatTime } from '../ui';
 
 type Tab = 'live' | 'history' | 'recordings' | 'cdr' | 'settings';
@@ -541,6 +542,7 @@ function ControlPanel({
           </div>
         </div>
       </div>
+      <CallAiControls session={session} />
     </div>
   );
 }
@@ -750,6 +752,10 @@ function CallDetail({ id, onBack }: { id: string; onBack: () => void }) {
               <dt className="text-slate-500">Hangup cause</dt>
               <dd>{data.session.hangupCause != null ? `${data.session.hangupCause} ${data.session.hangupText ?? ''}` : '-'}</dd>
             </dl>
+          </section>
+
+          <section className="card p-5" data-testid="detail-ai">
+            <CallAiControls session={data.session} onChanged={() => void load()} />
           </section>
 
           <section className="card p-5">

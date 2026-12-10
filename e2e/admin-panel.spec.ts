@@ -130,6 +130,8 @@ async function signIn(page: Page, secret: string, second: { recoveryCode?: strin
 
 /** Opens a page from the navigation; on phones the sidebar is behind the menu button. */
 async function openPage(page: Page, name: string) {
+  // After a reload the shell may not be rendered yet; deciding on the menu button before then skips opening it.
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
   const menu = page.getByRole('button', { name: 'Menu' });
   if (await menu.isVisible()) await menu.click();
   await page.getByRole('navigation').first().getByRole('link', { name, exact: true }).click();
@@ -613,6 +615,175 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('Applications: incoming-call policy validates and saves; voice account WebRTC and claim mode show as badges; push form rejects bad keys', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const canAge = !REMOTE || !!process.env.E2E_AGE_MFA_CMD;
+    if (canAge) await ageMfa();
+    let expectDialog = canAge;
+    const stepUp = async () => {
+      await stepUpIfAsked(page, secret, expectDialog);
+      expectDialog = false;
+    };
+
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Policy & quotas' }).click();
+    await expect(page.getByTestId('ring-policy')).toBeVisible();
+    // Client-side validation of the ring fields: nothing is sent.
+    await page.getByLabel('Ring timeout (seconds)').fill('5');
+    await page.getByLabel('Join timeout (seconds)').fill('abc');
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await expect(page.getByText('Whole number of seconds from 10 to 120.')).toBeVisible();
+    await expect(page.getByText('Whole number of seconds from 5 to 60.')).toBeVisible();
+    await page.getByLabel('Ring timeout (seconds)').fill('40');
+    await page.getByLabel('Join timeout (seconds)').fill('25');
+    await page.getByLabel('Reconnect window (seconds)').fill('45');
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await stepUp();
+    await expect(page.getByTestId('policy-saved')).toBeVisible();
+    await page.reload();
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Policy & quotas' }).click();
+    await expect(page.getByLabel('Ring timeout (seconds)')).toHaveValue('40');
+    await expect(page.getByLabel('Reconnect window (seconds)')).toHaveValue('45');
+    // Direct push without stored credentials is flagged before saving.
+    await page.getByLabel('Direct push from this server').check();
+    await expect(page.getByTestId('direct-push-warning')).toBeVisible();
+    await page.getByLabel('Direct push from this server').uncheck();
+
+    // Voice account: WebRTC and claim mode through the edit form.
+    await page.getByRole('tab', { name: 'Voice accounts' }).click();
+    await expect(page.getByTestId('voice-account-table')).toBeVisible();
+    await page.getByTestId('voice-account-table').getByRole('button', { name: 'Edit' }).first().click();
+    const form = page.getByTestId('voice-account-edit');
+    await form.getByLabel('WebRTC (browser or mobile app').check();
+    await form.getByLabel('Incoming call mode').selectOption('claim');
+    await form.getByRole('button', { name: 'Save changes' }).click();
+    await stepUp();
+    await expect(page.getByTestId('voice-account-table')).toContainText('WebRTC');
+    await expect(page.getByTestId('voice-account-table')).toContainText('incoming: claim');
+    // No webhook subscribes to call.ringing and direct push is off, so the panel warns the account would ring nowhere.
+    await expect(page.getByTestId('voice-account-table')).toContainText('no ring notification route');
+
+    // Push tab: nothing is stored here; invalid keys are refused in the browser.
+    await page.getByRole('tab', { name: 'Push' }).click();
+    await expect(page.getByTestId('app-push')).toBeVisible();
+    await expect(page.getByTestId('push-test-empty')).toBeVisible();
+    await page.getByLabel('Service-account JSON').fill('this is not json');
+    await page.getByRole('button', { name: 'Save Firebase key' }).click();
+    await expect(page.getByText('This is not valid JSON.')).toBeVisible();
+    await page.getByLabel('Service-account JSON').fill('{"type":"service_account","project_id":"p","client_email":"a@b.c","private_key":"nope"}');
+    await page.getByRole('button', { name: 'Save Firebase key' }).click();
+    await expect(page.getByText('The JSON has no private_key.')).toBeVisible();
+    await page.getByLabel('APNs key ID').fill('short');
+    await page.getByRole('button', { name: 'Save APNs key' }).click();
+    await expect(page.getByText('Exactly 10 capital letters or digits.').first()).toBeVisible();
+    await expect(page.getByText('Paste the .p8 key including the BEGIN/END PRIVATE KEY lines.')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on the Push tab').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
+  test('WebRTC & Devices: honest status, settings validation, apply needs confirmation and step-up, empty lists, unavailable softphone', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'changes settings; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const canAge = !REMOTE || !!process.env.E2E_AGE_MFA_CMD;
+    if (canAge) await ageMfa();
+
+    await openPage(page, 'WebRTC & Devices');
+    await expect(page.getByRole('heading', { name: 'WebRTC & Devices', level: 1 })).toBeVisible();
+    await expect(page.getByTestId('rtc-status')).toBeVisible();
+    // The local harness has no TURN relay installed: the page must say so instead of showing fake success.
+    if (!REMOTE) {
+      await expect(page.getByTestId('rtc-not-installed')).toBeVisible();
+      await expect(page.getByTestId('rtc-status')).toContainText('not installed');
+    }
+
+    // Settings: the credential lifetime is validated before anything is sent.
+    await page.getByLabel('Credential lifetime (seconds)').fill('10');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByText('Whole number of seconds from 900 to 86400.')).toBeVisible();
+    await page.getByLabel('Credential lifetime (seconds)').fill('7200');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByTestId('rtc-settings-saved')).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel('Credential lifetime (seconds)')).toHaveValue('7200');
+
+    // Apply: range validation, then a declined confirmation sends nothing, then the confirmed request asks for step-up.
+    await page.getByLabel('Relay port range start').fill('12000');
+    await page.getByLabel('Relay port range end').fill('12200');
+    await page.getByRole('button', { name: 'Apply TURN settings' }).click();
+    await expect(page.getByText('The relay range must not overlap the RTP range 10000-20000.')).toBeVisible();
+    await page.getByLabel('Relay port range start').fill('49152');
+    await page.getByLabel('Relay port range end').fill('49999');
+    let applyRequests = 0;
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/admin/v1/rtc/apply') applyRequests++;
+    });
+    page.once('dialog', (d) => void d.dismiss());
+    await page.getByRole('button', { name: 'Apply TURN settings' }).click();
+    await page.waitForTimeout(500);
+    expect(applyRequests).toBe(0);
+    if (canAge) {
+      page.once('dialog', (d) => void d.accept());
+      await page.getByRole('button', { name: 'Apply TURN settings' }).click();
+      await stepUpIfAsked(page, secret, true);
+      // Where nothing is installed the server answers with a clear error instead of a job; either way the outcome is visible.
+      await expect(page.getByTestId('rtc-apply-started').or(page.getByTestId('rtc-apply').getByRole('alert'))).toBeVisible();
+    }
+
+    // Probes list names every check even before the first run.
+    await expect(page.getByTestId('probe-stun')).toBeVisible();
+    await expect(page.getByTestId('probe-nginxWss')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Devices' }).click();
+    await expect(page.getByTestId('rtc-devices')).toBeVisible();
+    await expect(page.getByTestId('devices-empty').or(page.getByTestId('device-table'))).toBeVisible();
+    await page.getByRole('tab', { name: 'Ring sessions' }).click();
+    await expect(page.getByTestId('rtc-ring')).toBeVisible();
+    await expect(page.getByTestId('ring-empty').or(page.getByTestId('ring-table'))).toBeVisible();
+    await page.getByRole('tab', { name: 'Softphone (test)' }).click();
+    if (!REMOTE) await expect(page.getByTestId('softphone-unavailable')).toContainText('not installed');
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on WebRTC & Devices').toBeLessThanOrEqual(1);
+    // Applying TURN settings where nothing is installed is answered with an honest 503; that is the outcome asserted above.
+    expect(problems.filter((p) => !/^HTTP 503 POST \/admin\/v1\/rtc\/apply$/.test(p) && !/status of 503/.test(p))).toEqual([]);
+  });
+
+  test('WebRTC & Devices: browser softphone registers, echo call carries audio, forced relay uses a relay path', async ({ page, browserName }) => {
+    test.skip(!process.env.E2E_RTC_ENDPOINT_ID || !process.env.E2E_RTC_PASSWORD, 'needs a server with WebRTC installed: set E2E_BASE_URL, E2E_RTC_ENDPOINT_ID and E2E_RTC_PASSWORD');
+    test.skip(browserName !== 'chromium', 'Firefox and WebKit cannot supply a synthetic microphone in Playwright; verified by hand on those browsers');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'WebRTC & Devices');
+    await page.getByRole('tab', { name: 'Softphone (test)' }).click();
+    const connect = async (relay: boolean) => {
+      await page.getByLabel('WebRTC endpoint').selectOption(process.env.E2E_RTC_ENDPOINT_ID!);
+      await page.getByLabel('Endpoint password').fill(process.env.E2E_RTC_PASSWORD!);
+      if (relay) await page.getByLabel('Force TURN relay').check();
+      await page.getByRole('button', { name: 'Connect & register' }).click();
+      await expect(page.getByTestId('rtc-softphone').getByText('registered', { exact: true })).toBeVisible({ timeout: 20_000 });
+      await page.getByRole('button', { name: 'Call echo test (600)' }).click();
+      await expect(page.getByTestId('softphone-stats')).toBeVisible({ timeout: 20_000 });
+      // Audio flows both ways: the received counter leaves zero.
+      await expect(page.getByTestId('softphone-stats').locator('div', { hasText: /^Received/ }).first()).not.toHaveText(/^Received0 B$/, { timeout: 20_000 });
+    };
+    await connect(false);
+    await page.getByRole('button', { name: 'Hang up' }).click();
+    await page.getByRole('button', { name: 'Disconnect' }).click();
+    await connect(true);
+    await expect(page.getByTestId('softphone-stats')).toContainText('relay');
+    await page.getByRole('button', { name: 'Hang up' }).click();
+    await page.getByRole('button', { name: 'Disconnect' }).click();
+    expect(problems).toEqual([]);
+  });
+
   test('Applications: webhook secret rotation with overlap, then ending the overlap', async ({ page }) => {
     test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
     const problems = watchConsole(page);
@@ -789,6 +960,208 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('tab', { name: 'Settings' }).click();
     await expect(page.getByLabel('Recording mode')).toHaveValue('on_demand');
     await expect(page.getByLabel('Keep recordings (days)')).toHaveValue('30');
+    expect(problems).toEqual([]);
+  });
+
+  // ---------------------------------------------------------------- Phase 10: IVR, AI providers, agents, translation
+  // Written for the post-merge browser run; these tests were NOT run when they were added.
+
+  /** A short 8 kHz mono PCM WAV (a quiet tone) for prompt upload tests. */
+  function testWav(): Buffer {
+    const rate = 8000;
+    const n = rate / 2;
+    const data = Buffer.alloc(n * 2);
+    for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 6000), i * 2);
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0);
+    h.writeUInt32LE(36 + data.length, 4);
+    h.write('WAVEfmt ', 8);
+    h.writeUInt32LE(16, 16);
+    h.writeUInt16LE(1, 20);
+    h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(rate, 24);
+    h.writeUInt32LE(rate * 2, 28);
+    h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34);
+    h.write('data', 36);
+    h.writeUInt32LE(data.length, 40);
+    return Buffer.concat([h, data]);
+  }
+
+  test('IVR: create a flow, see the validation error, upload a prompt, publish, roll back, simulate, view numbers', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const stepUp = () => stepUpIfAsked(page, secret, false);
+
+    await openPage(page, 'IVR');
+    await expect(page.getByRole('heading', { name: 'IVR', exact: true })).toBeVisible();
+    await expect(page.getByTestId('ivr-empty')).toBeVisible();
+
+    await page.getByRole('button', { name: 'New flow' }).click();
+    await page.getByLabel('Flow name').fill('E2E Support');
+    await page.getByRole('button', { name: 'Create flow' }).click();
+    await stepUp();
+    await expect(page.getByTestId('flow-title')).toHaveText('E2E Support');
+    await expect(page.getByTestId('flow-preview')).toBeVisible();
+
+    // The welcome prompt has no audio yet: the checks say so and publishing is refused.
+    await expect(page.getByTestId('issue-list')).toContainText('prompt_missing');
+    await page.getByRole('tab', { name: 'Versions' }).click();
+    await expect(page.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled();
+
+    // Upload a generated WAV for the welcome prompt.
+    await page.getByRole('tab', { name: 'Prompts' }).click();
+    await expect(page.getByTestId('prompt-welcome')).toBeVisible();
+    await expect(page.getByTestId('prompt-cell-welcome-en')).toContainText('no audio');
+    await page.getByLabel('WAV file for welcome en').setInputFiles({ name: 'welcome.wav', mimeType: 'audio/wav', buffer: testWav() });
+    await expect(page.getByTestId('prompt-cell-welcome-en')).toContainText('audio (uploaded)');
+    // Speech generation is BLOCKED without a provider key; the page says so instead of pretending.
+    await expect(page.getByTestId('tts-blocked')).toBeVisible();
+
+    // Add a menu node on the Design tab; it must not break validation of unrelated nodes.
+    await page.getByRole('tab', { name: 'Design' }).click();
+    await page.getByLabel('New node name').fill('main_menu');
+    await page.getByLabel('Type', { exact: true }).selectOption('menu');
+    await page.getByRole('button', { name: 'Add node' }).click();
+    await expect(page.getByTestId('node-form-main_menu')).toBeVisible();
+    await expect(page.getByTestId('issue-list')).toContainText('main_menu'); // its prompt has no audio
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.getByText('Saved.', { exact: true }).first()).toBeVisible();
+
+    // Remove it again so the flow can be published with the audio that exists.
+    await page.getByRole('button', { name: 'Delete node' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete node' }).click();
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.getByTestId('no-issues')).toBeVisible();
+
+    // Publish twice, then roll back to the first version.
+    await page.getByRole('tab', { name: 'Versions' }).click();
+    for (let i = 0; i < 2; i++) {
+      await page.getByLabel('Note for this version (optional)').fill(`e2e ${i + 1}`);
+      await page.getByRole('button', { name: 'Publish', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Publish', exact: true }).click();
+      await stepUp();
+      await expect(page.getByTestId(`version-${i + 1}`)).toBeVisible();
+    }
+    await expect(page.getByTestId('version-2')).toContainText('live');
+    await page.getByTestId('version-1').getByRole('button', { name: 'Roll back to this' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Roll back' }).click();
+    await stepUp();
+    await expect(page.getByTestId('version-1')).toContainText('live');
+
+    // Simulator: the flow plays the welcome message and hangs up.
+    await page.getByRole('tab', { name: 'Simulator' }).click();
+    await page.getByRole('button', { name: 'Run simulation' }).click();
+    await expect(page.getByTestId('sim-result')).toContainText('hangup');
+
+    // Numbers and runs views render real states.
+    await page.getByRole('tab', { name: 'Numbers' }).click();
+    await expect(page.getByTestId('ivr-bindings').getByTestId('bindings-table').or(page.getByTestId('bindings-empty'))).toBeVisible();
+    await page.getByRole('tab', { name: 'Runs' }).click();
+    await expect(page.getByTestId('runs-empty')).toBeVisible();
+
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on the IVR editor').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
+  test('AI providers: a provider without a key is BLOCKED; setting the key asks for verification', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'AI providers');
+    await expect(page.getByRole('heading', { name: 'AI providers', exact: true })).toBeVisible();
+    await expect(page.getByTestId('ai-status')).toBeVisible();
+    await expect(page.getByTestId('ai-compliance')).toContainText('Data-processing acknowledgment');
+    await expect(page.getByTestId('providers-empty')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Add provider' }).first().click();
+    await page.getByLabel('Name', { exact: true }).fill('OpenAI e2e');
+    await page.getByRole('dialog').getByRole('button', { name: 'Add provider' }).click();
+    const row = page.getByTestId('provider-OpenAI e2e');
+    await expect(row).toContainText('BLOCKED: no key');
+    // No key: testing is disabled instead of failing later.
+    await expect(row.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
+    await expect(row.getByRole('button', { name: 'Deep test' })).toBeDisabled();
+
+    // The key is write-only and needs a fresh verification. Fake key, never sent anywhere: no test is run.
+    await ageMfa();
+    await row.getByRole('button', { name: 'Set key' }).click();
+    await page.getByLabel('API key').fill('sk-test-not-a-key');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(row).not.toContainText('BLOCKED: no key');
+    expect(await page.locator('main').innerText()).not.toContain('sk-test-not-a-key');
+    await row.getByRole('button', { name: 'Remove key' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove key' }).click();
+    await stepUpIfAsked(page, secret, false);
+    await expect(row).toContainText('BLOCKED: no key');
+
+    // The media self-test card reports honestly when Asterisk is not connected.
+    await expect(page.getByTestId('ai-media')).toBeVisible();
+    await expect(page.getByTestId('ai-settings')).toBeVisible();
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on AI providers').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
+  test('AI agents: a new agent whose provider has no key shows BLOCKED and cannot be published', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'AI agents');
+    await expect(page.getByTestId('voice_agent-empty')).toBeVisible();
+    await page.getByRole('button', { name: 'New AI agent' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('E2E Agent');
+    await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
+    await expect(page.getByTestId('agent-title')).toHaveText('E2E Agent');
+    await expect(page.getByTestId('agent-editor')).toBeVisible();
+
+    // Choose the realtime pipeline with the key-less provider from the previous test.
+    await page.getByLabel('Pipeline type').selectOption('realtime');
+    await page.getByLabel('Realtime provider').selectOption({ label: 'OpenAI e2e (BLOCKED: no key)' });
+    await expect(page.getByTestId('agent-key-blocked')).toBeVisible();
+
+    // Publishing is refused with the BLOCKED reason (or is disabled while other errors remain).
+    await page.getByRole('tab', { name: 'Versions & publish' }).click();
+    await expect(page.getByTestId('agent-versions-empty')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled(); // unsaved changes
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
+  test('Translation and AI sessions render their empty states', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Translation');
+    await expect(page.getByRole('heading', { name: 'Translation', exact: true })).toBeVisible();
+    await expect(page.getByTestId('translator-empty')).toBeVisible();
+    await expect(page.getByTestId('sessions-empty-translator')).toBeVisible();
+
+    await openPage(page, 'AI sessions & usage');
+    await expect(page.getByTestId('sessions-empty-voice_agent')).toBeVisible();
+    await page.getByRole('tab', { name: 'Translation sessions' }).click();
+    await expect(page.getByTestId('sessions-empty-translator')).toBeVisible();
+    await page.getByRole('tab', { name: 'Usage' }).click();
+    await expect(page.getByTestId('usage-empty')).toBeVisible();
+
+    await openPage(page, 'Integration guides');
+    await page.getByRole('button', { name: 'IVR, AI agents and translation' }).click();
+    await expect(page.getByTestId('guide-ai')).toBeVisible();
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on AI sessions or the guide').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
 
@@ -990,7 +1363,7 @@ test.describe.serial('owner admin panel', () => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

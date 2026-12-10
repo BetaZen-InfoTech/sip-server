@@ -21,9 +21,11 @@ const { createAdminApp } = require(path.join(api, 'http', 'admin-app'));
 const PORT = Number(process.env.E2E_PORT ?? 4173);
 const CONSOLE_PORT = Number(process.env.E2E_CONSOLE_PORT ?? 4199);
 // Must match deploy/nginx/betazen-admin.conf.
-const CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
+// connect-src carries wss://<host> (nginx: `wss://$host`) so the panel softphone can open its WebSocket.
+const cspFor = (host) =>
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://" + host + "; " +
   "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const PERMISSIONS_POLICY = 'camera=(), microphone=(self), geolocation=(), payment=()';
 
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'betazen-e2e-'));
@@ -37,24 +39,29 @@ async function main() {
     BETAZEN_CALL_RUNTIME: 'off',
   });
   // Fast webhook retries so the Deliveries test sees a dead letter in seconds (Phase 8 events module).
-  const ctx = await createAppContext(config, { events: { backoffBaseMs: 200, backoffCapMs: 400, maxAttempts: 2, pollMs: 200 } });
+  // Phase 10: IVR prompt audio goes to a throw-away folder (never the production /var/lib/betazen-prompts).
+  const promptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'betazen-e2e-prompts-'));
+  const ctx = await createAppContext(config, { events: { backoffBaseMs: 200, backoffCapMs: 400, maxAttempts: 2, pollMs: 200 }, voice: { promptsDir } });
   await migrate(ctx.store);
   // The background services the API process starts in main.ts; guarded so the harness also runs against older builds.
   ctx.events?.worker?.start();
   ctx.usage?.start?.();
   ctx.callRequests?.startSweeper?.();
+  ctx.voice?.start?.();
+  ctx.ai?.start?.();
   const admin = await createAdminApp(ctx, { logger: ['error', 'warn'] });
 
   const web = express();
   web.disable('x-powered-by');
   const dist = path.join(__dirname, '..', 'apps', 'admin-web', 'dist');
-  const headers = (res) => {
-    res.setHeader('Content-Security-Policy', CSP);
+  const headers = (req, res) => {
+    res.setHeader('Content-Security-Policy', cspFor(req.headers.host ?? 'localhost'));
+    res.setHeader('Permissions-Policy', PERMISSIONS_POLICY);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
   };
-  web.use((req, res, next) => (req.path.startsWith('/admin/v1') ? next() : (headers(res), next())));
+  web.use((req, res, next) => (req.path.startsWith('/admin/v1') ? next() : (headers(req, res), next())));
   web.use(express.static(dist, { index: 'index.html' }));
   web.get(/^\/(?!admin\/v1).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   web.use(admin.getHttpAdapter().getInstance());

@@ -1,13 +1,21 @@
 import type {
   ActiveCallsResponse,
+  AnswerCallRequest,
+  AnswerCallResponse,
   Call,
   ChannelsUsage,
   CreateCallRequest,
   CreateCallResponse,
   CreateVoiceAccountRequest,
+  CreateWebrtcSessionRequest,
+  CreateWebrtcSessionResponse,
+  Device,
   ErrorCode,
   ListCallsQuery,
   ListCallsResponse,
+  GetCallRingResponse,
+  ListDevicesQuery,
+  ListDevicesResponse,
   ListDidsQuery,
   ListDidsResponse,
   ListTenantsQuery,
@@ -16,7 +24,14 @@ import type {
   ListVoiceAccountsResponse,
   ListWebhooksResponse,
   Me,
+  RegisterDeviceRequest,
+  RegisterDeviceResponse,
+  RejectCallRequest,
+  RejectCallResponse,
+  RejoinCallRequest,
+  RejoinCallResponse,
   Tenant,
+  UpdateDeviceTokenRequest,
   UpdateVoiceAccountRequest,
   UsageQuery,
   UsageResponse,
@@ -190,6 +205,24 @@ export class BetaZenClient {
     /** Answers 202 with the final call id; follow the call through webhooks, the event stream or `get`. */
     create: (input: CreateCallRequest, o?: RequestOptions): Promise<CreateCallResponse> => this.request('POST', 'calls', { body: input, ...o }),
     hangup: (id: string, input: { reason?: 'normal' | 'busy' | 'rejected' } = {}, o?: RequestOptions): Promise<{ ok: true }> => this.request('POST', `calls/${encodeURIComponent(id)}/hangup`, { body: input, ...o }),
+    /** The answer carries a single-use join token; it is never replayed from the idempotency cache. */
+    answer: (id: string, input: AnswerCallRequest): Promise<AnswerCallResponse> => this.request('POST', `calls/${encodeURIComponent(id)}/answer`, { body: input }),
+    reject: (id: string, input: RejectCallRequest = {}): Promise<RejectCallResponse> => this.request('POST', `calls/${encodeURIComponent(id)}/reject`, { body: input }),
+    rejoin: (id: string, input: RejoinCallRequest): Promise<RejoinCallResponse> => this.request('POST', `calls/${encodeURIComponent(id)}/rejoin`, { body: input }),
+    ring: (id: string): Promise<GetCallRingResponse> => this.request('GET', `calls/${encodeURIComponent(id)}/ring`),
+  };
+
+  readonly devices = {
+    register: (input: RegisterDeviceRequest, o?: RequestOptions): Promise<RegisterDeviceResponse> => this.request('POST', 'devices/register', { body: input, ...o }),
+    list: (q?: ListDevicesQuery): Promise<ListDevicesResponse> => this.request('GET', 'devices', { query: q }),
+    get: (id: string): Promise<Device> => this.request('GET', `devices/${encodeURIComponent(id)}`),
+    updateToken: (id: string, input: UpdateDeviceTokenRequest): Promise<Device> => this.request('POST', `devices/${encodeURIComponent(id)}/token`, { body: input }),
+    revoke: (id: string, o?: RequestOptions): Promise<Device> => this.request('POST', `devices/${encodeURIComponent(id)}/revoke`, { body: {}, ...o }),
+  };
+
+  /** Browser or app media session (ICE servers with short-lived TURN credentials). */
+  readonly webrtc = {
+    createSession: (input: CreateWebrtcSessionRequest): Promise<CreateWebrtcSessionResponse> => this.request('POST', 'webrtc/session', { body: input }),
   };
 
   readonly usage = {

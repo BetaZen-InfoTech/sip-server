@@ -39,6 +39,8 @@ const schema = z.object({
   BETAZEN_CALL_RUNTIME: z.enum(['on', 'off']).optional(),
   /** cdr_custom output (see install.sh stage s117). */
   BETAZEN_CDR_FILE: z.string().default('/var/lib/betazen-cdr/betazen.csv'),
+  /** Phase 10: content-addressed IVR prompt files (.sln16), shared read-only with Asterisk (ADR-37). */
+  BETAZEN_PROMPTS_DIR: z.string().default('/var/lib/betazen-prompts'),
   /** Unix socket of the privileged agent (ADR-12). */
   BETAZEN_AGENT_SOCKET: z.string().default('/run/betazen-sip/agent.sock'),
   /** Phase 12: Prometheus text endpoint, always bound to 127.0.0.1 (0 = off). */

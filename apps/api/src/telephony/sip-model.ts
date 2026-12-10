@@ -87,6 +87,8 @@ export const EndpointInput = z
     codecs: z.array(z.enum(CODECS)).min(1).max(4).default(['alaw', 'ulaw']),
     maxContacts: z.number().int().min(1).max(5).default(1),
     enabled: z.boolean().default(true),
+    /** Browser/app endpoint (DTLS-SRTP + ICE over WSS). */
+    webrtc: z.boolean().default(false),
     /** Outbound calling through a trunk; null = internal calls only. */
     outboundTrunkId: z.string().uuid().nullable().default(null),
     /** Caller ID presented on outbound calls: one of this trunk's DIDs (never free text: no spoofing). */

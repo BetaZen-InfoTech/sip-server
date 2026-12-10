@@ -98,6 +98,12 @@ export class TenancyController {
     return guarded(() => this.ctx.tenancy.createVoiceAccount(app, body, this.actor(req), metaOf(req)));
   }
 
+  @Patch('applications/:id/voice-accounts/:vid')
+  async updateVoiceAccount(@Param('id') id: string, @Param('vid') vid: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const app = await this.app(id);
+    return guarded(() => this.ctx.tenancy.updateVoiceAccount(app, uuid(vid, 'voice account'), body, this.actor(req), metaOf(req)));
+  }
+
   @Post('applications/:id/voice-accounts/:vid/rotate')
   @HttpCode(200)
   @RequireStepUp()

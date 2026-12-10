@@ -143,9 +143,17 @@ descriptor opened by root.
 | `s100_node_runtime` | Node.js **24.23.0** from nodejs.org, pinned SHA-256, in `/opt/betazen-sip/runtime` |
 | `s110_app_release` *(every run)* | New immutable release in `/opt/betazen-sip/releases/<version>-<digest>`. Then: production dependencies from the lockfile; MongoDB check (version, replica set), schema migrations and the service role/user from the new release; one-time import of v0.2 PostgreSQL data; atomic switch of `/opt/betazen-sip/current`; hardened `betazen-api.service` (admin API on 127.0.0.1:3001, public API on 127.0.0.1:3000). Then `betazen-sip self-test` runs as a transient unit with exactly the `[Service]` sandbox settings of `betazen-api` and reads every data source the admin panel uses (database, host facts, service states, certificates, domains and public IP, jobs, applications, setup status, audit chain). If the new release fails its health check or the self-test, the previous release is restored. The newest 3 releases are kept. |
 | `s115_agent` *(every run)* | `betazen-agent.service` (non-root) on `/run/betazen-sip/agent.sock` (0660, group `betazen-api`); root helper `/usr/lib/betazen-sip/helpers/bz-helper`; `/etc/sudoers.d/betazen-agent` allowing only that helper (checked with `visudo -c`); certbot renewal hook that reloads Nginx; `certbot.timer` enabled. |
+| `s118_voice_media` *(every run, Phase 10)* | Checks that the Asterisk modules for IVR and AI media (`chan_rtp`, `res_ari_playbacks`, `format_sln`, `codec_resample`) are present and loaded; links `/var/lib/asterisk/sounds/bz-prompts` to `/var/lib/betazen-prompts` (a real directory or another link there is left alone with a warning); checks that Asterisk can read the prompts directory. A missing module only **warns** ("IVR/AI media BLOCKED: ..."): these features are optional. The prompts directory itself (`/var/lib/betazen-prompts`, owner `betazen-api`, group `asterisk`, mode 2750) is created by `s110_app_release` and added to the API unit's writable paths. No new port is opened: the audio engine binds 127.0.0.1 only. |
 | `s120_tls_selfsigned` *(every run)* | Self-signed ECDSA certificate for the server's IP addresses (397 days, renewed 30 days before expiry). A certificate from a real CA is never replaced. |
 | `s130_admin_site` *(every run)* | Nginx: HTTPS admin panel as the default site; 80 → 443 except the ACME challenge path (`/var/www/betazen-acme`); `/v1` proxied to the public API; CSP and security headers; rate limits on the auth endpoints; `/admin/v1` proxied to loopback. ufw opens 80/443 (owner decision ADR-13). A failing `nginx -t` restores the previous files. |
 | health | Services active, firewall on, private ports bound to loopback only, MongoDB reachable with the service user (schema current, audit chain intact), anonymous MongoDB access refused, real Redis/ARI logins, admin API and panel reachable over HTTPS with security headers, HTTP→HTTPS redirect, `/v1/health`, ACME path served on port 80, agent socket permissions, the agent can run the helper and **nothing else** through sudo |
+
+| `s118_webrtc` *(every run, 0.7.0)* | Installs coturn and nftables without auto-starting them. Generates the TURN shared secret once (kept on later runs). Rewrites the managed `rtp.conf` (ICE on, host candidate only the public IPv4) and `http.conf` (loopback WebSocket), then runs `bz-helper turn-apply`: coturn on the public IPv4 only, the relay-egress nftables table, and ufw rules for 3478/udp, 3478/tcp (and 5349/tcp with TLS). The relay port range is not opened. A server whose public IPv4 is not on an interface (1:1 NAT) gets a warning and WebRTC stays disabled. |
+| `s145_turn_tls` *(every run, 0.7.0)* | When `turn.<domain>` is covered by the domain certificate, installs it for coturn and a renewal hook. Otherwise TURN over TLS stays off (a warning, never a failure). |
+
+Extra installer option: `--rotate-turn-secret` makes a new TURN secret. Credentials already issued stop working at their next refresh and calls in progress over the relay can drop.
+
+Ports added in 0.7.0: **3478 udp+tcp** (TURN/STUN) and **5349 tcp** (TURN over TLS, only when configured). WebRTC signalling uses 443. The relay range (default 49152-49999) and ARI 8088 are never public. After an upgrade, open WebRTC & Devices in the panel and run the checks.
 
 Managed config files start with `Managed by BetaZen SIP Controller`. Before a managed file is changed its
 previous version is copied to `/var/lib/betazen-sip/config-backups/<timestamp>/`. Files without the marker
@@ -182,6 +190,12 @@ Secrets are generated on the server and are never printed or written to the inst
    Let's Encrypt certificate ([DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
 4. Management VPN, operator VPN, trunks: through the admin panel wizards in later releases.
 
+## Phase 10: IVR and AI media
+
+- **Prompts directory**: `/var/lib/betazen-prompts` holds IVR prompt audio (content-addressed, never edited in place). It is **not yet included in encrypted backups** (0.7.0; planned for Phase 13): after a restore on a new server, upload or re-synthesize the prompts and publish the flows again. Do not put other files there.
+- **nginx limits** (admin and public snippets): JSON bodies to `/admin/v1/ivr` and `/admin/v1/ai` are limited to 256 kB; the prompt upload route `/admin/v1/voice-prompts/<id>/audio` accepts up to 8 MB (the application limit is 6 MB) with a 60 s body timeout; `/v1/ivr` and `/v1/ai` are limited to 256 kB.
+- **Firewall**: no new public port and no new rule. The AI media ports (default 40000-40999) are loopback only; check with `ss -lunp | grep 4[0-9][0-9][0-9][0-9]`. Calls to AI providers use the default outgoing rule (HTTPS and WebSocket to the fixed provider hosts).
+- **After installing or upgrading**: open AI providers in the panel and run the audio engine self-test. A numbered DID without an extension that you route to an IVR needs one SIP apply in controlled mode.
 ## 9. Phase 12: upgrade, rollback, release key, backup tools
 
 New `install.sh` flags:

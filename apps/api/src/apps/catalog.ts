@@ -17,6 +17,14 @@ export const SCOPES = {
   'usage:read': 'Read channel usage and quotas',
   'tenants:read': 'List the application\'s tenants',
   'events:read': 'Receive events over the WebSocket stream',
+  'webrtc:session': 'Get short-lived WebRTC signalling details and TURN credentials for a voice account',
+  'devices:write': 'Register, list, rotate and revoke the application\'s call devices',
+  // Phase 10
+  'ivr:manage': 'Manage the application\'s IVR flows',
+  'ai:manage': 'Manage the application\'s AI agents and translators',
+  'ai:control': 'Start and stop AI and translation on the application\'s calls',
+  'transcripts:read': 'Read transcripts and AI summaries of the application\'s calls',
+  'numbers:route': 'Route the application\'s DIDs to its IVR flows or AI agents',
   'billing:read': 'Read the application\'s own usage charges and usage statements',
   'compliance:write': 'Add numbers to the application\'s own do-not-call list and look numbers up',
 } as const;
@@ -24,8 +32,8 @@ export type Scope = keyof typeof SCOPES;
 export const SCOPE_NAMES = Object.keys(SCOPES) as [Scope, ...Scope[]];
 
 export const DEFAULT_SCOPES: Record<AppKind, Scope[]> = {
-  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read'],
-  waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read', 'tenants:read', 'events:read'],
+  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write'],
+  waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write'],
   meta_whatsapp: ['calls:read', 'calls:control', 'meta:provision'],
   custom: ['calls:read'],
 };
@@ -55,6 +63,10 @@ export const WEBHOOK_EVENTS = [
   'translation.completed',
   'trunk.status.changed',
   'channel.limit.reached',
+  'call.claimed',
+  'call.ring_cancelled',
+  'call.reconnecting',
+  'call.reconnected',
   'webhook.test',
 ] as const;
 

@@ -109,9 +109,27 @@ Authenticate with `Authorization: Bearer <token>`, or, from a client that cannot
 - Handshake refusals are HTTP: 401 `invalid_token`, 403 `insufficient_scope`, 429 `rate_limited`, 503 when the server is full, 400 for a bad query.
 - nginx forwards the upgrade at `/v1/events` with a 75 s read timeout.
 
-### Not in release 0.6.0
+### WebRTC, devices and incoming-call claim (release 0.7.0, Phase 9)
 
-These routes are **not registered** and answer 404, so nothing mocks them: `/v1/calls/:id/answer` and `/reject` and other live call controls, `/v1/webrtc/session` and `/v1/devices/register` (Phase 9, mobile and WebRTC); the `ai_agent` and `ivr` modes (Phase 10); `/v1/integrations/meta/provision` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
+Full guide: [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md). These routes answer 404 on a server older than 0.7.0.
+
+| Route | Scope | Idempotent | Purpose |
+|---|---|---|---|
+| `POST /v1/webrtc/session` `{ voiceAccountId }` | `webrtc:session` | no | WSS URL, SIP domain and username, time-limited TURN credentials. Never returns the SIP password. 503 `webrtc_unavailable`, 422 when the voice account is not WebRTC-enabled, 429 at 30 per minute per voice account |
+| `POST /v1/devices/register` | `devices:write` | yes | Register or update a device (upsert by `installationId`); push token stored encrypted |
+| `GET /v1/devices`, `GET /v1/devices/:id` | `devices:write` | no | Your devices only |
+| `POST /v1/devices/:id/token` | `devices:write` | yes | Rotate the push token |
+| `POST /v1/devices/:id/revoke` | `devices:write` | yes | Delete the token, refuse future claims |
+| `POST /v1/calls/:id/answer` `{ voiceAccountId, deviceId? }` | `calls:control` | no (naturally safe to repeat) | Claim a ringing call, returns a `MediaSession` with a single-use join token |
+| `POST /v1/calls/:id/reject` `{ reason }` | `calls:control` | yes | Decline for this voice account (`busy`, `declined`) |
+| `POST /v1/calls/:id/rejoin` | `calls:control` | no | A new `MediaSession` after a dropped device leg |
+| `GET /v1/calls/:id/ring` | `calls:read` | no | The ring session |
+
+Responses that carry a join token or TURN credentials are not stored by the idempotency layer, and any that were would have both redacted. Voice accounts gain `webrtc` and `incomingMode` (`sip` default, or `claim`); `VoiceAccountCreated.sip` gains `wssUrl`. New error codes: `already_answered` (409), `ring_not_active` (409), `device_revoked` (409), `not_eligible` (403), `webrtc_unavailable` (503). Status: IMPLEMENTED (RTC-01 to RTC-03), not yet run against a live server.
+
+### Not in release 0.7.0
+
+These routes are **not registered** and answer 404, so nothing mocks them: other live call controls beyond answer, reject and rejoin; the `ai_agent` and `ivr` modes (Phase 10); `/v1/integrations/meta/provision` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
 
 ## Limits
 
@@ -143,6 +161,11 @@ These routes are **not registered** and answer 404, so nothing mocks them: `/v1/
 | `webhooks:manage` | The application's webhook endpoints |
 | `usage:read` | Usage and channel limits |
 | `events:read` | The WebSocket event stream |
+| `ivr:manage` | The application's IVR flows (Phase 10) |
+| `ai:manage` | The application's AI agents and translators (Phase 10) |
+| `ai:control` | Start and stop AI and translation on the application's calls (Phase 10) |
+| `transcripts:read` | Transcripts and AI summaries of the application's calls; also needs the application's AI policy (Phase 10) |
+| `numbers:route` | Route the application's allocated numbers to its IVR flows or AI agents (Phase 10) |
 
 ## Errors
 
@@ -161,8 +184,11 @@ These routes are **not registered** and answer 404, so nothing mocks them: `/v1/
 | 409 | `voice_account_not_ready`, `voice_account_disabled`, `call_state_changed`, `endpoint_offline`, `outbound_blocked`, `extension_range_missing`, `idempotency_in_progress`, `in_use` | State conflicts |
 | 413 | `payload_too_large` | Body over 64 KiB |
 | 422 | `validation_failed` (`fields[]`), `idempotency_key_reused`, `mode_not_supported` | |
-| 429 | `rate_limited`, `call_rate_limited`, `concurrency_limit`, `quota_exceeded` (`quota`) | Respect `Retry-After` when present |
-| 503 | `runtime_unavailable` | The telephony runtime is not connected |
+| 422 | Phase 10: `graph_invalid` (`issues[]`), `prompt_missing` (`missing[]`), `target_not_allowed`, `capability_not_supported`, `audio_invalid` | IVR and AI validation |
+| 409 | Phase 10: `draft_conflict`, `flow_not_published`, `mode_conflict`, `ai_disabled`, `compliance_ack_required`, `provider_key_missing` (BLOCKED), `provider_disabled`, `transcript_not_available` | State conflicts |
+| 403 | Phase 10: `provider_not_allowed` | The application's policy does not allow the provider |
+| 429 | `rate_limited`, `call_rate_limited`, `concurrency_limit`, `quota_exceeded` (`quota`), Phase 10: `ai_capacity`, `ai_budget_exceeded` | Respect `Retry-After` when present |
+| 503 | `runtime_unavailable`, Phase 10: `media_unavailable` | The telephony runtime or the AI media engine is not available |
 
 Every response carries `X-Request-Id`. Quote it when reporting a problem.
 
@@ -245,6 +271,66 @@ Owner session (cookie) and the CSRF header on every change. All changes are audi
 
 The panel (Applications → tabs, API reference page) is the client of these routes.
 
+## IVR, AI and translation routes (Phase 10)
+
+The panel uses the owner routes below. They are IN PROGRESS: implemented by the API builders in the `phase10` branch and listed here from the design contract; confirm against `/v1/openapi.json` and the OpenAPI drift test after integration. Every change is audited. "SU" means a fresh verification (step-up) is required.
+
+### Owner routes (`/admin/v1`)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET, POST | `/ivr/flows` | list (`q, archived, appId, cursor, limit`), create `{name, languages, defaultLanguage, appId?, tenantId?}` |
+| GET, PATCH | `/ivr/flows/:id` | detail with graph, issues and versions; rename |
+| PUT | `/ivr/flows/:id/draft` | `{graph, draftRev}`; `409 draft_conflict` |
+| POST | `/ivr/flows/:id/validate` | `{graph?}` returns `{issues}` |
+| POST | `/ivr/flows/:id/publish`, `/rollback` | `{draftRev, note?}` / `{version}`; SU when the flow has an external transfer; `422 graph_invalid`, `422 prompt_missing` |
+| POST | `/ivr/flows/:id/archive`, `/unarchive` | `409 in_use` while a number or an agent still points to the flow |
+| GET | `/ivr/flows/:id/versions`, `/versions/:v`, `/export?version=draft\|N` | |
+| POST | `/ivr/flows/import`, `/ivr/flows/:id/simulate`, `/ivr/flows/:id/test-call` | simulate makes no call; test call rings an owner endpoint |
+| GET | `/ivr/runs`, `/ivr/runs/:sessionId` | |
+| GET, PUT | `/ivr/settings` | PUT SU |
+| GET, POST | `/voice-prompts` | `ownerKind, ownerId` filter; create `{ownerKind, ownerId, key, lang, text?}` |
+| PATCH, DELETE | `/voice-prompts/:id` | |
+| PUT | `/voice-prompts/:id/audio` | raw `audio/wav`, at most 6 MB; `415`, `413`, `422 audio_invalid` |
+| GET | `/voice-prompts/:id/audio` | `audio/wav` preview |
+| POST | `/voice-prompts/:id/synthesize` | `{providerId, voice?, model?}`; `409 provider_key_missing` |
+| GET, PUT, DELETE | `/did-routes`, `/did-routes/:did` | route a number to a flow or agent (`:did` URL-encoded) |
+| GET | `/ai/overview`, `/ai/provider-kinds` | status, blockers, compliance text |
+| GET, PUT | `/ai/settings` | PUT SU when enabling, raising limits or changing transcription |
+| POST | `/ai/compliance/acknowledge` | `{version}`, SU |
+| POST | `/ai/media/self-test` | at most once a minute; `503` when ARI is down |
+| GET, POST, PATCH, DELETE | `/ai/providers`, `/ai/providers/:id` | DELETE SU, `409 in_use` |
+| PUT, DELETE | `/ai/providers/:id/key` | `{apiKey}` 8-400 characters; SU; never echoed |
+| POST | `/ai/providers/:id/test` | `{deep?}`; at most 6 per minute |
+| GET, POST, PATCH | `/ai/agents`, `/ai/agents/:id` | `kind` is `voice_agent` or `translator` |
+| PUT | `/ai/agents/:id/draft` | `{config, draftRev}` |
+| POST | `/ai/agents/:id/validate`, `/publish`, `/rollback`, `/archive`, `/unarchive`, `/test-call` | publish SU when the handover target is external |
+| GET | `/ai/sessions`, `/ai/translation-sessions`, `/ai/usage`, `/ai/jobs` | usage: `from, to, groupBy` |
+| GET, DELETE | `/ai/transcripts/:id` | SU, audited |
+| POST | `/calls/:id/ai/start`, `/ai/stop`, `/translation/start`, `/translation/stop` | `409 mode_conflict` |
+| GET | `/calls/:id/transcripts` | SU; without segments |
+| POST | `/calls/:id/transcribe` | `{providerId?}` |
+| GET, PUT | `/applications/:id/ai-policy` | PUT SU |
+
+Phase 7 hold, transfer, merge and add-participant answer `409 mode_conflict` while the call is in IVR, AI agent or translation mode. Call views gain `mode` (`human`, `ivr`, `ai_agent`, `translation`).
+
+### Application routes (`/v1`)
+
+| operationId | Method and path | Scope | Idempotent |
+|---|---|---|---|
+| `listIvrFlows` | GET `/v1/ivr/flows` | `ivr:manage` | |
+| `createIvrFlow` | POST `/v1/ivr/flows` | `ivr:manage` | yes |
+| `getIvrFlow` | GET `/v1/ivr/flows/:id` | `ivr:manage` | |
+| `updateIvrFlowDraft` | PATCH `/v1/ivr/flows/:id/draft` | `ivr:manage` | |
+| `publishIvrFlow`, `rollbackIvrFlow` | POST `/v1/ivr/flows/:id/publish`, `/rollback` | `ivr:manage` | yes |
+| `listDidRoutes` | GET `/v1/did-routes` | `numbers:read` | |
+| `setDidRoute` | POST `/v1/did-routes` | `numbers:route` | yes |
+| `listAiAgents`, `createAiAgent`, `getAiAgent`, `updateAiAgentDraft`, `publishAiAgent` | `/v1/ai/agents...` | `ai:manage` | writes yes |
+| `startCallAi`, `stopCallAi`, `startCallTranslation`, `stopCallTranslation` | POST `/v1/calls/:id/ai/start`, `/ai/stop`, `/translation/start`, `/translation/stop` | `ai:control` | yes |
+| `getCallTranscript` | GET `/v1/calls/:id/transcript` | `transcripts:read` | |
+| `createCall` (extended) | POST `/v1/calls` with `mode: "ai_agent"`, `aiAgentId`, `language?` | `calls:write` | yes |
+
+Rules for applications: IVR flows made over `/v1` use text prompts only (`prompts: [{key, lang, text}]`, spoken by an allowed provider at publish; there is no binary upload), may not use external transfers, and may route only numbers allocated to the application. Another application's ids answer 404. `mode: "ai_agent"` needs the application's `outbound_ai_allowed` and an allowed agent. `getCallTranscript` also needs `transcripts_access` in the AI policy.
 ## Phase 12 additions to `/v1`
 
 New scopes (never part of the default scopes; grant them per application):

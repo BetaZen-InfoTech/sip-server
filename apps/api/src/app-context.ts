@@ -13,12 +13,19 @@ import { WebhookService } from './apps/webhook.service';
 import { createBillingModule, type BillingModule } from './billing';
 import { createOpsModule, type OpsModule, type S3Transport, type HttpsGetFn } from './ops';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
+import { DeviceService } from './rtc/device.service';
+import { IceService, type IceServiceOptions } from './rtc/ice.service';
+import { PushService, type PushServiceOptions } from './rtc/push/push.service';
+import { RingService } from './rtc/ring.service';
 import type { AppConfig } from './config';
 import { MongoStore, type Store } from './database/mongo';
 import type { DnsTransport, ResolverSpec } from './domains/dns-check';
 import { DomainService } from './domains/domain.service';
 import { createEventsModule, type EventsModule } from './events';
 import { JobService } from './jobs/job.service';
+import { createAiModule, type AiModuleImpl } from './ai/ai.module';
+import type { AiModuleOptions } from './ai/contracts';
+import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { createMonitoringModule, type MonitoringModule } from './monitoring';
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
@@ -53,6 +60,15 @@ export interface AppContext {
   usage: UsageService;
   callRequests: CallRequestService;
   provisioning: ProvisioningApplier;
+  /** Phase 9: WebRTC media (TURN credentials, WSS), push delivery, devices and ring sessions. */
+  rtc: IceService;
+  push: PushService;
+  devices: DeviceService;
+  ring: RingService;
+  /** Phase 10: IVR flows, prompts, DID routes and the voice orchestrator. */
+  voice: VoiceModule;
+  /** Phase 10: AI providers, agents, call modes, transcripts and budgets. */
+  ai: AiModuleImpl;
   /** Phase 12: metrics, alerts and SMTP; usage rating, ledger and usage statements. */
   monitoring: MonitoringModule;
   billing: BillingModule;
@@ -108,6 +124,12 @@ export interface AppContextOptions {
   events?: EventsOptions;
   /** Tests: automatic apply timing. */
   provisioning?: { debounceMs?: number; retryMs?: number; maxRetries?: number };
+  /** Tests: WebRTC probe targets and push provider endpoints. */
+  rtc?: IceServiceOptions;
+  push?: PushServiceOptions;
+  /** Phase 10 tests: prompt directory, AI provider origins and media/jobs timing. */
+  voice?: { promptsDir?: string };
+  ai?: AiModuleOptions;
   /** Tests: Phase 12 overrides. */
   phase12?: { alertMailer?: AlertMailer; procRoot?: string; metricsPort?: number; s3?: S3Transport; httpsGet?: HttpsGetFn; opsStatusDir?: string; backupsDir?: string; releaseKeyFile?: string };
 }
@@ -173,7 +195,20 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
     ...opts.provisioning,
   });
   tenancy.useProvisioning(provisioning);
-  runtime.attach({ sink: events.router, ownership: tenancy });
+  // Phase 9: rtc -> push -> devices -> ring -> runtime hook.
+  const rtc = new IceService({ store, audit, jobs, now, runtimeEnvFile: config.BETAZEN_RUNTIME_ENV_FILE }, opts.rtc);
+  rtc.registerJobHooks(jobs);
+  const push = new PushService({ store, vault, audit, now }, opts.push);
+  policies.usePush(push);
+  const devices = new DeviceService({ store, vault, audit, keyring, tenancy, policies, now });
+  const ring = new RingService({ store, audit, now, tenancy, policies, devices, rtc, push, runtime: () => runtime, log: warn });
+  tenancy.useRtc({ rtc, devices, push });
+  // Phase 10: voice control and the AI module (the orchestrator is built first because the AI modes call back into it).
+  const voice = createVoiceModule({ store, audit, now, promptsDir: opts.voice?.promptsDir ?? config.BETAZEN_PROMPTS_DIR, sip, runtime, log: warn });
+  const ai = createAiModule({ store, vault, audit, now, runtime, voiceHost: voice.host, prompts: voice.prompts, orchestrator: voice.orchestrator, bus: events.bus, options: opts.ai });
+  voice.useAi(ai);
+  callRequests.useAiOutbound(ai.outboundHook);
+  runtime.attach({ sink: events.router, ownership: tenancy, ring, voice: voice.orchestrator });
   // Also runs when a successful apply is only discovered later (reconciliation), so voice accounts become active either way.
   sip.addApplyListener((job) => tenancy.onApplySucceeded(job));
   // Phase 12: billing first (no dependencies on the others), then monitoring, which reads everything through the database.
@@ -182,7 +217,7 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
   const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, monitoring, billing, ops, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, now };
 }
 
 /** What a successful job changes in the recorded state. */

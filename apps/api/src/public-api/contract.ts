@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { SCOPES, type Scope } from '../apps/catalog';
 import { CallMetadata, CreateCallInput, HangupCallInput } from '../apps/call-requests.service';
+import { AI_ROUTES } from './routes-ai'; // Phase 10
+import { IVR_ROUTES } from './routes-ivr'; // Phase 10
 import { CreateVoiceAccountInput, UpdateVoiceAccountInput } from '../apps/tenancy.service';
+import { RegisterDeviceInput, UpdateDeviceTokenInput } from '../rtc/device.service';
+import { AnswerCallInput, RejectCallInput } from '../rtc/ring-model';
+import { IceServerModel, WEBRTC_ROUTES } from '../rtc/rtc-contract';
 import { BILLING_ROUTES } from './billing-contract';
 import { COMPLIANCE_ROUTES } from './compliance-contract';
 
@@ -42,6 +47,27 @@ export const ERROR_CODES = [
   'concurrency_limit',
   'quota_exceeded',
   'runtime_unavailable',
+  'already_answered',
+  'ring_not_active',
+  'device_revoked',
+  'not_eligible',
+  'webrtc_unavailable',
+  // Phase 10
+  'graph_invalid',
+  'draft_conflict',
+  'flow_not_published',
+  'prompt_missing',
+  'target_not_allowed',
+  'ai_disabled',
+  'ai_budget_exceeded',
+  'ai_capacity',
+  'mode_conflict',
+  'capability_not_supported',
+  'provider_key_missing',
+  'provider_not_allowed',
+  'compliance_ack_required',
+  'transcript_not_available',
+  'media_unavailable',
   'destination_opted_out',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -53,6 +79,7 @@ export const ListQuery = z.object({ cursor: z.string().max(400).optional(), limi
 export type ListQuery = z.infer<typeof ListQuery>;
 
 export const ListVoiceAccountsQuery = ListQuery.extend({ tenantId: z.string().uuid().optional(), state: z.enum(['pending_apply', 'active', 'disabled']).optional() });
+export const ListDevicesQuery = ListQuery.extend({ voiceAccountId: z.string().uuid().optional(), state: z.enum(['active', 'revoked']).optional() });
 export const ListDidsQuery = ListQuery.extend({ tenantId: z.string().uuid().optional() });
 const isoDate = z.string().datetime({ offset: true });
 export const ListCallsQuery = ListQuery.extend({
@@ -85,6 +112,8 @@ export const VoiceAccountModel = z
     credentialsPending: z.boolean(),
     enabled: z.boolean(),
     sip: z.object({ username: z.string(), extension: z.string() }),
+    webrtc: z.boolean().describe('The endpoint speaks WebRTC (DTLS-SRTP, ICE) over WSS.'),
+    incomingMode: z.enum(['sip', 'claim']).describe('`sip` rings the account\'s SIP contacts; `claim` offers incoming calls to devices (see answerCall).'),
     outbound: z.object({ callerId: z.string(), allowedPrefixes: z.array(z.string()) }).nullable(),
     createdAt: stamp,
     updatedAt: stamp,
@@ -100,6 +129,7 @@ export const VoiceAccountCreatedModel = z
       domain: z.string().nullable(),
       port: z.number().int(),
       transports: z.array(z.string()),
+      wssUrl: z.string().nullable().describe('WebSocket URL for WebRTC clients; null when the account is not WebRTC or WebRTC is not available.'),
     }),
     notice: z.string(),
     secretRedacted: z.boolean().optional(),
@@ -168,6 +198,16 @@ export const MeModel = z
       requestsPerMinute: z.number().int(),
       allowOutbound: z.boolean(),
       allowedPrefixes: z.array(z.string()),
+      ring: z.object({
+        enabled: z.boolean(),
+        ringTimeoutSec: z.number().int(),
+        joinTimeoutSec: z.number().int(),
+        reconnectSec: z.number().int(),
+        fallback: z.enum(['none', 'sip']),
+        directPush: z.boolean(),
+        pushTargets: z.enum(['voice_account', 'tenant']),
+        maxDevicesPerVoiceAccount: z.number().int(),
+      }),
     }),
   })
   .meta({ id: 'Me' });
@@ -182,9 +222,54 @@ export const ChannelsUsageModel = z
   })
   .meta({ id: 'ChannelsUsage' });
 
+export const DeviceModel = z
+  .object({
+    id: uuid,
+    voiceAccountId: uuid,
+    tenantId: uuid,
+    installationId: z.string(),
+    platform: z.enum(['android', 'ios', 'web']),
+    label: z.string().nullable(),
+    appVersion: z.string().nullable(),
+    push: z.object({ kind: z.enum(['fcm', 'apns_voip', 'none']), environment: z.enum(['sandbox', 'production']).nullable(), tokenSuffix: z.string().nullable() }),
+    state: z.enum(['active', 'revoked']),
+    revokedAt: stamp.nullable(),
+    lastSeenAt: stamp,
+    createdAt: stamp,
+    updatedAt: stamp,
+  })
+  .meta({ id: 'Device', description: 'A phone or browser of a voice account. The push token is stored encrypted and only its last characters are shown.' });
+
+export const MediaSessionModel = z
+  .object({
+    callId: uuid,
+    state: z.enum(['claimed', 'connected', 'reconnecting']),
+    join: z.object({ token: z.string(), header: z.literal('X-BZ-Join'), extension: z.literal('bzjoin'), expiresAt: stamp }),
+    sip: z.object({ wssUrl: z.string().nullable(), domain: z.string(), username: z.string(), extension: z.string(), certificateTrusted: z.boolean() }),
+    iceServers: z.array(IceServerModel),
+    iceTransportPolicy: z.enum(['all', 'relay']),
+    credentialsExpireAt: stamp,
+  })
+  .meta({ id: 'MediaSession', description: 'For the claiming device only. `join.token` is single use and expires at `join.expiresAt`; never log or store it. The device sends a SIP INVITE to `extension` with the header `header: <token>`.' });
+
+export const RingSessionModel = z
+  .object({
+    callId: uuid,
+    state: z.enum(['ringing', 'claimed', 'connected', 'reconnecting', 'completed', 'missed', 'cancelled', 'fallback', 'failed']),
+    endCause: z.string().nullable(),
+    offeredAt: stamp,
+    expiresAt: stamp,
+    targetVoiceAccountId: uuid,
+    claim: z.object({ voiceAccountId: uuid, deviceId: uuid.nullable(), claimedAt: stamp }).nullable(),
+    joinExpiresAt: stamp.nullable(),
+    connectedAt: stamp.nullable(),
+    reconnectDeadline: stamp.nullable(),
+  })
+  .meta({ id: 'RingSession', description: 'The offer of an incoming call to the application\'s devices.' });
+
 export const WebhookListModel = z.object({ webhooks: z.array(z.object({ id: uuid, url: z.string(), events: z.array(z.string()), enabled: z.boolean() })) });
 
-export { CallMetadata, CreateCallInput, CreateVoiceAccountInput, HangupCallInput, UpdateVoiceAccountInput };
+export { AnswerCallInput, CallMetadata, CreateCallInput, CreateVoiceAccountInput, HangupCallInput, RegisterDeviceInput, RejectCallInput, UpdateDeviceTokenInput, UpdateVoiceAccountInput };
 export const EmptyBody = z.object({}).strict();
 export const OkModel = z.object({ ok: z.literal(true) });
 export const CreatedCallModel = z.object({ callId: uuid, status: z.literal('originating') });
@@ -498,11 +583,134 @@ export const ROUTES: readonly RouteSpec[] = [
     errors: COMMON,
     idempotent: false,
   },
+  ...WEBRTC_ROUTES,
+  {
+    operationId: 'registerDevice',
+    method: 'post',
+    path: 'devices/register',
+    scope: 'devices:write',
+    summary: 'Register (or update) a phone or browser of a voice account',
+    description:
+      '`installationId` is stable per app installation: registering it again updates the device (and may move it to another voice account of the application). The push token is stored encrypted and never returned.',
+    tag: 'Devices',
+    body: RegisterDeviceInput,
+    response: { status: 200, schema: z.object({ device: DeviceModel, created: z.boolean() }) },
+    errors: [...COMMON, 'validation_failed', 'not_found', 'tenant_disabled', 'tenant_not_mapped', 'quota_exceeded', 'conflict', 'idempotency_key_reused', 'idempotency_in_progress'],
+    idempotent: true,
+  },
+  {
+    operationId: 'listDevices',
+    method: 'get',
+    path: 'devices',
+    scope: 'devices:write',
+    summary: 'List the application\'s devices',
+    tag: 'Devices',
+    query: ListDevicesQuery,
+    response: { status: 200, schema: page(DeviceModel) },
+    errors: [...COMMON, 'validation_failed'],
+    idempotent: false,
+  },
+  {
+    operationId: 'getDevice',
+    method: 'get',
+    path: 'devices/:id',
+    scope: 'devices:write',
+    summary: 'Get one device',
+    tag: 'Devices',
+    params: IdParam,
+    response: { status: 200, schema: DeviceModel },
+    errors: [...COMMON, 'not_found'],
+    idempotent: false,
+  },
+  {
+    operationId: 'updateDeviceToken',
+    method: 'post',
+    path: 'devices/:id/token',
+    scope: 'devices:write',
+    summary: 'Replace the push token of a device',
+    tag: 'Devices',
+    params: IdParam,
+    body: UpdateDeviceTokenInput,
+    response: { status: 200, schema: DeviceModel },
+    errors: [...COMMON, 'not_found', 'validation_failed', 'device_revoked', 'idempotency_key_reused', 'idempotency_in_progress'],
+    idempotent: true,
+  },
+  {
+    operationId: 'revokeDevice',
+    method: 'post',
+    path: 'devices/:id/revoke',
+    scope: 'devices:write',
+    summary: 'Revoke a device (logout)',
+    description: 'The push token is deleted at once and the device can no longer answer calls. Revoking twice is fine.',
+    tag: 'Devices',
+    params: IdParam,
+    body: EmptyBody,
+    response: { status: 200, schema: DeviceModel },
+    errors: [...COMMON, 'not_found', 'idempotency_key_reused', 'idempotency_in_progress'],
+    idempotent: true,
+  },
+  {
+    operationId: 'answerCall',
+    method: 'post',
+    path: 'calls/:id/answer',
+    scope: 'calls:control',
+    summary: 'Answer an incoming call offered to the application (first answer wins)',
+    description:
+      'Only for calls of voice accounts in `claim` mode. Exactly one claim wins: the others get 409 `already_answered`. The winner receives a single-use join token and (when WebRTC is available) TURN credentials. Repeating the request as the same claimant before the device joined returns a new token and invalidates the old one. The response contains secrets: it is never stored by idempotency and must not be logged.',
+    tag: 'Calls',
+    params: IdParam,
+    body: AnswerCallInput,
+    response: { status: 200, schema: MediaSessionModel },
+    errors: [...COMMON, 'validation_failed', 'not_found', 'tenant_disabled', 'tenant_not_mapped', 'voice_account_disabled', 'voice_account_not_ready', 'not_eligible', 'device_revoked', 'already_answered', 'ring_not_active', 'runtime_unavailable'],
+    idempotent: false,
+  },
+  {
+    operationId: 'rejectCall',
+    method: 'post',
+    path: 'calls/:id/reject',
+    scope: 'calls:control',
+    summary: 'Decline an incoming call offered to the application',
+    description: 'Ends the offer: the call is dialled to the voice account\'s SIP contacts when the owner enabled the `sip` fallback, otherwise the caller hears busy or rejected.',
+    tag: 'Calls',
+    params: IdParam,
+    body: RejectCallInput,
+    response: { status: 200, schema: OkModel },
+    errors: [...COMMON, 'validation_failed', 'not_found', 'already_answered', 'ring_not_active', 'runtime_unavailable', 'idempotency_key_reused', 'idempotency_in_progress'],
+    idempotent: true,
+  },
+  {
+    operationId: 'rejoinCall',
+    method: 'post',
+    path: 'calls/:id/rejoin',
+    scope: 'calls:control',
+    summary: 'Get a new join token after the answering device lost its connection',
+    description: 'Only the voice account that answered may rejoin, at most 5 times per call, and only while the call is connected or reconnecting. The new connection replaces the old one. The response contains secrets: never stored, never logged.',
+    tag: 'Calls',
+    params: IdParam,
+    body: AnswerCallInput,
+    response: { status: 200, schema: MediaSessionModel },
+    errors: [...COMMON, 'validation_failed', 'not_found', 'not_eligible', 'device_revoked', 'ring_not_active', 'already_answered', 'conflict', 'runtime_unavailable'],
+    idempotent: false,
+  },
+  {
+    operationId: 'getCallRing',
+    method: 'get',
+    path: 'calls/:id/ring',
+    scope: 'calls:read',
+    summary: 'The ring session of an incoming call',
+    tag: 'Calls',
+    params: IdParam,
+    response: { status: 200, schema: RingSessionModel },
+    errors: [...COMMON, 'not_found'],
+    idempotent: false,
+  },
+  // Phase 10
+  ...IVR_ROUTES,
+  ...AI_ROUTES,
   // Phase 12: usage charges and statements (billing:read).
   ...BILLING_ROUTES,
   ...COMPLIANCE_ROUTES,
 ];
-
 
 const BY_ID = new Map<string, RouteSpec>(ROUTES.map((r) => [r.operationId, r]));
 export function routeSpec(operationId: string): RouteSpec {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
+import type { AiOutboundHook } from '../ai/contracts';
 import { CALL_ERROR_STATUS, CallError, FINAL_STATES, INTERNAL_EXT_RE, isFinal, type CallSessionDoc } from '../telephony/call-model';
 import type { RequestMeta, ApplicationDoc } from './application.service';
 import { toPublicCallView, type EventBus, type OptOutChecker, type OwnedSessionFields, type PublicCallView } from './contracts';
@@ -55,10 +56,15 @@ export const CreateCallInput = z
       .string()
       .trim()
       .refine((v) => INTERNAL_EXT_RE.test(v) || E164_PLUS.test(v), 'an internal extension (3-6 digits) or an E.164 number with a leading +'),
-    mode: z.literal('agent_first').optional(),
+    mode: z.enum(['agent_first', 'ai_agent']).optional(),
+    /** Phase 10: with mode `ai_agent` the destination is called by the AI agent instead of ringing the voice account first. */
+    aiAgentId: z.string().uuid().optional(),
+    language: z.string().regex(/^[a-z]{2,3}(-[A-Z]{2})?$/).optional(),
     metadata: CallMetadata.optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => (v.mode === 'ai_agent') === (v.aiAgentId !== undefined), { message: 'aiAgentId is required with mode ai_agent, and only then', path: ['aiAgentId'] })
+  .refine((v) => v.language === undefined || v.mode === 'ai_agent', { message: 'language applies only to mode ai_agent', path: ['language'] });
 export type CreateCallInput = z.infer<typeof CreateCallInput>;
 
 export const HangupCallInput = z.object({ reason: z.enum(['normal', 'busy', 'rejected']).optional() }).strict();
@@ -145,6 +151,13 @@ export class CallRequestService {
     this.optOut = checker;
   }
 
+  private aiHook: AiOutboundHook | null = null;
+
+  /** Phase 10: installs the AI outbound hook (mode `ai_agent`). Without it that mode answers `mode_not_supported`. */
+  useAiOutbound(hook: AiOutboundHook): void {
+    this.aiHook = hook;
+  }
+
   private async outboundBlocked(): Promise<boolean> {
     const s = await this.store.col<{ _id: string; value: unknown }>('server_settings').findOne({ _id: 'calls.outbound_blocked' });
     return s?.value === true;
@@ -187,6 +200,10 @@ export class CallRequestService {
     }
 
     const internal = INTERNAL_EXT_RE.test(input.destination);
+    if (input.mode === 'ai_agent') {
+      if (!this.aiHook) throw new TenancyError(422, 'mode_not_supported', 'AI calls are not available on this server');
+      if (internal) throw new TenancyError(422, 'validation_failed', 'an AI agent calls external numbers only', { fields: [{ path: 'destination', message: 'use an E.164 number' }] });
+    }
     if (internal) {
       const target = await this.tenancy.accountByExtension(app._id, input.destination);
       if (!target) throw new TenancyError(403, 'destination_not_allowed', 'the destination is not a voice account of this application');
@@ -231,12 +248,20 @@ export class CallRequestService {
 
     try {
       // The session id is pre-assigned: it becomes the call_sessions _id when the channel enters Stasis.
-      await this.runtime().originate(ep._id, input.destination, app._id, meta, { actorType: 'application', sessionId: request._id });
+      if (input.mode === 'ai_agent' && this.aiHook) {
+        await this.aiHook({ appId: app._id, tenantId: account.tenant_id, voiceAccountId: account._id, endpointId: ep._id, destination: input.destination, agentId: input.aiAgentId!, language: input.language, sessionId: request._id, metadata: input.metadata ?? null, actor: { type: 'application', id: app._id, appId: app._id } });
+      } else await this.runtime().originate(ep._id, input.destination, app._id, meta, { actorType: 'application', sessionId: request._id });
     } catch (err) {
       await this.requests().updateOne({ _id: request._id, state: 'originating' }, { $set: { state: 'failed', ended_at: this.now(), fail_reason: 'runtime_error' } });
       this.usage.recordOriginate(app._id, 'failed');
       if (err instanceof CallError) {
         const te = new TenancyError(CALL_ERROR_STATUS[err.code], err.code, err.message);
+        this.countedFailed.add(te);
+        throw te;
+      }
+      const ai = err as { name?: string; code?: string; status?: number };
+      if (ai && (ai.name === 'AiError' || ai.name === 'VoiceError') && typeof ai.code === 'string' && typeof ai.status === 'number') {
+        const te = new TenancyError(ai.status, ai.code as never, (err as Error).message);
         this.countedFailed.add(te);
         throw te;
       }

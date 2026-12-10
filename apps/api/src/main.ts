@@ -42,6 +42,8 @@ async function bootstrap() {
 
   if (callRuntimeEnabled(config)) {
     ctx.calls.start();
+    ctx.voice.start(); // Phase 10
+    ctx.ai.start();
     ctx.cdr.start();
     ctx.recordings.startSweeper();
     log.log('call runtime started (Stasis application bz-calls)');
@@ -59,6 +61,8 @@ async function bootstrap() {
     await ctx.billing.stop().catch(() => undefined);
     await ctx.ops.stop().catch(() => undefined);
     ctx.provisioning.stop();
+    await ctx.ai.stop().catch(() => undefined); // Phase 10
+    ctx.voice.stop();
     await ctx.calls.stop();
     ctx.cdr.stop();
     ctx.recordings.stopSweeper();

@@ -89,6 +89,9 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `call.created` | emitted | An outbound or internal call is created |
 | `call.ringing` | emitted | The call starts ringing |
 | `call.answered` | emitted | The call is answered |
+| `call.claimed` | emitted (0.7.0) | A device claimed a ringing call (`claim`: voiceAccountId, deviceId, joinExpiresAt; never the token) |
+| `call.ring_cancelled` | emitted (0.7.0) | Ringing stopped: `ring.reason` is `answered_elsewhere`, `caller_hangup`, `timeout`, `rejected` or `join_timeout`; `ring.fallback` is `sip` when the SIP phone is rung next |
+| `call.reconnecting`, `call.reconnected` | emitted (0.7.0) | The answering device lost its connection (`reconnect.deadline`), then rejoined |
 | `call.held`, `call.resumed` | emitted | A leg is put on hold or resumed (`legId` in `data`) |
 | `call.transferred` | emitted | A transfer completes |
 | `call.merged` | emitted | Two calls are merged (`mergedWith` only when both are yours) |
@@ -99,13 +102,17 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `recording.started`, `recording.completed` | emitted | A recording starts, or finishes (`recordingId`, `durationSeconds`) |
 | `channel.limit.reached` | emitted | A call is refused for capacity or call rate, or your concurrency policy is hit |
 | `webhook.test` | emitted | **Send test** in the panel (marked `synthetic`, shown as "test") |
-| `transcript.ready`, `summary.ready` | not emitted yet | Call intelligence (later phase) |
-| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | not emitted yet | Phase 10 |
+| `transcript.ready`, `summary.ready` | Phase 10 (IN PROGRESS) | A transcript or an AI summary is ready (see below) |
+| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | Phase 10 (IN PROGRESS) | An AI agent or a translation session starts or ends (see below) |
 | `trunk.status.changed` | not emitted yet | Later phase |
 
 `data` for call events is the app-safe call view: `id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata`. It never contains trunk names, SIP Call-IDs, channel or bridge ids, or another application's data. Events go only to the application that owns the call (inbound calls through a number allocated to it, calls from or to its voice accounts, and calls it originated). Each runtime event is published at most once (a deduplication key per call and event).
 
-A call handed over by the incoming-call flow continues in later phases: push notification and the native call screen (Phase 9). In 0.6.0 the flow ends at the webhook.
+### Incoming calls for devices (release 0.7.0)
+
+For a voice account in `claim` mode, `call.ringing` carries `data.ring = { mode: "claim", expiresAt, targetVoiceAccountId, answerPath }`. That is your signal to notify the employee's devices. `call.ringing` without `ring` keeps the 0.6 meaning (the callee's SIP phone is ringing).
+
+Order for a normal claimed call: `call.incoming` then `call.ringing` then `call.claimed` then `call.ring_cancelled` (`answered_elsewhere`, so other devices stop) then `call.answered` then later `call.completed`. A caller who hangs up while ringing gives `call.ring_cancelled` (`caller_hangup`) and `call.missed`. Final events carry `ring: { state, endCause }` when a ring session existed. Dedupe on `eventId`; on devices, dedupe pushes on `callId`. Envelope v1 and signature v1 are unchanged. Webhook endpoints created before 0.7.0 receive the four new events only after you subscribe them. Guide: [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md).
 
 ## Realtime stream
 
@@ -135,3 +142,18 @@ The same envelopes are available over a WebSocket, `GET /v1/events` (scope `even
 ## Testing
 
 **Send test** publishes a signed `webhook.test` event through the same outbox as real events (it takes a real sequence number and is marked `synthetic`), delivers it at once and shows the HTTP status and duration. A 2xx moves the application from *configured* to *tested*. If the test fails it keeps retrying like any event. The **Delivery log** (per webhook) and the **Deliveries** tab (all dispatches, with state, attempts, next attempt, last HTTP status, the stored event, replay) show every attempt, including blocked ones.
+
+## Phase 10 events (IVR, AI, translation)
+
+These events are mapped from the call runtime by the AI builder and are IN PROGRESS until the integration run. `data` is the app-safe call view plus the fields below. The deduplication key is `<callId>:<sequence>`. **Transcript text is never sent in a webhook**: fetch it with the `transcripts:read` scope (and the application's AI policy).
+
+| Event | Extra `data` fields |
+|---|---|
+| `ai.started` | `aiSessionId`, `agentId`, `agentVersion`, `origin` (`ivr`, `did_route`, `api`, `owner`, `outbound`) |
+| `ai.completed` | `aiSessionId`, `endReason`, `handover` (`{targetKind, result}` or null), `usage` (`audioInMs`, `audioOutMs`) |
+| `translation.started` | `translationSessionId`, `languages` (`agent`, `party`) |
+| `translation.completed` | `translationSessionId`, `endReason` |
+| `transcript.ready` | `transcriptId`, `source`, `aiGenerated` (always true), `segmentCount` |
+| `summary.ready` | `summaryId`, `transcriptId`, `aiGenerated` (always true) |
+
+Call views gain `mode` (`human`, `ivr`, `ai_agent`, `translation`). An IVR call is an ordinary call: `call.incoming`, `call.answered` and `call.completed` are emitted as for any call.

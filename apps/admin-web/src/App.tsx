@@ -3,6 +3,9 @@ import { api, onAuthLost, type AuthState } from './api';
 import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
 import { ApiReference } from './pages/ApiReference';
+import { AiAgents } from './pages/AiAgents';
+import { AiProviders } from './pages/AiProviders';
+import { AiSessions } from './pages/AiSessions';
 import { Applications } from './pages/Applications';
 import { Alerts } from './pages/Alerts';
 import { Audit } from './pages/Audit';
@@ -12,6 +15,7 @@ import { Calls } from './pages/Calls';
 import { Compliance } from './pages/Compliance';
 import { Domains } from './pages/Domains';
 import { Guides } from './pages/Guides';
+import { Ivr } from './pages/Ivr';
 import { Jobs } from './pages/Jobs';
 import { Monitoring } from './pages/Monitoring';
 import { Overview } from './pages/Overview';
@@ -20,8 +24,10 @@ import { Security } from './pages/Security';
 import { Sessions } from './pages/Sessions';
 import { Setup } from './pages/Setup';
 import { Sip } from './pages/Sip';
+import { Translation } from './pages/Translation';
 import { Updates } from './pages/Updates';
 import { StepUpProvider } from './StepUp';
+import { WebRtc } from './pages/WebRtc';
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
 const PAGES = [
@@ -30,6 +36,11 @@ const PAGES = [
   { id: 'domains', label: 'Domains & SSL' },
   { id: 'sip', label: 'SIP' },
   { id: 'calls', label: 'Calls' },
+  { id: 'ivr', label: 'IVR' },
+  { id: 'ai-providers', label: 'AI providers' },
+  { id: 'ai-agents', label: 'AI agents' },
+  { id: 'translation', label: 'Translation' },
+  { id: 'ai-sessions', label: 'AI sessions & usage' },
   { id: 'monitoring', label: 'Monitoring' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'billing', label: 'Billing' },
@@ -38,6 +49,7 @@ const PAGES = [
   { id: 'recovery', label: 'Recovery Center' },
   { id: 'compliance', label: 'Compliance' },
   { id: 'applications', label: 'Applications' },
+  { id: 'webrtc', label: 'WebRTC & Devices' },
   { id: 'api', label: 'API reference' },
   { id: 'guides', label: 'Integration guides' },
   { id: 'jobs', label: 'Jobs' },
@@ -195,6 +207,11 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'domains' && <Domains />}
           {page === 'sip' && <Sip />}
           {page === 'calls' && <Calls />}
+          {page === 'ivr' && <Ivr />}
+          {page === 'ai-providers' && <AiProviders />}
+          {page === 'ai-agents' && <AiAgents />}
+          {page === 'translation' && <Translation />}
+          {page === 'ai-sessions' && <AiSessions />}
           {page === 'monitoring' && <Monitoring />}
           {page === 'alerts' && <Alerts />}
           {page === 'billing' && <Billing />}
@@ -203,6 +220,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'recovery' && <Recovery />}
           {page === 'compliance' && <Compliance />}
           {page === 'applications' && <Applications />}
+          {page === 'webrtc' && <WebRtc />}
           {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}
           {page === 'jobs' && <Jobs />}

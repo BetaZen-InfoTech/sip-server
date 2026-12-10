@@ -212,6 +212,7 @@ interface EndpointForm {
   outboundTrunkId: string;
   outboundDid: string;
   allowedPrefixes: string;
+  webrtc: boolean;
 }
 const EMPTY_ENDPOINT: EndpointForm = {
   username: '',
@@ -223,6 +224,7 @@ const EMPTY_ENDPOINT: EndpointForm = {
   outboundTrunkId: '',
   outboundDid: '',
   allowedPrefixes: '',
+  webrtc: false,
 };
 
 function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & { server: string | null }) {
@@ -266,6 +268,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
       outboundTrunkId: ep.outboundTrunkId ?? '',
       outboundDid: ep.outboundDid ?? '',
       allowedPrefixes: ep.allowedPrefixes.join(', '),
+      webrtc: ep.webrtc === true,
     });
   }
   function cancelEdit() {
@@ -287,6 +290,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
       outboundTrunkId: trunk,
       outboundDid: trunk && form.outboundDid ? form.outboundDid : null,
       allowedPrefixes: trunk ? parseList(form.allowedPrefixes) : [],
+      webrtc: form.webrtc,
     };
     try {
       if (editing) {
@@ -419,6 +423,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
                     <td className="pr-3">
                       <div className="flex flex-wrap gap-1">
                         <Badge tone={ep.enabled ? 'green' : 'gray'}>{ep.enabled ? 'enabled' : 'disabled'}</Badge>
+                        {ep.webrtc && <Badge tone="blue">WebRTC</Badge>}
                         {reg && <Badge tone={reg === 'online' ? 'green' : 'gray'}>{reg === 'online' ? 'registered' : reg}</Badge>}
                       </div>
                     </td>
@@ -493,6 +498,11 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
           </Field>
         )}
         <CodecPicker label="Endpoint codecs" value={form.codecs} onChange={(v) => set('codecs', v)} />
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={form.webrtc} onChange={(e) => set('webrtc', e.target.checked)} />
+          WebRTC (browser/app)
+        </label>
+        <p className="mb-4 text-xs text-slate-500">Lets a browser or mobile app register over secure WebSocket (DTLS-SRTP, ICE). Needs WebRTC installed (WebRTC &amp; Devices page); the change takes effect at the next apply.</p>
         <label className="mb-4 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={form.enabled} onChange={(e) => set('enabled', e.target.checked)} />
           Enabled

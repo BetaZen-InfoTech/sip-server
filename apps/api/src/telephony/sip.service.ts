@@ -40,6 +40,8 @@ export interface EndpointDoc {
   secret_rotated_at: Date | null;
   /** Owning application (a voice account's endpoint); missing or null = an owner endpoint. */
   app_id?: string | null;
+  /** WebRTC endpoint (webrtc = yes in PJSIP); missing = false. */
+  webrtc?: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -119,6 +121,7 @@ export const endpointView = (e: EndpointDoc) => ({
   outboundDid: e.outbound_did,
   allowedPrefixes: e.allowed_prefixes,
   appId: e.app_id ?? null,
+  webrtc: e.webrtc === true,
   createdAt: iso(e.created_at),
   updatedAt: iso(e.updated_at),
   secretRotatedAt: iso(e.secret_rotated_at ?? e.created_at),
@@ -322,6 +325,7 @@ export class SipService {
       outbound_trunk_id: input.outboundTrunkId,
       outbound_did: input.outboundDid,
       allowed_prefixes: input.allowedPrefixes,
+      ...(input.webrtc ? { webrtc: true } : {}),
       secret_rotated_at: null,
       ...(opts.appId ? { app_id: opts.appId } : {}),
       created_at: now,
@@ -361,6 +365,7 @@ export class SipService {
       outboundTrunkId: cur.outbound_trunk_id,
       outboundDid: cur.outbound_did,
       allowedPrefixes: cur.allowed_prefixes,
+      webrtc: cur.webrtc === true,
       ...patch,
     });
     await this.checkEndpointRefs(input);
@@ -375,6 +380,7 @@ export class SipService {
       outbound_trunk_id: input.outboundTrunkId,
       outbound_did: input.outboundDid,
       allowed_prefixes: input.allowedPrefixes,
+      webrtc: input.webrtc,
       updated_at: this.now(),
     };
     // DIDs routed to a disabled endpoint are rendered as rejected calls (see buildRenderInput), so nothing needs refusing here.
@@ -607,6 +613,7 @@ export class SipService {
 
   /** Builds the renderer input from the stored state; decrypts the secrets it needs. */
   async buildRenderInput(revision: number): Promise<RenderInput> {
+    const routed = new Set((await this.store.col<{ _id: string }>('did_routes').find({}, { projection: { _id: 1 } }).toArray()).map((r) => r._id)); // Phase 10
     const [eps, trs, dids] = await Promise.all([
       this.endpoints().find({}, { sort: { extension: 1 } }).toArray(),
       this.trunks().find({}, { sort: { name: 1 } }).toArray(),
@@ -631,6 +638,7 @@ export class SipService {
         codecs: e.codecs,
         maxContacts: e.max_contacts,
         passwordMd5: passwordMd5(e.username, pw),
+        webrtc: e.webrtc === true,
         // A disabled trunk (or no caller ID) means no outbound calling, never a half-configured route.
         outbound: trunk && e.outbound_did && didEnabled.get(e.outbound_did) !== false ? { trunkName: trunk.name, callerE164: e.outbound_did, allowedPrefixes: e.allowed_prefixes } : null,
       });
@@ -660,13 +668,14 @@ export class SipService {
         fromDomain: t.from_domain,
         dids: dids
           .filter((d) => d.enabled && d.trunk_id === t._id)
-          .map((d) => ({ e164: d._id, endpointUsername: d.route_endpoint_id ? (epById.get(d.route_endpoint_id)?.username ?? null) : null, label: d.label })),
+          .map((d) => ({ e164: d._id, endpointUsername: d.route_endpoint_id ? (epById.get(d.route_endpoint_id)?.username ?? null) : null, label: d.label, managed: routed.has(d._id) })),
       });
     }
     // Calls go through the runtime (Stasis) unless the owner switched to the direct Phase 6 dialplan.
     const mode = (await this.settings().findOne({ _id: 'calls.runtime_mode' }))?.value;
     const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
-    return { revision, endpoints, trunks, callRuntime };
+    const join = callRuntime === 'controlled' && enabledEps.some((e) => !!e.app_id);
+    return { revision, endpoints, trunks, callRuntime, join };
   }
 
   /** Enabled trunks' signalling networks and IPv4 hosts, plus the owner's client networks. */
@@ -700,6 +709,11 @@ export class SipService {
 
   private async lastApplied() {
     return this.versions().findOne({ kind: 'asterisk', status: 'applied' }, { sort: { revision: -1 } });
+  }
+
+  /** Phase 10: true while saved SIP changes have not been applied (the DID route panel shows "apply required"). */
+  async hasPendingChanges(): Promise<boolean> {
+    return this.pendingChanges(await this.lastApplied());
   }
 
   private async pendingChanges(applied: ConfigVersionDoc | null): Promise<boolean> {

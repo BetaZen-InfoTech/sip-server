@@ -17,6 +17,10 @@
 #                                                                restore the previous files on any failure
 #   asterisk-status                                              endpoints/contacts/registrations/channels (read-only)
 #   firewall-sip <cidr>... | -                                   sync the ufw rules tagged "betazen-sip" (SIP + RTP)
+#   turn-apply <enabled|disabled> <relay-min> <relay-max>        write the coturn config + nftables egress rules from
+#                                                                runtime.env, (re)start or stop coturn, verify, sync the
+#                                                                ufw rules tagged "betazen-turn", restore on failure
+#   turn-status                                                  coturn state, listeners, relay range, TLS, egress rules (read-only)
 #   asterisk-rollback <revision>                                 re-install a kept Asterisk revision (same validation as apply)
 #   firewall-status                                              read-only firewall summary (ops status directory)
 #   backup-configure|backup-start|backup-verify-start|backup-restore-start|backup-delete|backup-fetch|backup-index
@@ -104,6 +108,7 @@ server {
     ssl_certificate     $2/fullchain.pem;
     ssl_certificate_key $2/privkey.pem;
     include snippets/betazen-server-common.conf;
+    include snippets/betazen-rtc-ws.conf;
     include snippets/$3;
 $( [ "$3" = betazen-public-api.conf ] && echo '    location / { return 404; }' )
 }
@@ -123,8 +128,8 @@ op_web_apply() {
   for h in "$admin" $( [ "$api" = - ] || echo "$api" ); do
     openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$h" | grep -q 'does match' || die "certificate does not cover $h"
   done
-  for f in /etc/nginx/snippets/betazen-server-common.conf /etc/nginx/snippets/betazen-admin-app.conf /etc/nginx/snippets/betazen-public-api.conf; do
-    [ -f "$f" ] || die "$f missing: re-run the installer (v0.4.0 or later)"
+  for f in /etc/nginx/snippets/betazen-server-common.conf /etc/nginx/snippets/betazen-admin-app.conf /etc/nginx/snippets/betazen-public-api.conf /etc/nginx/snippets/betazen-rtc-ws.conf; do
+    [ -f "$f" ] || die "$f missing: re-run the installer (v0.7.0 or later)"
   done
   local hsts=no; [ "$mode" = production ] && hsts=yes
   local tmp; tmp="$(mktemp)"
@@ -214,7 +219,7 @@ op_tls_status() {
 # (apps/api/src/telephony/asterisk-render.ts) emits, and only then replace the live files.
 
 # --- BEGIN content validators (extracted by the local self-test; keep free of root-only code)
-PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line "
+PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout "
 PJSIP_TYPES=" endpoint aor auth transport identify registration "
 DIAL_APPS=" Answer Echo Hangup NoOp Dial Stasis Set GotoIf Goto Gosub Return "
 DIAL_FUNCS=" GROUP GROUP_COUNT CALLERID FILTER "
@@ -247,6 +252,9 @@ validate_pjsip() {
         sec_typed=1
       fi
       if [ "$key" = bind ] && ! [[ "$val" =~ $re_bind ]]; then echo "pjsip line $n: invalid bind"; return 1; fi
+      if [ "$key" = webrtc ] && [ "$val" != yes ]; then echo "pjsip line $n: webrtc must be yes"; return 1; fi
+      if [ "$key" = rtp_timeout ] && ! [[ "$val" =~ ^[0-9]{1,3}$ ]]; then echo "pjsip line $n: invalid rtp_timeout"; return 1; fi
+      if [ "$key" = protocol ] && [[ "$val" != udp && "$val" != tcp && "$val" != ws ]]; then echo "pjsip line $n: protocol must be udp, tcp or ws"; return 1; fi
     else
       echo "pjsip line $n: not an allowed construct"; return 1
     fi
@@ -256,15 +264,15 @@ validate_pjsip() {
 }
 
 validate_dialplan() {
-  local f="$1" n=0 line ctx="" rest app args d tok up LC_ALL=C
+  local f="$1" n=0 line ctx="" rest app args d tok up cur_exten="" LC_ALL=C
   local re_ctx='^\[(bz-[a-z0-9_.-]+)\]$' re_inc='^include => bz-[a-z0-9_.-]+$'
   local re_exten='^exten => ([]A-Za-z0-9_+[-]+),(1|n),(.+)$' re_same='^ same => n(\([a-z0-9_]+\))?,(.+)$'
   local re_app='^([A-Za-z]+)\((.*)\)$'
   local re_dial='^PJSIP/[A-Za-z0-9_.+@:${}-]+,[0-9]+$'
   local re_set='^(GROUP\(bztrunk\)=\$\{ARG1\}|BZ_DEST=\$\{FILTER\(\+0123456789,[-A-Za-z0-9_+:${}]+\)\}|CALLERID\((num|name)\)=[0-9+]*)$'
   local re_gotoif='^(\$\[\$\{GROUP_COUNT\(\$\{ARG1\}@bztrunk\)\} > \$\{ARG2\}\]\?full|\$\["\$\{BZ_DEST:0:3\}" != "\+91"\]\?reject)$' re_gotoif_stasis='^\$\["\$\{STASISSTATUS\}" = "FAILED"\]\?direct$'
-  # Stasis(bz-calls,...): only the two argument forms the renderer writes; where each may appear is checked below.
-  local re_stasis='^bz-calls,(ep,([a-z0-9][a-z0-9_.-]{2,31})|out,([a-z0-9][a-z0-9-]{1,30}),\$\{BZ_DEST\})$'
+  # Stasis(bz-calls,...): only the three argument forms the renderer writes; where each may appear is checked below.
+  local re_stasis='^bz-calls,(ep,([a-z0-9][a-z0-9_.-]{2,31})|out,([a-z0-9][a-z0-9-]{1,30}),\$\{BZ_DEST\}|join)$'
   local re_goto='^bz-out-[a-z0-9_.-]+,s,1$' re_gosub='^bz-limit,s,1\([a-z0-9_.-]+,[0-9]+\)$'
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n+1))
@@ -283,7 +291,7 @@ validate_dialplan() {
     if [[ "$line" =~ $re_ctx ]]; then ctx="${BASH_REMATCH[1]}"; continue; fi
     [ -n "$ctx" ] || { echo "dialplan line $n: statement outside a bz- context"; return 1; }
     if [[ "$line" =~ $re_inc ]]; then continue; fi
-    if [[ "$line" =~ $re_exten ]]; then rest="${BASH_REMATCH[3]}"
+    if [[ "$line" =~ $re_exten ]]; then rest="${BASH_REMATCH[3]}"; cur_exten="${BASH_REMATCH[1]}"
     elif [[ "$line" =~ $re_same ]]; then rest="${BASH_REMATCH[2]}"
     else echo "dialplan line $n: not an allowed construct"; return 1; fi
     [[ "$rest" =~ $re_app ]] || { echo "dialplan line $n: not an application call"; return 1; }
@@ -299,7 +307,9 @@ validate_dialplan() {
       Set) [[ "$args" =~ $re_set ]] || { echo "dialplan line $n: invalid Set"; return 1; } ;;
       Stasis)
         [[ "$args" =~ $re_stasis ]] || { echo "dialplan line $n: invalid Stasis"; return 1; }
-        if [ -n "${BASH_REMATCH[2]}" ]; then
+        if [ "$args" = bz-calls,join ]; then
+          [ "$ctx" = bz-internal ] && [ "$cur_exten" = bzjoin ] || { echo "dialplan line $n: Stasis join is only allowed on extension bzjoin in bz-internal"; return 1; }
+        elif [ -n "${BASH_REMATCH[2]}" ]; then
           [[ "$ctx" == bz-internal || "$ctx" == bz-in-* ]] || { echo "dialplan line $n: Stasis ep is only allowed in bz-internal and bz-in-*"; return 1; }
         else
           [ "$ctx" = "bz-out-${BASH_REMATCH[3]}" ] || { echo "dialplan line $n: Stasis out must name its own bz-out context"; return 1; }
@@ -1628,6 +1638,329 @@ op_firewall_status() {
   say "firewall: active=$active default incoming=${def:-unknown}; $tag_count rule(s) tagged $FW_TAG"
 }
 
+# ---------------------------------------------------------------------- coturn (WebRTC relay, ADR-30/31)
+# turn-apply writes the coturn configuration and its nftables egress rules from the values the installer
+# keeps in runtime.env, starts or stops the service, verifies it, and restores the previous files on failure.
+# coturn is never an open relay: it may only relay to this server's own public IPv4, and nftables limits
+# relayed traffic to Asterisk's RTP ports.
+RUNTIME_ENV=/etc/betazen-sip/runtime.env
+TURN_CONF=/etc/turnserver.conf
+TURN_NFT_DIR=/etc/betazen-sip/nft
+TURN_NFT=$TURN_NFT_DIR/turn-egress.nft
+TURN_EGRESS_UNIT=/etc/systemd/system/betazen-turn-egress.service
+TURN_DROPIN_DIR=/etc/systemd/system/coturn.service.d
+TURN_DROPIN=$TURN_DROPIN_DIR/betazen.conf
+TURN_TLS_DIR=/etc/coturn/tls
+TURN_PREV=$AST_STATE/turn-prev
+TURN_TAG=betazen-turn
+
+# --- BEGIN turn renderers (extracted by the local self-test; keep free of root-only code)
+turn_valid_ipv4() {
+  local re_oct='(0|[1-9][0-9]{0,2})' o LC_ALL=C
+  [[ "$1" =~ ^${re_oct}(\.${re_oct}){3}$ ]] || return 1
+  local IFS=.
+  for o in $1; do [ "$o" -le 255 ] || return 1; done
+}
+
+# Relay port range: 1024-65535, 100..16384 ports, clear of the RTP range and every service port of this server.
+valid_turn_range() {
+  local a b p
+  [[ "${1:-}" =~ ^[0-9]{4,5}$ && "${2:-}" =~ ^[0-9]{4,5}$ ]] || return 1
+  a=$((10#$1)); b=$((10#$2))
+  if [ "$a" -lt 1024 ] || [ "$b" -gt 65535 ] || [ $((b - a)) -lt 99 ] || [ $((b - a)) -gt 16383 ]; then return 1; fi
+  if [ "$a" -le 20000 ] && [ "$b" -ge 10000 ]; then return 1; fi
+  for p in 3478 5349 5060 8088 3000 3001 27017 6379; do
+    if [ "$p" -ge "$a" ] && [ "$p" -le "$b" ]; then return 1; fi
+  done
+  return 0
+}
+
+# render_turnserver_conf <public-ipv4> <secret> <realm> <relay-min> <relay-max> <tls yes|no>
+render_turnserver_conf() {
+  local pub="$1" secret="$2" realm="$3" rmin="$4" rmax="$5" tls="$6"
+  cat <<EOF
+# Managed by BetaZen SIP Controller (bz-helper turn-apply). Do not edit: changes are overwritten.
+listening-ip=$pub
+relay-ip=$pub
+listening-port=3478
+$( [ "$tls" = yes ] && echo 'tls-listening-port=5349' || echo 'no-tls' )
+min-port=$rmin
+max-port=$rmax
+fingerprint
+use-auth-secret
+static-auth-secret=$secret
+realm=$realm
+server-name=betazen-turn
+no-cli
+no-rfc5780
+no-stun-backward-compatibility
+no-software-attribute
+no-multicast-peers
+no-tcp-relay
+no-dtls
+no-tlsv1
+no-tlsv1_1
+stale-nonce=600
+user-quota=4
+total-quota=$((rmax - rmin + 1))
+max-bps=64000
+max-allocate-lifetime=3600
+channel-lifetime=600
+permission-lifetime=300
+# Never an open relay: deny everything, then allow only this server's own public IPv4 (Asterisk RTP; ports limited by nftables).
+denied-peer-ip=0.0.0.0-255.255.255.255
+denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+# Explicit private/loopback/link-local/CGNAT/multicast ranges (documentation and defense in depth):
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=224.0.0.0-255.255.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+allowed-peer-ip=$pub
+$( [ "$tls" = yes ] && printf '%s\n%s\n%s' 'cert=/etc/coturn/tls/fullchain.pem' 'pkey=/etc/coturn/tls/privkey.pem' 'cipher-list=ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384' )
+syslog
+simple-log
+EOF
+}
+
+# render_turn_nft <public-ipv4> <relay-min> <relay-max>
+render_turn_nft() {
+  cat <<EOF
+#!/usr/sbin/nft -f
+# Managed by BetaZen SIP Controller (bz-helper turn-apply)
+table inet betazen_turn
+delete table inet betazen_turn
+table inet betazen_turn {
+  chain output {
+    type filter hook output priority filter; policy accept;
+    # Relayed media (source = a relay port) may only go to Asterisk RTP on this host.
+    meta skuid "turnserver" udp sport $2-$3 ip daddr $1 udp dport 10000-20000 accept
+    meta skuid "turnserver" udp sport $2-$3 drop
+    meta skuid "turnserver" tcp sport $2-$3 drop
+  }
+}
+EOF
+}
+# --- END turn renderers
+
+render_turn_egress_unit() {
+  cat <<EOF
+# Managed by BetaZen SIP Controller (bz-helper turn-apply)
+[Unit]
+Description=BetaZen TURN egress restrictions (nftables)
+Before=coturn.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f $TURN_NFT
+ExecStop=-/usr/sbin/nft delete table inet betazen_turn
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+render_turn_dropin() {
+  cat <<EOF
+# Managed by BetaZen SIP Controller (bz-helper turn-apply)
+[Unit]
+Requires=betazen-turn-egress.service
+After=betazen-turn-egress.service
+EOF
+}
+
+renv_get() { [ -f "$RUNTIME_ENV" ] && sed -n "s/^$1=//p" "$RUNTIME_ENV" | tail -1 || true; }
+renv_set() { # key value (no output of the value)
+  local tmp; tmp="$(mktemp "$RUNTIME_ENV.XXXX")"
+  if grep -q "^$1=" "$RUNTIME_ENV"; then
+    awk -v k="$1" -v v="$2" 'BEGIN{FS=OFS="="} $1==k {print k"="v; next} {print}' "$RUNTIME_ENV" > "$tmp"
+  else
+    cat "$RUNTIME_ENV" > "$tmp"; printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  fi
+  cat "$tmp" > "$RUNTIME_ENV"; rm -f "$tmp"   # same inode: keeps owner and mode
+}
+
+# Syncs the ufw rules tagged betazen-turn to exactly the wanted "port/proto" list.
+turn_sync_ufw() {
+  command -v ufw >/dev/null || { echo "ERROR: ufw is not installed: TURN firewall rules were NOT applied" >&2; return 1; }
+  grep -q '^Status: active' <<<"$(ufw status)" || { echo "ERROR: ufw is inactive: TURN firewall rules were NOT applied (enable the firewall first)" >&2; return 1; }
+  declare -A keep=() have=()
+  local s line num spec fam key
+  local -a del=()
+  for s in "$@"; do keep["$s"]=1; done
+  local re='^\[ *([0-9]+)\][[:space:]]+([^[:space:]]+)([[:space:]]+\(v6\))?[[:space:]].*#[[:space:]]*'"$TURN_TAG"'[[:space:]]*$'
+  while IFS= read -r line; do
+    [[ "$line" =~ $re ]] || continue
+    num="${BASH_REMATCH[1]}"; spec="${BASH_REMATCH[2]}"; fam=v4; [ -n "${BASH_REMATCH[3]}" ] && fam=v6
+    key="$spec|$fam"
+    if [ -n "${keep[$spec]:-}" ] && [ -z "${have[$key]:-}" ]; then have["$key"]=1; else del+=("$num"); fi
+  done < <(ufw status numbered)
+  if [ "${#del[@]}" -gt 0 ]; then
+    for num in $(printf '%s\n' "${del[@]}" | sort -rn); do
+      ufw --force delete "$num" >/dev/null || { echo "ERROR: could not delete ufw rule $num" >&2; return 1; }
+    done
+  fi
+  local added=0
+  for s in "$@"; do
+    [ -n "${have[$s|v4]:-}" ] && continue
+    ufw allow "$s" comment "$TURN_TAG" >/dev/null || { echo "ERROR: could not add ufw rule $s" >&2; return 1; }
+    added=$((added + 1))
+  done
+  say "firewall: TURN ports $*; ${#del[@]} rule(s) removed, $added added"
+}
+
+# TLS is offered only when a valid certificate for the configured TURN host is installed for coturn.
+turn_tls_ok() { # <host>
+  [ -n "$1" ] && valid_fqdn "$1" && [ -s "$TURN_TLS_DIR/fullchain.pem" ] && [ -s "$TURN_TLS_DIR/privkey.pem" ] \
+    && openssl x509 -in "$TURN_TLS_DIR/fullchain.pem" -noout -checkhost "$1" 2>/dev/null | grep -q 'does match' \
+    && openssl x509 -in "$TURN_TLS_DIR/fullchain.pem" -noout -checkend 86400 >/dev/null 2>&1
+}
+
+turn_put() { # <content file> <dest> <owner:group> <mode>
+  local tmp; tmp="$(mktemp "$(dirname "$2")/.bz-new.XXXXXX")"
+  cat "$1" > "$tmp"; chown "$3" "$tmp"; chmod "$4" "$tmp"; mv -f "$tmp" "$2"
+}
+
+op_turn_apply() {
+  [ "$#" -eq 3 ] || die "usage: turn-apply <enabled|disabled> <relay-min> <relay-max>"
+  local mode="$1" rmin="$2" rmax="$3"
+  [ "$mode" = enabled ] || [ "$mode" = disabled ] || die "mode must be enabled or disabled"
+  valid_turn_range "$rmin" "$rmax" || die "invalid relay port range (1024-65535, 100-16384 ports, not overlapping 10000-20000 or this server's service ports)"
+  rmin=$((10#$rmin)); rmax=$((10#$rmax))
+  [ -f "$RUNTIME_ENV" ] || die "$RUNTIME_ENV missing: re-run the installer"
+
+  if [ "$mode" = disabled ]; then
+    if systemctl cat coturn >/dev/null 2>&1; then systemctl disable --now coturn >/dev/null 2>&1 || true; fi
+    turn_sync_ufw || die "firewall rules could not be removed"
+    renv_set TURN_ENABLED 0; renv_set TURN_RELAY_MIN "$rmin"; renv_set TURN_RELAY_MAX "$rmax"
+    say "coturn stopped and disabled; TURN firewall rules removed"
+    return 0
+  fi
+
+  command -v turnserver >/dev/null || die "coturn is not installed: re-run the installer"
+  command -v nft >/dev/null || die "nftables is not installed: re-run the installer"
+  id turnserver >/dev/null 2>&1 || die "user turnserver is missing: reinstall the coturn package"
+  local pub secret tls_host realm tls=no
+  pub="$(renv_get RTC_PUBLIC_IPV4)"; secret="$(renv_get TURN_SECRET)"; tls_host="$(renv_get TURN_TLS_HOST)"
+  turn_valid_ipv4 "$pub" || die "RTC_PUBLIC_IPV4 in runtime.env is missing or invalid: re-run the installer"
+  ip -o -4 addr show scope global | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$pub" \
+    || die "$pub is not an address of this server (NAT without a local public address is not supported for WebRTC)"
+  [[ "$secret" =~ ^[0-9a-f]{32,128}$ ]] || die "TURN_SECRET in runtime.env is missing or invalid: re-run the installer"
+  [ -z "$tls_host" ] || valid_fqdn "$tls_host" || die "TURN_TLS_HOST in runtime.env is invalid"
+  if turn_tls_ok "$tls_host"; then tls=yes; realm="$tls_host"; else realm=betazen; fi
+
+  install -d -m 0700 -o root -g root "$AST_STATE"
+  local stage; stage="$(mktemp -d "$AST_STATE/turn-stage.XXXXXX")"
+  chmod 0700 "$stage"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '${stage:?}'" EXIT
+  install -d -m 0700 "$stage/prev" "$TURN_PREV"
+  render_turnserver_conf "$pub" "$secret" "$realm" "$rmin" "$rmax" "$tls" > "$stage/turnserver.conf"
+  render_turn_nft "$pub" "$rmin" "$rmax" > "$stage/turn-egress.nft"
+  render_turn_egress_unit > "$stage/egress.service"
+  render_turn_dropin > "$stage/dropin.conf"
+  unset secret
+
+  local -a paths=("$TURN_CONF" "$TURN_NFT" "$TURN_EGRESS_UNIT" "$TURN_DROPIN")
+  local p i=0
+  for p in "${paths[@]}"; do
+    i=$((i + 1))
+    if [ -f "$p" ]; then
+      cp -a "$p" "$stage/prev/$i"
+      if [ "$p" = "$TURN_CONF" ] && ! grep -qF "Managed by BetaZen SIP Controller" "$p" && [ ! -f "$AST_STATE/config-backups/turnserver.conf.orig" ]; then
+        install -d -m 0700 "$AST_STATE/config-backups"
+        install -m 0600 "$p" "$AST_STATE/config-backups/turnserver.conf.orig"
+      fi
+    fi
+  done
+  local was_active=no; systemctl is-active --quiet coturn && was_active=yes
+  local default_file=/etc/default/coturn default_backup=""
+  if [ -f "$default_file" ]; then default_backup="$stage/prev/default"; cp -a "$default_file" "$default_backup"; fi
+  local prev_env; prev_env="$stage/prev/runtime.env"; cp -a "$RUNTIME_ENV" "$prev_env"
+
+  turn_restore() {
+    local k=0 q
+    for q in "${paths[@]}"; do
+      k=$((k + 1))
+      if [ -f "$stage/prev/$k" ]; then cp -a "$stage/prev/$k" "$q"; else rm -f -- "$q"; fi
+    done
+    [ -z "$default_backup" ] || cp -a "$default_backup" "$default_file"
+    cat "$prev_env" > "$RUNTIME_ENV"
+    systemctl daemon-reload || true
+    if [ -f "$TURN_NFT" ] && [ -f "$TURN_EGRESS_UNIT" ]; then systemctl restart betazen-turn-egress >/dev/null 2>&1 || true; fi
+    if [ "$was_active" = yes ]; then systemctl restart coturn >/dev/null 2>&1 || true; else systemctl stop coturn >/dev/null 2>&1 || true; fi
+  }
+  turn_try() {
+    install -d -m 0750 -o root -g root "$TURN_NFT_DIR" "$TURN_DROPIN_DIR" || return 1
+    turn_put "$stage/turn-egress.nft" "$TURN_NFT" root:root 0600 || return 1
+    turn_put "$stage/egress.service" "$TURN_EGRESS_UNIT" root:root 0644 || return 1
+    turn_put "$stage/dropin.conf" "$TURN_DROPIN" root:root 0644 || return 1
+    turn_put "$stage/turnserver.conf" "$TURN_CONF" root:turnserver 0640 || return 1
+    if [ -f "$default_file" ]; then
+      if grep -q '^#\?[[:space:]]*TURNSERVER_ENABLED=' "$default_file"; then sed -i 's/^#\?[[:space:]]*TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' "$default_file"
+      else echo 'TURNSERVER_ENABLED=1' >> "$default_file"; fi
+    fi
+    systemctl daemon-reload || return 1
+    systemctl enable betazen-turn-egress >/dev/null 2>&1 || return 1
+    systemctl restart betazen-turn-egress || { echo "nftables egress rules could not be loaded" >&2; return 1; }
+    nft list table inet betazen_turn >/dev/null 2>&1 || { echo "nftables table betazen_turn is missing" >&2; return 1; }
+    systemctl enable coturn >/dev/null 2>&1 || return 1
+    systemctl restart coturn || { echo "coturn did not start" >&2; return 1; }
+    local ok=0 out
+    for i in $(seq 1 10); do
+      out="$(ss -H -ulpn 2>/dev/null | grep -F "$pub:3478" | grep -F turnserver || true)"
+      if [ -n "$out" ] && ss -H -tlpn 2>/dev/null | grep -F "$pub:3478" | grep -qF turnserver \
+         && { [ "$tls" = no ] || ss -H -tlpn 2>/dev/null | grep -F "$pub:5349" | grep -qF turnserver; }; then ok=1; break; fi
+      sleep 1
+    done
+    [ "$ok" = 1 ] || { echo "coturn is not listening on $pub:3478 (see journalctl -u coturn)" >&2; return 1; }
+    if ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):'; then echo "coturn listens on a wildcard address" >&2; return 1; fi
+    return 0
+  }
+  if ! turn_try; then
+    echo "ERROR: coturn could not be applied: restoring the previous configuration" >&2
+    turn_restore
+    die "coturn apply failed; the previous configuration was restored"
+  fi
+  local -a ports=("3478/udp" "3478/tcp"); [ "$tls" = yes ] && ports+=("5349/tcp")
+  if ! turn_sync_ufw "${ports[@]}"; then
+    turn_restore
+    die "firewall rules could not be applied; the previous configuration was restored"
+  fi
+  renv_set TURN_ENABLED 1; renv_set TURN_RELAY_MIN "$rmin"; renv_set TURN_RELAY_MAX "$rmax"
+  for i in 1 2 3 4; do [ -f "$stage/prev/$i" ] && cp -a "$stage/prev/$i" "$TURN_PREV/$(basename "${paths[$((i - 1))]}")"; done
+  say "coturn active on $pub:3478 (udp, tcp)$( [ "$tls" = yes ] && echo ", $tls_host:5349 (tls)"); relay ports $rmin-$rmax stay closed to the internet"
+}
+
+op_turn_status() {
+  [ "$#" -eq 0 ] || die "usage: turn-status"
+  local host cert
+  systemctl is-active --quiet coturn && say "[coturn] active" || say "[coturn] inactive"
+  say "[listening]"
+  ss -H -ulpn 2>/dev/null | grep -F turnserver || true
+  ss -H -tlpn 2>/dev/null | grep -F turnserver || true
+  say "[relay] $(renv_get TURN_RELAY_MIN)-$(renv_get TURN_RELAY_MAX)"
+  host="$(renv_get TURN_TLS_HOST)"
+  if [ -n "$host" ] && [ -s "$TURN_TLS_DIR/fullchain.pem" ]; then
+    cert="$(openssl x509 -in "$TURN_TLS_DIR/fullchain.pem" -noout -enddate 2>/dev/null | cut -d= -f2)"
+    say "[tls] $host expires $cert"
+  else
+    say "[tls] off"
+  fi
+  if nft list table inet betazen_turn >/dev/null 2>&1; then say "[egress] present"; else say "[egress] missing"; fi
+  say "[firewall]"
+  ufw status numbered 2>/dev/null | grep -E "#[[:space:]]*$TURN_TAG[[:space:]]*\$" | sed 's/^/  /' || true
+}
+
 op="${1:-}"; [ "$#" -gt 0 ] && shift
 case "$op" in
   tls-issue) op_tls_issue "$@" ;;
@@ -1637,6 +1970,8 @@ case "$op" in
   asterisk-apply) op_asterisk_apply "$@" ;;
   asterisk-status) op_asterisk_status "$@" ;;
   firewall-sip) op_firewall_sip "$@" ;;
+  turn-apply) op_turn_apply "$@" ;;
+  turn-status) op_turn_status "$@" ;;
   backup-configure) op_backup_configure "$@" ;;
   backup-start) op_backup_start "$@" ;;
   backup-create) op_backup_create "$@" ;;

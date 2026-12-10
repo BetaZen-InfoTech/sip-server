@@ -157,3 +157,31 @@ test('event stream: token in subprotocol, cursor tracking, dedupe, reconnect wit
   assert.equal(conn.cursor, undefined);
   conn.close();
 });
+
+test('device and ring calls use the documented paths and verbs', async () => {
+  const s = await stub((_r, _n, res) => json(res, 200, { ok: true }));
+  try {
+    const c = new BetaZenClient({ baseUrl: s.baseUrl, clientId: 'id', clientSecret: 'sec' });
+    await c.devices.list({ voiceAccountId: 'va1' } as never);
+    await c.devices.updateToken('d 1', { pushToken: 'x'.repeat(20) } as never);
+    await c.devices.revoke('d1');
+    await c.calls.answer('c1', { voiceAccountId: 'va1' });
+    await c.calls.reject('c1');
+    await c.calls.rejoin('c1', { voiceAccountId: 'va1' } as never);
+    await c.calls.ring('c1');
+    await c.webrtc.createSession({} as never);
+    const got = s.seen.filter((x) => x.url !== '/v1/auth/token').map((x) => `${x.method} ${x.url}`);
+    assert.deepEqual(got, [
+      'GET /v1/devices?voiceAccountId=va1',
+      'POST /v1/devices/d%201/token',
+      'POST /v1/devices/d1/revoke',
+      'POST /v1/calls/c1/answer',
+      'POST /v1/calls/c1/reject',
+      'POST /v1/calls/c1/rejoin',
+      'GET /v1/calls/c1/ring',
+      'POST /v1/webrtc/session',
+    ]);
+  } finally {
+    await s.close();
+  }
+});

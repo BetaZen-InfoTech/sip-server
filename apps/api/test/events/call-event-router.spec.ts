@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CallOwnership, CallOwnershipResolver, OwnershipQuery } from '../../src/apps/contracts';
 import { toPublicCallView } from '../../src/apps/contracts';
 import { createEventsModule, type EventsModule } from '../../src/events';
+import { CallEventRouter } from '../../src/events/call-event-router';
 import type { CallEventDoc, CallSessionDoc } from '../../src/telephony/call-model';
 import { makeHarness, until, OWNER, type Harness } from '../support/call-harness';
 import { FakeUsage } from './support';
@@ -207,5 +208,33 @@ describe('call event mapping (pure)', () => {
     expect(r('capacity').map((x) => x.type)).toEqual(['call.failed', 'channel.limit.reached']);
     expect(r('capacity')[1]).toMatchObject({ dedupeKey: 's1:limit', extra: { limit: 'capacity' } });
     expect(r('cps_limit')[1]).toMatchObject({ extra: { limit: 'cps' } });
+  });
+});
+
+describe('ring session events (Phase 9) in the router mapping', () => {
+  const router = new CallEventRouter({} as never, {} as never, {} as never);
+  const session = { _id: 'sid-1', direction: 'inbound', answered_at: null, end_reason: null, legs: [] } as unknown as CallSessionDoc;
+  const ev = (type: string, data: Record<string, string | number | boolean | null>, seq = 3): CallEventDoc => ({ _id: 'e', session_id: 'sid-1', seq, type, leg_id: null, at: new Date(), data });
+
+  it('call.ringing carries the ring object only for a ring session; the 0.6 meaning is unchanged otherwise', () => {
+    expect(router.map(session, ev('ringing', {}))).toEqual([{ type: 'call.ringing', dedupeKey: 'sid-1:ringing' }]);
+    const [m] = router.map(session, ev('ringing', { ring: true, ringExpiresAt: '2030-01-01T00:00:00.000Z', targetVoiceAccountId: 'va-1' }));
+    expect(m).toMatchObject({ type: 'call.ringing', dedupeKey: 'sid-1:ringing', extra: { ring: { mode: 'claim', expiresAt: '2030-01-01T00:00:00.000Z', targetVoiceAccountId: 'va-1', answerPath: '/v1/calls/sid-1/answer' } } });
+  });
+
+  it('maps claim, cancel, loss and rejoin events with their own dedupe keys', () => {
+    expect(router.map(session, ev('ring_claimed', { voiceAccountId: 'va-1', deviceId: null, joinExpiresAt: 'x' }, 4))).toEqual([
+      { type: 'call.claimed', dedupeKey: 'sid-1:claimed:4', extra: { claim: { voiceAccountId: 'va-1', deviceId: null, joinExpiresAt: 'x' } } },
+    ]);
+    expect(router.map(session, ev('ring_cancelled', { reason: 'answered_elsewhere', voiceAccountId: 'va-1', deviceId: 'd-1', fallback: null }))[0]).toMatchObject({
+      type: 'call.ring_cancelled',
+      dedupeKey: 'sid-1:ring_cancelled',
+      extra: { ring: { reason: 'answered_elsewhere', answeredBy: { voiceAccountId: 'va-1', deviceId: 'd-1' }, fallback: null } },
+    });
+    expect(router.map(session, ev('ring_cancelled', { reason: 'timeout', fallback: 'sip' }))[0]!.extra).toEqual({ ring: { reason: 'timeout', answeredBy: null, fallback: 'sip' } });
+    expect(router.map(session, ev('agent_lost', { cause: 34, reconnectUntil: 'T' }, 9))[0]).toMatchObject({ type: 'call.reconnecting', dedupeKey: 'sid-1:reconnecting:9', extra: { reconnect: { deadline: 'T' } } });
+    expect(router.map(session, ev('agent_rejoined', { voiceAccountId: 'va-1', deviceId: null }, 10))[0]).toMatchObject({ type: 'call.reconnected', dedupeKey: 'sid-1:reconnected:10' });
+    expect(router.map(session, ev('answered', { claim: true, voiceAccountId: 'va-1', deviceId: null }))[0]).toMatchObject({ type: 'call.answered', extra: { claim: { voiceAccountId: 'va-1' } } });
+    expect(router.map(session, ev('answered', {}))).toEqual([{ type: 'call.answered', dedupeKey: 'sid-1:answered' }]);
   });
 });

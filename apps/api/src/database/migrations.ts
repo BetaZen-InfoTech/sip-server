@@ -1,4 +1,5 @@
 import type { Db as MongoDatabase, Document } from 'mongodb';
+import { up0008 } from './migration-0008';
 import { up0009 } from './migration-0009';
 
 /**
@@ -581,6 +582,63 @@ export const MIGRATIONS: readonly Migration[] = [
 
       // Owner opt-in; never overwrite what the owner set.
       await db.collection('server_settings').updateOne({ _id: 'apps.auto_apply' as never }, { $setOnInsert: { value: { enabled: false }, updated_at: new Date(), updated_by: 'system' } }, { upsert: true });
+    },
+  },
+  {
+    id: '0007_webrtc_ring',
+    description: 'Ring sessions (incoming calls offered to devices), application devices and the WebRTC settings',
+    async up(db) {
+      // ------------------------------------------------------------ ring sessions (_id = call session id)
+      await ensureCollection(db, 'ring_sessions', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'target_voice_account_id', 'state', 'policy', 'offered_at', 'expires_at', 'version', 'created_at', 'updated_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: UUID_PATTERN },
+          state: { enum: ['ringing', 'claimed', 'connected', 'reconnecting', 'completed', 'missed', 'cancelled', 'fallback', 'failed'] },
+          end_cause: { enum: ['caller_hangup', 'timeout', 'rejected', 'join_timeout', 'call_ended', 'agent_lost', 'runtime_lost', 'setup_failed', null] },
+        },
+      });
+      const rs = db.collection('ring_sessions');
+      await rs.createIndex({ app_id: 1, created_at: -1 });
+      await rs.createIndex({ state: 1, expires_at: 1 });
+      // One join token belongs to one ring session (sha256 hex, never the token itself).
+      await rs.createIndex({ 'join.token_hash': 1 }, { unique: true, partialFilterExpression: { 'join.token_hash': { $type: 'string' } } });
+      await rs.createIndex({ created_at: 1 }, { expireAfterSeconds: 30 * 86_400, name: 'ttl_30d' });
+
+      // ------------------------------------------------------------ devices (phones and browsers of voice accounts)
+      await ensureCollection(db, 'devices', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'tenant_id', 'voice_account_id', 'installation_id', 'platform', 'push_kind', 'state', 'push_failures', 'last_seen_at', 'created_at', 'updated_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: UUID_PATTERN },
+          platform: { enum: ['android', 'ios', 'web'] },
+          push_kind: { enum: ['fcm', 'apns_voip', 'none'] },
+          state: { enum: ['active', 'revoked'] },
+          installation_id: { bsonType: 'string', pattern: '^[A-Za-z0-9_.:-]{8,128}$' },
+          push_fingerprint: nullable('string'),
+        },
+      });
+      const dv = db.collection('devices');
+      await dv.createIndex({ app_id: 1, installation_id: 1 }, { unique: true });
+      await dv.createIndex({ app_id: 1, voice_account_id: 1, state: 1 });
+      await dv.createIndex({ app_id: 1, created_at: -1 });
+      // The same push token cannot be active on two installations of one application (a reinstall takes it over).
+      await dv.createIndex({ app_id: 1, push_fingerprint: 1 }, { unique: true, partialFilterExpression: { push_fingerprint: { $type: 'string' }, state: 'active' } });
+      await dv.createIndex({ revoked_at: 1 }, { expireAfterSeconds: 30 * 86_400, partialFilterExpression: { state: 'revoked' }, name: 'ttl_revoked_30d' });
+
+      // Owner setting; never overwrite what the owner set.
+      await db.collection('server_settings').updateOne(
+        { _id: 'rtc.settings' as never },
+        { $setOnInsert: { value: { enabled: true, credentialTtlSeconds: 14_400, forceRelay: false }, updated_at: new Date(), updated_by: 'system' } },
+        { upsert: true },
+      );
+    },
+  },
+  {
+    id: '0008_ai_ivr',
+    description: 'IVR flows and versions, prompts, DID routes, AI providers and agents, AI and translation sessions, transcripts, usage and jobs',
+    async up(db) {
+      await up0008(db, ensureCollection);
     },
   },
   {

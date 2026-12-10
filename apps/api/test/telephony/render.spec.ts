@@ -42,6 +42,15 @@ const input = (over: Partial<RenderInput> = {}): RenderInput => ({
 });
 
 describe('Asterisk renderer', () => {
+  it('identifies every trunk by address only, also a registration trunk without CIDRs', () => {
+    const base = input();
+    const r = renderAsterisk({ ...base, trunks: [{ ...base.trunks[0]!, matchCidrs: [] }] });
+    const sec = r.pjsip.split('\n\n').filter((b) => /^\[trunk-jio-main\]\s*\ntype = endpoint/m.test(b));
+    expect(sec.length).toBe(1);
+    expect(sec[0]).toContain('identify_by = ip');
+    expect(r.pjsip).toMatch(/type = identify\s*\nendpoint = trunk-jio-main\s*\nmatch = 203\.0\.113\.10/);
+  });
+
   it('is deterministic: same input, same bytes and hashes', () => {
     const a = renderAsterisk(input());
     const b = renderAsterisk(input());
@@ -215,5 +224,60 @@ describe('Asterisk renderer: call runtime mode', () => {
     expect(c.dialplan).toContain('exten => 600,1,Answer()');
     // 2 endpoints + every inbound form of the one routed DID + 1 outbound context
     expect((c.dialplan.match(/Stasis\(/g) ?? []).length).toBe(2 + inboundForms('+911140000001').length + 1);
+  });
+});
+
+describe('Asterisk renderer: WebRTC (Phase 9)', () => {
+  const webrtcInput = (over: Partial<RenderInput> = {}) => {
+    const base = input({ callRuntime: 'controlled' });
+    return { ...base, endpoints: base.endpoints.map((e) => (e.username === 'bob' ? { ...e, webrtc: true } : e)), ...over };
+  };
+
+  it('renders the ws transport and the WebRTC endpoint options only when an endpoint has webrtc', () => {
+    const plain = renderAsterisk(input({ callRuntime: 'controlled' }));
+    expect(plain.pjsip).not.toContain('transport-ws');
+    expect(plain.pjsip).not.toContain('webrtc');
+    expect(plain.pjsip).not.toContain('rtp_timeout');
+    const r = renderAsterisk(webrtcInput());
+    const lines = r.pjsip.split('\n');
+    const t = lines.indexOf('[transport-ws]');
+    expect(lines.slice(t, t + 5)).toEqual(['[transport-ws]', 'type = transport', 'protocol = ws', 'allow_reload = yes', '']);
+    // exactly one WebRTC endpoint, with exactly the two extra lines and no transport line
+    expect(lines.filter((l) => l === 'webrtc = yes')).toHaveLength(1);
+    expect(lines.filter((l) => l === 'rtp_timeout = 15')).toHaveLength(1);
+    const bob = lines.indexOf('[bob]');
+    const section = lines.slice(bob, lines.indexOf('', bob));
+    expect(section).toContain('webrtc = yes');
+    expect(section).toContain('rtp_timeout = 15');
+    expect(section.some((l) => l.startsWith('transport'))).toBe(false);
+    expect(section).toContain('allow = ulaw'); // codecs stay the owner's choice (PCMA/PCMU), never forced to opus
+    // alice (no webrtc) is unchanged
+    const alice = lines.indexOf('[alice]');
+    expect(lines.slice(alice, lines.indexOf('', alice)).some((l) => l.startsWith('webrtc'))).toBe(false);
+    // the same endpoints and contexts are expected after the reload
+    expect(r.expect).toEqual(plain.expect);
+  });
+
+  it('webrtc false or absent is byte-identical to the 0.6 output', () => {
+    const a = renderAsterisk(input({ callRuntime: 'controlled' }));
+    const b = renderAsterisk({ ...input({ callRuntime: 'controlled' }), endpoints: input().endpoints.map((e) => ({ ...e, webrtc: false })), join: false });
+    expect(b.pjsip).toBe(a.pjsip);
+    expect(b.dialplan).toBe(a.dialplan);
+    expect(a.dialplan).not.toContain('bzjoin');
+  });
+
+  it('writes the bzjoin extension in bz-internal only with join and controlled mode', () => {
+    const on = renderAsterisk(webrtcInput({ join: true }));
+    const lines = on.dialplan.split('\n');
+    const j = lines.indexOf('exten => bzjoin,1,Stasis(bz-calls,join)');
+    expect(j).toBeGreaterThan(lines.indexOf('[bz-internal]'));
+    expect(lines[j + 1]).toBe(' same => n,Hangup(21)');
+    // before the first endpoint extension, and inside bz-internal (before the next context header)
+    expect(j).toBeLessThan(lines.indexOf('exten => 1001,1,NoOp(BetaZen internal call to 1001)'));
+    expect(lines.slice(lines.indexOf('[bz-internal]') + 1, j).filter((l) => l.startsWith('[')).length).toBe(0);
+    expect(on.dialplan.match(/bzjoin/g)).toHaveLength(1);
+    // never in direct mode, never without the flag
+    expect(renderAsterisk({ ...webrtcInput({ join: true }), callRuntime: 'direct' }).dialplan).not.toContain('bzjoin');
+    expect(renderAsterisk(webrtcInput({ join: false })).dialplan).not.toContain('bzjoin');
   });
 });

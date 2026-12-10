@@ -170,3 +170,152 @@ d('bz-helper content validators', () => {
     expect(m('bob')).toBe(false);
   });
 });
+
+d('bz-helper content validators: WebRTC and join (Phase 9)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bz-validate-rtc-'));
+  const src = readFileSync(HELPER, 'utf8');
+  writeFileSync(join(dir, 'validators.sh'), src.slice(src.indexOf('# --- BEGIN content validators'), src.indexOf('# --- END content validators')));
+  const run = (fn: 'validate_pjsip' | 'validate_dialplan', content: string) => {
+    writeFileSync(join(dir, 'in.conf'), content);
+    const r = spawnSync('bash', ['-c', `. ./validators.sh; ${fn} ./in.conf`], { cwd: dir, encoding: 'utf8' });
+    return { ok: r.status === 0, why: r.stdout.trim() };
+  };
+  const webrtcBase = (): RenderInput => {
+    const b = base();
+    return { ...b, callRuntime: 'controlled', join: true, endpoints: b.endpoints.map((e, i) => (i === 1 ? { ...e, webrtc: true } : e)) };
+  };
+
+  it('accepts everything the renderer emits for WebRTC endpoints and bzjoin', () => {
+    const r = renderAsterisk(webrtcBase());
+    expect(r.pjsip).toContain('[transport-ws]');
+    expect(r.dialplan).toContain('bzjoin');
+    expect(run('validate_pjsip', r.pjsip)).toEqual({ ok: true, why: '' });
+    expect(run('validate_dialplan', r.dialplan)).toEqual({ ok: true, why: '' });
+  });
+
+  it.each([
+    ['webrtc = no', '[x]\ntype = endpoint\nwebrtc = no'],
+    ['webrtc with a list', '[x]\ntype = endpoint\nwebrtc = yes,no'],
+    ['rtp_timeout not a number', '[x]\ntype = endpoint\nrtp_timeout = abc'],
+    ['rtp_timeout too long', '[x]\ntype = endpoint\nrtp_timeout = 99999'],
+    ['rtp_timeout negative', '[x]\ntype = endpoint\nrtp_timeout = -1'],
+    ['unknown transport protocol', '[transport-x]\ntype = transport\nprotocol = sip'],
+    ['wss protocol is not rendered (nginx terminates TLS)', '[transport-x]\ntype = transport\nprotocol = wss'],
+    ['an undocumented dtls key', '[x]\ntype = endpoint\nmedia_encryption = dtls'],
+  ])('rejects hostile pjsip: %s', (_n, content) => {
+    expect(run('validate_pjsip', content).ok).toBe(false);
+  });
+
+  it('accepts the three protocols and the two WebRTC keys', () => {
+    for (const p of ['udp', 'tcp', 'ws']) expect(run('validate_pjsip', `[transport-x]\ntype = transport\nprotocol = ${p}`).ok).toBe(true);
+    expect(run('validate_pjsip', '[x]\ntype = endpoint\nwebrtc = yes\nrtp_timeout = 15').ok).toBe(true);
+  });
+
+  const JOIN = 'exten => bzjoin,1,Stasis(bz-calls,join)\n same => n,Hangup(21)';
+  it('accepts Stasis join only on exten bzjoin inside bz-internal', () => {
+    expect(run('validate_dialplan', `[bz-internal]\n${JOIN}`).ok).toBe(true);
+  });
+  it.each([
+    ['another extension', '[bz-internal]\nexten => 1001,1,Stasis(bz-calls,join)'],
+    ['bzjoin on a later line of another extension', '[bz-internal]\nexten => 1001,1,NoOp(x)\n same => n,Stasis(bz-calls,join)'],
+    ['bz-ep context', `[bz-ep-alice]\n${JOIN}`],
+    ['bz-in context', `[bz-in-t1]\n${JOIN}`],
+    ['bz-out context', `[bz-out-t1]\n${JOIN}`],
+    ['bz-limit context', `[bz-limit]\n${JOIN}`],
+    ['join with an extra argument', '[bz-internal]\nexten => bzjoin,1,Stasis(bz-calls,join,x)'],
+    ['join with a variable', '[bz-internal]\nexten => bzjoin,1,Stasis(bz-calls,join,${EXTEN})'],
+    ['join in another app', '[bz-internal]\nexten => bzjoin,1,Stasis(other,join)'],
+    ['upper-case join', '[bz-internal]\nexten => bzjoin,1,Stasis(bz-calls,JOIN)'],
+  ])('rejects hostile join dialplan: %s', (_n, content) => {
+    expect(run('validate_dialplan', content).ok).toBe(false);
+  });
+});
+
+/** The coturn renderers and the relay range check of `bz-helper turn-apply` (the pure parts, run in bash). */
+d('bz-helper turn renderers (Phase 9)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bz-turn-'));
+  const src = readFileSync(HELPER, 'utf8');
+  writeFileSync(join(dir, 'turn.sh'), src.slice(src.indexOf('# --- BEGIN turn renderers'), src.indexOf('# --- END turn renderers')));
+  const sh = (cmd: string) => spawnSync('bash', ['-c', `. ./turn.sh; ${cmd}`], { cwd: dir, encoding: 'utf8' });
+  const SECRET = 'a'.repeat(64);
+
+  it('validates the relay port range', () => {
+    const ok = (a: number | string, b: number | string) => sh(`valid_turn_range ${a} ${b}`).status === 0;
+    expect(ok(49152, 49999)).toBe(true);
+    expect(ok(30000, 30099)).toBe(true); // exactly 100 ports
+    expect(ok(30000, 30098)).toBe(false); // too few
+    expect(ok(30000, 46384)).toBe(false); // more than 16384
+    expect(ok(1024, 1123)).toBe(true);
+    expect(ok(1000, 1200)).toBe(false); // below 1024
+    expect(ok(65000, 65536)).toBe(false); // above 65535
+    expect(ok(9900, 10050)).toBe(false); // overlaps the RTP range
+    expect(ok(19950, 20100)).toBe(false);
+    expect(ok(5000, 5200)).toBe(false); // covers 5060 (SIP)
+    expect(ok(3400, 3600)).toBe(false); // covers 3478
+    expect(ok(5300, 5400)).toBe(false); // covers 5349
+    expect(ok(8000, 8100)).toBe(false); // covers 8088 (ARI)
+    expect(ok(2900, 3100)).toBe(false); // covers 3000 and 3001 (API)
+    expect(ok(27000, 27100)).toBe(false); // covers MongoDB
+    expect(ok(6300, 6400)).toBe(false); // covers Redis
+    expect(ok('abc', 49999)).toBe(false);
+    expect(ok('49152; reboot', 49999)).toBe(false);
+    expect(ok(49999, 49152)).toBe(false);
+    expect(ok('', '')).toBe(false);
+  });
+
+  it('checks IPv4 literals', () => {
+    for (const ip of ['203.0.113.7', '8.8.8.8', '10.0.0.1']) expect(sh(`turn_valid_ipv4 ${ip}`).status).toBe(0);
+    for (const ip of ['256.1.1.1', '1.2.3', '1.2.3.4.5', 'a.b.c.d', '01.2.3.4', '1.2.3.4;id']) expect(sh(`turn_valid_ipv4 '${ip}'`).status).not.toBe(0);
+  });
+
+  it('renders a turnserver.conf that is never an open relay', () => {
+    const r = sh(`render_turnserver_conf 203.0.113.7 ${SECRET} betazen 49152 49999 no`);
+    expect(r.status).toBe(0);
+    const c = r.stdout;
+    expect(c.split('\n')[0]).toContain('Managed by BetaZen SIP Controller');
+    const kv = new Map(c.split('\n').filter((l) => /^[a-z-]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    expect(kv.get('listening-ip')).toBe('203.0.113.7');
+    expect(kv.get('relay-ip')).toBe('203.0.113.7');
+    expect(kv.get('allowed-peer-ip')).toBe('203.0.113.7');
+    expect(kv.get('min-port')).toBe('49152');
+    expect(kv.get('max-port')).toBe('49999');
+    expect(kv.get('total-quota')).toBe('848');
+    expect(kv.get('static-auth-secret')).toBe(SECRET);
+    for (const flag of ['use-auth-secret', 'fingerprint', 'no-cli', 'no-tcp-relay', 'no-multicast-peers', 'no-rfc5780', 'no-dtls', 'no-tls']) expect(c).toMatch(new RegExp(`^${flag}$`, 'm'));
+    expect(c).not.toContain('tls-listening-port');
+    expect(c).not.toContain('cert=');
+    // deny everything first, then every private/loopback/link-local range explicitly, then allow only this server
+    const denied = c.split('\n').filter((l) => l.startsWith('denied-peer-ip='));
+    expect(denied[0]).toBe('denied-peer-ip=0.0.0.0-255.255.255.255');
+    for (const range of ['10.0.0.0-10.255.255.255', '127.0.0.0-127.255.255.255', '169.254.0.0-169.254.255.255', '172.16.0.0-172.31.255.255', '192.168.0.0-192.168.255.255', '100.64.0.0-100.127.255.255', '224.0.0.0-255.255.255.255']) {
+      expect(denied).toContain(`denied-peer-ip=${range}`);
+    }
+    expect(denied).toContain('denied-peer-ip=::1');
+    expect(c.indexOf('denied-peer-ip=0.0.0.0-255.255.255.255')).toBeLessThan(c.indexOf('allowed-peer-ip='));
+    expect(c.match(/^allowed-peer-ip=/gm)).toHaveLength(1);
+    // no user list: only time-limited REST credentials (use-auth-secret)
+    expect(c).not.toMatch(/^user=/m);
+    expect(c).not.toMatch(/^lt-cred-mech/m);
+  });
+
+  it('adds the TLS listener, certificate and realm only with TLS', () => {
+    const c = sh(`render_turnserver_conf 203.0.113.7 ${SECRET} turn.example.com 49152 49999 yes`).stdout;
+    expect(c).toContain('tls-listening-port=5349');
+    expect(c).toContain('cert=/etc/coturn/tls/fullchain.pem');
+    expect(c).toContain('pkey=/etc/coturn/tls/privkey.pem');
+    expect(c).toContain('realm=turn.example.com');
+    expect(c).toMatch(/^no-tlsv1$/m);
+    expect(c).not.toMatch(/^no-tls$/m);
+  });
+
+  it('renders egress rules that let relayed media reach only Asterisk RTP on this host', () => {
+    const n = sh('render_turn_nft 203.0.113.7 49152 49999').stdout;
+    expect(n).toContain('table inet betazen_turn');
+    expect(n).toContain('meta skuid "turnserver" udp sport 49152-49999 ip daddr 203.0.113.7 udp dport 10000-20000 accept');
+    expect(n).toContain('meta skuid "turnserver" udp sport 49152-49999 drop');
+    expect(n).toContain('meta skuid "turnserver" tcp sport 49152-49999 drop');
+    // the accept rule comes before the drop rule
+    expect(n.indexOf('dport 10000-20000 accept')).toBeLessThan(n.indexOf('udp sport 49152-49999 drop'));
+    expect(n).toContain('delete table inet betazen_turn'); // idempotent reload
+  });
+});

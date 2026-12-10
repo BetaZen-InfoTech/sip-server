@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { connect as tlsConnect } from 'node:tls';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
@@ -16,9 +17,14 @@ const execFileP = promisify(execFile);
 
 export const MANAGED_SERVICES = ['asterisk', 'mongod', 'redis-server', 'nginx', 'fail2ban', 'betazen-api', 'betazen-agent'] as const;
 
-/** Services this server runs: mongod only when MongoDB is installed locally. */
-export function managedServices(config: { BETAZEN_MONGODB_MODE: 'local' | 'remote' }): string[] {
-  return MANAGED_SERVICES.filter((s) => s !== 'mongod' || config.BETAZEN_MONGODB_MODE === 'local');
+/**
+ * Services this server runs: mongod only when MongoDB is installed locally, coturn only when the installer enabled
+ * TURN (TURN_ENABLED=1 in runtime.env).
+ */
+export function managedServices(config: { BETAZEN_MONGODB_MODE: 'local' | 'remote'; BETAZEN_RUNTIME_ENV_FILE?: string }): string[] {
+  const list: string[] = MANAGED_SERVICES.filter((s) => s !== 'mongod' || config.BETAZEN_MONGODB_MODE === 'local');
+  if (config.BETAZEN_RUNTIME_ENV_FILE && readEnvFile(config.BETAZEN_RUNTIME_ENV_FILE).TURN_ENABLED === '1') list.push('coturn');
+  return list;
 }
 
 export type ServiceState = 'active' | 'inactive' | 'failed' | 'activating' | 'deactivating' | 'unknown';
@@ -123,6 +129,10 @@ export function tlsCertInfo(file: string, now = new Date()): TlsCertInfo {
   } catch {
     return { present: false };
   }
+  return certInfoFromPem(pem, now);
+}
+
+function certInfoFromPem(pem: Buffer, now: Date): TlsCertInfo {
   try {
     const cert = new X509Certificate(pem);
     const validTo = new Date(cert.validTo);
@@ -139,6 +149,32 @@ export function tlsCertInfo(file: string, now = new Date()): TlsCertInfo {
   } catch {
     return { present: true, error: 'certificate could not be parsed' };
   }
+}
+
+/**
+ * The certificate nginx really presents for `servername` on this host (what a browser sees). Reading the installer's
+ * self-signed file instead would keep showing "self-signed" after Let's Encrypt took over the hostname.
+ * Chain validation is skipped on purpose: the point is to report what is served, issuer included.
+ */
+export function servedCertInfo(servername: string, now = new Date(), opts: { host?: string; port?: number; timeoutMs?: number } = {}): Promise<TlsCertInfo> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (r: TlsCertInfo) => {
+      if (settled) return;
+      settled = true;
+      resolve(r);
+    };
+    const sock = tlsConnect({ host: opts.host ?? '127.0.0.1', port: opts.port ?? 443, servername, rejectUnauthorized: false, timeout: opts.timeoutMs ?? 3000 }, () => {
+      const raw = sock.getPeerCertificate().raw;
+      sock.end();
+      done(raw ? certInfoFromPem(Buffer.from(raw), now) : { present: false });
+    });
+    sock.on('timeout', () => {
+      sock.destroy();
+      done({ present: false, error: 'TLS handshake timed out' });
+    });
+    sock.on('error', () => done({ present: false, error: 'could not connect to the HTTPS port' }));
+  });
 }
 
 export interface SshHardening {

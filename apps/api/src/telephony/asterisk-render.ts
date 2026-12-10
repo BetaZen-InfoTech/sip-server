@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { JOIN_EXTENSION, WEBRTC_RTP_TIMEOUT_S } from '../rtc/contracts';
 import { formatNumber, inboundForms, type Codec, type NumberFormat, type OperatorId } from './sip-model';
 
 /**
@@ -32,6 +33,8 @@ export interface RenderEndpoint {
   /** hex MD5 of "username:realm:password" */
   passwordMd5: string;
   outbound: { trunkName: string; callerE164: string; allowedPrefixes: string[] } | null;
+  /** Browser/app endpoint: DTLS-SRTP + ICE (webrtc = yes). Absent = false. */
+  webrtc?: boolean;
 }
 
 export interface RenderTrunk {
@@ -50,7 +53,7 @@ export interface RenderTrunk {
   /** Plain text: outbound digest authentication needs it. Only for register mode. */
   password: string | null;
   fromDomain: string | null;
-  dids: { e164: string; endpointUsername: string | null; label: string }[];
+  dids: { e164: string; endpointUsername: string | null; label: string; /** Phase 10: an IVR or AI route exists for this number (controlled mode only). */ managed?: boolean }[];
 }
 
 export interface RenderInput {
@@ -62,6 +65,8 @@ export interface RenderInput {
    * inbound calls); 'direct' is the Phase 6 output, byte for byte. Default 'direct'.
    */
   callRuntime?: 'controlled' | 'direct';
+  /** Render the bzjoin extension (controlled mode and at least one application-owned endpoint). Absent = false. */
+  join?: boolean;
 }
 
 export interface RenderedConfig {
@@ -104,6 +109,10 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
     L.push(`[transport-${proto}]`, 'type = transport', `protocol = ${proto}`, `bind = 0.0.0.0:${TRANSPORT_PORT}`, 'allow_reload = yes', '');
   }
 
+  // SIP over WebSocket (TLS is terminated by nginx; Asterisk sees plain ws on loopback). Only when a WebRTC endpoint
+  // exists, so installations without WebRTC endpoints keep byte-identical output.
+  if (input.endpoints.some((e) => e.webrtc)) L.push('[transport-ws]', 'type = transport', 'protocol = ws', 'allow_reload = yes', '');
+
   for (const e of input.endpoints) {
     L.push(
       `; ${e.extension} - ${e.displayName}`,
@@ -123,6 +132,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       'allow_subscribe = no',
       'trust_id_inbound = no',
       'send_pai = no',
+      ...(e.webrtc ? ['webrtc = yes', `rtp_timeout = ${WEBRTC_RTP_TIMEOUT_S}`] : []),
       '',
       `[${e.username}]`,
       'type = aor',
@@ -156,7 +166,8 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       `dtmf_mode = ${t.dtmfMode}`,
       'trust_id_inbound = no',
       // Match the carrier by source address only: otherwise anyone could pose as it by naming the endpoint in the From user.
-      ...(t.matchCidrs.length ? ['identify_by = ip'] : []),
+      // Always by address: a trunk without CIDRs is matched on its signalling host, never by user name (WSS clients arrive from loopback).
+      'identify_by = ip',
       ...(t.fromDomain ? [`from_domain = ${t.fromDomain}`] : []),
       ...(t.authMode === 'register' ? [`outbound_auth = ${id}-auth`, `from_user = ${t.username}`] : []),
       '',
@@ -166,9 +177,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       'qualify_frequency = 30',
       '',
     );
-    if (t.matchCidrs.length) {
-      L.push(`[${id}-identify]`, 'type = identify', `endpoint = ${id}`, `match = ${t.matchCidrs.join(',')}`, '');
-    }
+    L.push(`[${id}-identify]`, 'type = identify', `endpoint = ${id}`, `match = ${t.matchCidrs.length ? t.matchCidrs.join(',') : t.host}`, '');
     if (t.authMode === 'register') {
       L.push(
         `[${id}-auth]`,
@@ -240,6 +249,8 @@ function renderDialplan(input: RenderInput): string {
 
   // Internal numbers: every enabled endpoint, plus the echo test.
   L.push('[bz-internal]', 'exten => 600,1,Answer()', ' same => n,Echo()', ' same => n,Hangup()');
+  // Claimed incoming calls: the agent device dials bzjoin with its one-time token; the runtime verifies it and bridges.
+  if (input.join === true && controlled) L.push(`exten => ${JOIN_EXTENSION},1,Stasis(${STASIS_APP},join)`, ' same => n,Hangup(21)');
   for (const e of input.endpoints) {
     L.push(`exten => ${e.extension},1,NoOp(BetaZen internal call to ${e.extension})`, ...dialEndpoint(e.username, controlled));
   }
@@ -295,6 +306,9 @@ function renderDialplan(input: RenderInput): string {
         L.push(`exten => ${form},1,NoOp(BetaZen DID ${d.e164}${d.label ? ` (${d.label})` : ''})`);
         if (d.endpointUsername) {
           L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ...dialEndpoint(d.endpointUsername, controlled));
+        } else if (d.managed && controlled) {
+          // Phase 10: the number is routed to an IVR flow or an AI agent.
+          L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ` same => n,Stasis(${STASIS_APP},did,${d.e164})`, ' same => n,Hangup(34)');
         } else {
           L.push(' same => n,Hangup(21)');
         }
