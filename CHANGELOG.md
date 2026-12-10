@@ -2,18 +2,94 @@
 
 All notable changes to this project. Dates are UTC.
 
-## [0.7.0] - Unreleased (Phase 9, not yet deployed or live-tested)
+## [0.7.0] - 2026-12-10
+
+Phases 9, 10 and 12, built in parallel (for each phase: one designer, three builders, an integrator, two reviewers and a fixer) and merged into one release.
 
 ### Added
-- **WebRTC media.** coturn (time-limited credentials, relaying to private/loopback ranges refused), an nginx WSS proxy to Asterisk, a PJSIP WSS transport and WebRTC endpoints, and a join extension. Installer stages s118 and s145; helper commands `turn-apply` and `turn-status`.
-- **Incoming-call ring sessions.** One claim wins (`already_answered` for the others), reject, rejoin after a drop, timeout to missed call, optional SIP fallback. Migration `0007_webrtc_ring` adds `ring_sessions`, `devices` and the `rtc.settings` seed.
-- **Device registry and push.** Devices per voice account; FCM and APNs credential management in the vault. Real delivery stays BLOCKED until FCM/APNs credentials exist.
-- **New /v1 routes:** `webrtc/session`, `devices/*`, `calls/:id/answer|reject|rejoin|ring`; scopes `webrtc:session` and `devices:write`; events `call.claimed`, `call.ring_cancelled`, `call.reconnecting`, `call.reconnected`. SDKs regenerated.
-- **Admin panel:** "WebRTC & Devices" page (status and probes, devices, ring sessions, browser softphone), incoming-call policy, push tab.
-- **Flutter sample** `examples/flutter_calling` (analyze and unit tests only; APK and iOS builds not done).
+- **WebRTC and mobile calling (Phase 9).**
+  - Signalling and media:
+    - an nginx WSS proxy at `/rtc/ws` to Asterisk;
+    - coturn with time-limited credentials, refusing to relay to private or loopback ranges.
+  - Installer and helper: stages `s118_webrtc` and `s145_turn_tls`, helper commands `turn-apply` and `turn-status`.
+  - Incoming-call ring sessions:
+    - one original call session, and the first answer wins (the others get `409 already_answered`);
+    - a single-use join token;
+    - reject, rejoin after a drop, timeout to missed call and an optional SIP fallback.
+  - A device registry with push tokens in the vault; optional direct FCM and APNs VoIP.
+  - `/v1` routes: `webrtc/session`, `devices/*`, `calls/:id/answer|reject|rejoin|ring`.
+  - Admin panel: a "WebRTC & Devices" page with a browser softphone.
+  - A Flutter sample in `examples/flutter_calling`.
+  - Migration `0007_webrtc_ring`.
+- **IVR, AI calling and translation (Phase 10).**
+  - IVR flows:
+    - versioned graphs with a validator, a simulator and publish/rollback;
+    - multilingual menus;
+    - routing a DID number to a flow;
+    - prompts by upload or text-to-speech.
+  - AI providers (OpenAI, Deepgram, ElevenLabs, Gemini, Google Translate): keys stored write-only in the vault, and a test call to the real provider.
+  - AI voice agents, through ARI External Media over loopback:
+    - barge-in, handover to a person or an IVR flow;
+    - budgets and a fallback provider.
+  - Two-way live translation with each direction's audio kept apart.
+  - Transcripts and summaries, marked as AI-generated.
+  - Compliance:
+    - an AI disclosure prompt before the AI speaks;
+    - the owner must acknowledge data processing before any call audio leaves the server.
+  - Installer stage `s118_voice_media` and migration `0008_ai_ivr`.
+- **Monitoring, billing, backup and recovery (Phase 12).**
+  - Monitoring:
+    - Prometheus metrics on 127.0.0.1 only and a monitoring dashboard;
+    - 19 alert rules with email alerts (BLOCKED until SMTP is configured).
+  - Billing:
+    - versioned rate cards, with money stored as integer micro-units;
+    - usage records per call leg, an insert-only ledger, usage statements and reconciliation;
+    - `/v1/billing/*`.
+  - Backups:
+    - encrypted with age to two recipients (the server key and an owner passphrase);
+    - a restore drill, and restore with a snapshot taken first and automatic rollback;
+    - optional S3-compatible off-site copies.
+  - Update Center: Ed25519-signed manifests, downgrade refused, backup and call drain before an upgrade, code rollback.
+  - Recovery Center.
+  - Compliance: disclosures, a per-application do-not-call list (`/v1/compliance/opt-outs`), retention, erasure and export.
+  - Installer stage `s150_ops` with `--upgrade`, `--rollback` and `--release-key=`.
+  - Migration `0009_ops_billing`.
 
-### Not verified
-- coturn, nginx WSS and Asterisk `webrtc=yes` on a real server; the hangup-cause based reconnect decision on real Asterisk; real push delivery.
+### Fixed before release (found by the reviewers)
+- **Phase 9:**
+  - Every carrier trunk is now identified by IP address only. Before, a trunk without CIDRs could be reached over WSS by user name.
+  - A call to another tenant's claim-mode account was offered with the caller's tenant.
+  - An owner's device revocation was undone when the app registered again.
+  - Fallback ring sessions never settled.
+  - `call.ring_cancelled` could be sent twice.
+- **Phase 10:**
+  - The installer stage was inside a heredoc, so every install would have failed.
+  - A handover did not stop the AI worker.
+  - Daily AI budgets were only checked at session start.
+  - An application could hand a call over to an IVR flow it does not own.
+  - IVR recovery ignored the pinned version.
+  - Refused calls kept a voice session.
+  - DID routes outlived the number allocation.
+  - The endpoint ownership check was inverted.
+  - Provider allow-lists could be changed without step-up.
+- **Phase 12:**
+  - A restore that was canceled during the call drain still ran.
+  - Automatic rollback did not check migrations.
+  - A restore could write to other databases in the archive.
+  - The curl config of `backup-fetch` could be injected through a secret.
+  - The update helper accepted downgrades.
+  - Any application could block numbers for all applications.
+  - Unrated usage wrote ledger entries.
+  - Late CDRs were ignored.
+  - Reconciliation had a 1 % tolerance.
+
+### Still open (residual risks and gaps)
+- **Desk-phone and app SIP endpoints can be reached over `/rtc/ws` (WSS) with their digest credentials.** Carrier trunks are not exposed. A ticketed WebSocket is planned for Phase 13. Until then, use long random SIP passwords.
+- TURN has no per-credential quota, and its relay can reach all Asterisk RTP ports. The APNs topic is not checked against the bundle id.
+- The circuit breaker is not used for STT, LLM or realtime. Live transcripts are stored even when transcription is off. The AI disclosure text is set by the application.
+- IVR prompt audio (`/var/lib/betazen-prompts`) is not included in encrypted backups.
+- Local backup pruning can remove a backup that has not been uploaded off-site yet. Imported archives are not authenticated by HMAC.
+- Live checks on the dev server for the new features are listed in docs/TESTING.md. Real push, provider, SMTP and S3 delivery need owner credentials.
 
 ## [0.6.1] - 2026-12-10
 

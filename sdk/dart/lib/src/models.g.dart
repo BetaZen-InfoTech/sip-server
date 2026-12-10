@@ -1,5 +1,5 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.6.1
+// API version 0.7.0
 // ignore_for_file: unnecessary_cast, unnecessary_null_comparison
 
 /// Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key.

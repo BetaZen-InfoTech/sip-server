@@ -139,8 +139,9 @@ async function openPage(page: Page, name: string) {
 
 /** Completes the "Confirm it's you" dialog. With `expected`, the dialog must appear; otherwise it is optional (the MFA may still be fresh). */
 async function stepUpIfAsked(page: Page, secret: string, expected: boolean) {
-  const dialog = page.getByRole('dialog');
-  if (expected) await expect(dialog.getByRole('heading', { name: "Confirm it's you" })).toBeVisible();
+  // Only the step-up dialog counts: a form dialog that is still closing is not a verification prompt.
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: "Confirm it's you" }) });
+  if (expected) await expect(dialog).toBeVisible();
   else if (!(await dialog.waitFor({ state: 'visible', timeout: 2500 }).then(() => true, () => false))) return;
   await dialog.getByLabel('Console code').fill(await consoleToken('console_login'));
   await dialog.getByRole('button', { name: 'Verify' }).click();

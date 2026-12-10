@@ -1,5 +1,5 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.6.1
+// API version 0.7.0
 
 /** A voice agent or translator owned by the application. Calls use the published version. */
 export interface AiAgent {
