@@ -543,11 +543,11 @@ op_firewall_sip() {
   chmod 0600 "$AST_STAGING/last-firewall.cidrs"
 }
 
-# ---------------------------------------------------------------------- Phase 12: backups, restore, updates (ADR-44..47)
+# ---------------------------------------------------------------------- Phase 12: backups, restore, updates (ADR-47..47)
 # Long operations (backup, verify, restore, upgrade, rollback) are started here with systemd-run as
 # detached units and report through root-written JSON status files that the API only reads. The
 # internal "*-run" and "backup-create" operations are started by systemd, never through sudo.
-# Backups hold only data the API user can read (ADR-45); they are age-encrypted to PUBLIC recipients,
+# Backups hold only data the API user can read (ADR-48); they are age-encrypted to PUBLIC recipients,
 # and identities only ever arrive on stdin and live in variables, never in argv or on disk.
 OPS_DIR=/var/lib/betazen-ops
 STATUS_DIR=$OPS_DIR/status
@@ -1254,7 +1254,7 @@ op_backup_restore_run() {
   exit 2
 }
 
-# ---------------------------------------------------------------------- releases and the Update Center (ADR-47)
+# ---------------------------------------------------------------------- releases and the Update Center (ADR-50)
 NODE_BIN_PATH=$APP_PREFIX/runtime/node/bin/node
 HELPER_PATH=/usr/lib/betazen-sip/helpers/bz-helper
 
@@ -1444,7 +1444,7 @@ op_update_apply_run() {
   to="$(readlink -f "$APP_PREFIX/current")"
   if { [ "$irc" -ne 0 ] || [ "$health" != true ]; } && [ "$to" != "$from" ]; then
     st_step "$run" rollback running
-    # Old code must not run on a schema it does not know (ADR-47): when the failed upgrade already applied
+    # Old code must not run on a schema it does not know (ADR-50): when the failed upgrade already applied
     # migrations, or this cannot be checked, the code is left alone and the pre-upgrade backup is the way back.
     local unk urc=0; unk="$(unknown_migrations "$from")" && urc=0 || urc=$?
     if [ "$urc" -ne 0 ] || [ -n "$unk" ]; then

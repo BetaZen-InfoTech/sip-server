@@ -20,7 +20,7 @@ import { CURRENCY_CODES, MoneyError, formatMoney, formatRate, parseMoney, type C
 import { matchRule, rateAmount, type RateInput } from './rating';
 
 /**
- * Rate cards (ADR-42). A card is a draft until activated; an active card is immutable and cannot
+ * Rate cards (ADR-45). A card is a draft until activated; an active card is immutable and cannot
  * be back-dated, so changing a rate never rewrites history. Activating a card retires the card
  * that was active for the same (kind, scope) in the same transaction.
  */

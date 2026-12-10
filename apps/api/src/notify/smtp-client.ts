@@ -3,7 +3,7 @@ import net from 'node:net';
 import tls, { type ConnectionOptions, type TLSSocket } from 'node:tls';
 
 /**
- * Minimal SMTP submission client (ADR-41). TLS is mandatory: implicit TLS (port 465) or STARTTLS
+ * Minimal SMTP submission client (ADR-44). TLS is mandatory: implicit TLS (port 465) or STARTTLS
  * before any credentials are sent (if the server does not offer STARTTLS the session is aborted
  * with `smtp_tls_unavailable`). Certificates are verified, TLS 1.2 or newer. Errors carry the reply
  * code and the first reply line only, never the password.

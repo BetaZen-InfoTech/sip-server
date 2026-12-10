@@ -16,7 +16,7 @@ async function guard<T>(p: Promise<T>): Promise<T> {
   }
 }
 
-/** Alert rules, events and notification settings (ADR-41). */
+/** Alert rules, events and notification settings (ADR-44). */
 @Controller('alerts')
 @UseGuards(OwnerSessionGuard)
 export class AlertsController {

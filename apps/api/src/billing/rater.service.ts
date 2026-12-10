@@ -22,7 +22,7 @@ import type { RateCardService } from './rate-card.service';
 import { matchRule, rateAmount, type RateInput } from './rating';
 
 /**
- * Usage producers and the rater (ADR-43). Usage is metered from the call runtime (one record per
+ * Usage producers and the rater (ADR-46). Usage is metered from the call runtime (one record per
  * call leg) and confirmed by the CDR; ledger entries are written only for `final` records, in the
  * same transaction that advances the record's `rating_rev`, with deterministic ids so a retry or a
  * concurrent run can never charge twice.

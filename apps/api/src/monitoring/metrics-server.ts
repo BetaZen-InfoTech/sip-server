@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 /**
- * Metrics listener (ADR-40): 127.0.0.1 only, exactly GET /metrics. Nginx does not proxy it. A
+ * Metrics listener (ADR-43): 127.0.0.1 only, exactly GET /metrics. Nginx does not proxy it. A
  * request whose peer is not loopback, or that carries proxy headers (so it came through a proxy
  * on this host), is refused: scraping happens from the server itself.
  */

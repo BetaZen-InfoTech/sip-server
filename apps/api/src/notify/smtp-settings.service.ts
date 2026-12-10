@@ -9,7 +9,7 @@ import type { SecretVault } from '../security/secret-vault';
 import { SmtpError, isMailAddress, sendMail, type SmtpConnection } from './smtp-client';
 
 /**
- * SMTP settings (ADR-41, section 4.4). The password lives in the vault under `smtp.password` and is
+ * SMTP settings (ADR-44, section 4.4). The password lives in the vault under `smtp.password` and is
  * write-only: no API response ever contains it. The owner-login email OTP switch
  * (`security.email_otp_active`) is deliberately untouched by this module.
  */

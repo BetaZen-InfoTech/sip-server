@@ -3,7 +3,7 @@ import { safeRequest, type SafeResponse } from './safe-get';
 
 /**
  * Minimal S3-compatible client (AWS Signature V4, service "s3"): put, head, get (small objects),
- * delete and list. Used for off-site copies of the already-encrypted backups (ADR-44/45): only
+ * delete and list. Used for off-site copies of the already-encrypted backups (ADR-47/45): only
  * ciphertext and the public sidecar ever leave the server. The transport is injectable for tests.
  */
 

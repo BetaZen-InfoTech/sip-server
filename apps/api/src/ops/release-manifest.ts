@@ -2,7 +2,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { z } from 'zod';
 
 /**
- * Signed release manifest (ADR-47). The signature is Ed25519 over the exact manifest bytes, raw
+ * Signed release manifest (ADR-50). The signature is Ed25519 over the exact manifest bytes, raw
  * 64 bytes, base64. The public key is pinned on the server (/etc/betazen-sip/release-signing.pub)
  * and can only be set from the console, never from the panel.
  */

@@ -52,7 +52,7 @@ export const OP_SCHEMAS = {
   /** Endpoints, contacts, registrations and channel count as Asterisk sees them; read-only. */
   'asterisk.status': z.object({}).strict(),
 
-  // ---- Phase 12 (ADR-46/47): backups, restore, updates, recovery. Long operations are started here
+  // ---- Phase 12 (ADR-49/47): backups, restore, updates, recovery. Long operations are started here
   // and run as detached systemd units; identities and storage secrets only ever travel as payload.
   /** Writes the backup schedule, retention and age recipients (public keys); (re)applies the timer. */
   'backup.configure': z.object({ keepLast: z.number().int().min(1).max(90), keepDays: z.number().int().min(1).max(365), schedule: z.string().regex(HHMM_OR_OFF), includeRecordings: z.boolean() }).strict(),

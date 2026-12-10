@@ -7,7 +7,7 @@ import { BillingError, DEFAULT_BILLING_SETTINGS, DISCLAIMER, PERIOD_RE, periodOf
 import { CURRENCY_CODES, formatMoney, mulDivHalfUp, roundToMinor, type Currency } from './money';
 
 /**
- * Usage statements (ADR-42, section 5.5). They summarise metered usage from the price side of the
+ * Usage statements (ADR-45, section 5.5). They summarise metered usage from the price side of the
  * ledger for one application, one closed month and one currency. They are not tax invoices. An
  * issued statement is frozen together with a checksum of the ledger entries behind it; voiding it
  * never touches the ledger.

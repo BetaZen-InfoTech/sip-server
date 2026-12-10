@@ -3,7 +3,7 @@ import { deriveKey, type MasterKeyring } from '../security/secret-vault';
 
 /**
  * age (https://age-encryption.org) X25519 keys, derived deterministically so nothing new has to be
- * kept secret on disk (ADR-44): the server recipient comes from the master keyring, the owner
+ * kept secret on disk (ADR-47): the server recipient comes from the master keyring, the owner
  * recipient from a passphrase (scrypt) or is an owner-supplied public key.
  * Bech32 is implemented here (BIP-173 checksum, without the 90 character limit, as age does).
  */

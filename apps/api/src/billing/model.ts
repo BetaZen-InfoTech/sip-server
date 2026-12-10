@@ -2,7 +2,7 @@ import type { Currency } from './money';
 
 /**
  * Billing model: stored documents, view types and the error type shared by the billing services
- * (ADR-42, ADR-43). Documents use snake_case, views camelCase; money is integer micros in both,
+ * (ADR-45, ADR-46). Documents use snake_case, views camelCase; money is integer micros in both,
  * with a formatted string next to it in views.
  */
 

@@ -9,7 +9,7 @@ import { ratedView, type RatedView } from './rate-card.service';
 import type { RatingRunView } from './rater.service';
 
 /**
- * Ledger reads and the owner's adjustments (ADR-42). The ledger is insert-only at the database
+ * Ledger reads and the owner's adjustments (ADR-45). The ledger is insert-only at the database
  * role level: an adjustment is a new entry, never an edit.
  */
 

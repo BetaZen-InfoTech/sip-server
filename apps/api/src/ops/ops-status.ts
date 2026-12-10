@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { BackupMeta } from './model';
 
 /**
- * Root-written status files (ADR-46). Long operations run as detached systemd units that write
+ * Root-written status files (ADR-49). Long operations run as detached systemd units that write
  * JSON progress files in <dir>/status; the API only reads them. The files are untrusted input:
  * ids are validated before a path is built, size is bounded and the content is schema-checked.
  */

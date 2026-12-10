@@ -12,7 +12,7 @@ import { MAX_SERIES_POINTS, METRIC_RANGES, sampleId, type MetricRange } from './
 import { probeCertExpiry } from './tls-probe';
 
 /**
- * Metrics collector (ADR-40). Every 15 s each source is sampled independently with its own 3 s
+ * Metrics collector (ADR-43). Every 15 s each source is sampled independently with its own 3 s
  * deadline; a source that fails leaves its keys absent and adds a short note to `errors`. Once a
  * minute the snapshot is upserted into `metric_samples` (idempotent per minute bucket).
  */

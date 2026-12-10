@@ -2,7 +2,7 @@ import { DISK_MOUNT_BY_SLUG } from './prometheus';
 import { RULE_BY_ID, type MetricUnit } from './model';
 
 /**
- * Built-in alert rules (ADR-41): fixed kinds with owner-editable thresholds, no expression language.
+ * Built-in alert rules (ADR-44): fixed kinds with owner-editable thresholds, no expression language.
  * Each evaluator turns a metric snapshot into one result per labelled instance. `severity: null`
  * means "healthy"; an instance whose source is missing from the snapshot produces no result at all
  * (an unmeasured thing is neither firing nor resolved).

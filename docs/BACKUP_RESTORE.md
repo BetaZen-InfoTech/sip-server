@@ -13,7 +13,7 @@ Everything below is done from the admin panel (**Backups**, **Recovery Center**)
 | The generated Asterisk configuration and its kept revisions | to put a known-good SIP configuration back |
 | Recordings (only when you tick "Include call recordings") | large; off by default |
 
-**Not included (ADR-45):** database root and admin credentials, TLS private keys, SSH keys, WireGuard keys. These are root-only secrets. Because they are not in the backup, the API (which runs unprivileged) can read the encrypted archive for off-site upload without gaining any privilege. The installer creates new ones on a replacement server.
+**Not included (ADR-48):** database root and admin credentials, TLS private keys, SSH keys, WireGuard keys. These are root-only secrets. Because they are not in the backup, the API (which runs unprivileged) can read the encrypted archive for off-site upload without gaining any privilege. The installer creates new ones on a replacement server.
 
 `api.env`, `runtime.env` and `domain.env` are stored but never restored automatically: they describe one specific server.
 

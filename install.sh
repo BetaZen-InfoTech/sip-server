@@ -1772,7 +1772,7 @@ s140_domain_tls() {
 }
 
 # ---------------------------------------------------------------------- health (always)
-# Backups, restore, signed updates (Phase 12, ADR-44..47): tools, directories and units. The helper
+# Backups, restore, signed updates (Phase 12, ADR-47..47): tools, directories and units. The helper
 # operations (deploy/bz-helper) do the work; this stage only prepares what they need. A failed tool
 # install is a warning: the panel then reports tools_missing instead of the whole install failing.
 ensure_mongodb_repo() {

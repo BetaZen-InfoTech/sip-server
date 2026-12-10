@@ -55,7 +55,7 @@ tar -C dist-release -czf "dist-release/$NAME.tar.gz" "$NAME"
 echo "dist-release/$NAME.tar.gz"
 cat "dist-release/$NAME.tar.gz.sha256"
 
-# ---- Phase 12 (ADR-47): unsigned release manifest for the Update Center. Review it, then sign it
+# ---- Phase 12 (ADR-50): unsigned release manifest for the Update Center. Review it, then sign it
 # with scripts/sign-release.sh (the signing key stays with the owner, never on this machine's repo).
 # Tunables: CHANNEL (stable|beta), MIN_UPGRADE_FROM, DISRUPTIVE, RESTARTS_ASTERISK, IRREVERSIBLE_MIGRATIONS
 # (comma list), ROLLBACK_NOTES.

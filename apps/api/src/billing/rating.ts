@@ -2,7 +2,7 @@ import { daysInMonth, type Direction, type QuantityUnit, type RateCardDoc, type 
 import { mulDivHalfUp } from './money';
 
 /**
- * Pure rating functions (ADR-42/43). A card is matched by usage kind, direction, leg and the
+ * Pure rating functions (ADR-45/43). A card is matched by usage kind, direction, leg and the
  * longest number prefix; the amount is computed with exact integer arithmetic and rounded half-up
  * once, so the same input always gives the same micros.
  */

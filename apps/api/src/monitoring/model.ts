@@ -1,5 +1,5 @@
 /**
- * Monitoring model (ADR-40, ADR-41): metric units, the built-in alert rule definitions with their
+ * Monitoring model (ADR-43, ADR-44): metric units, the built-in alert rule definitions with their
  * seeded thresholds, RTP quality limits and the Q.850 to SIP table. Pure data and functions only.
  */
 
@@ -49,7 +49,7 @@ export const ALERT_RULE_DEFS: readonly AlertRuleDef[] = [
 export const RULE_IDS = ALERT_RULE_DEFS.map((r) => r.id);
 export const RULE_BY_ID = new Map(ALERT_RULE_DEFS.map((r) => [r.id, r]));
 
-/** RTP quality limits (ADR-40 section 4.2). A leg is "poor" when any limit is exceeded. */
+/** RTP quality limits (ADR-43 section 4.2). A leg is "poor" when any limit is exceeded. */
 export const POOR_JITTER_MS = 30;
 export const POOR_LOSS_PCT = 3;
 export const POOR_RTT_MS = 300;

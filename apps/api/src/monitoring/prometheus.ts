@@ -1,7 +1,7 @@
 import { sipForQ850 as sipFor } from './model';
 
 /**
- * Prometheus text exposition (version 0.0.4) for a metric snapshot (ADR-40). Only finite numbers
+ * Prometheus text exposition (version 0.0.4) for a metric snapshot (ADR-43). Only finite numbers
  * are written; a key that is absent from the snapshot produces no series. Output is sorted so a
  * given snapshot always renders the same bytes. Labels carry service, trunk, interface and mount
  * names only: never numbers, addresses of callers or tenant names.

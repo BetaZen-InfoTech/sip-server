@@ -13,7 +13,7 @@ import type { MetricsCollector } from './collector';
 import { ALERT_RULE_DEFS, RULE_BY_ID, dedupeKey, type AlertRuleDef, type Comparator, type MetricUnit } from './model';
 
 /**
- * Alerts (ADR-41). Per (rule, labels): pending -> firing -> resolved with a for-duration before
+ * Alerts (ADR-44). Per (rule, labels): pending -> firing -> resolved with a for-duration before
  * opening and two consecutive healthy evaluations before closing. One open event per dedupe key is
  * guaranteed by a partial unique index. Mail goes through an injected mailer; until SMTP is set up
  * every notification is recorded as `blocked_smtp`.

@@ -27,7 +27,7 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   call_events: ['find', 'insert'],
   // Published events are immutable; `remove` is only used when an application is deleted.
   event_outbox: ['find', 'insert', 'remove'],
-  // The billing ledger is append-only like the audit log: corrections are reversal entries (ADR-42).
+  // The billing ledger is append-only like the audit log: corrections are reversal entries (ADR-45).
   usage_ledger: ['find', 'insert'],
   // Retention run history is kept (TTL index removes old rows); the service never deletes them.
   retention_runs: ['find', 'insert', 'update'],

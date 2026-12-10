@@ -1,5 +1,5 @@
 /**
- * Money (ADR-42): integer micro-units, 1e-6 of the currency unit. Values are JS safe integers; the
+ * Money (ADR-45): integer micro-units, 1e-6 of the currency unit. Values are JS safe integers; the
  * rating functions multiply and divide with BigInt and round half away from zero only once, at the
  * end. Display and invoice lines round half-up to the currency's minor unit.
  */

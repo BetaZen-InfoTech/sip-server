@@ -5,7 +5,7 @@ import type { CallRuntime } from '../telephony/call-runtime';
 import { POOR_JITTER_MS, POOR_LOSS_PCT, POOR_RTT_MS } from './model';
 
 /**
- * RTP quality per live call leg (ADR-40, section 4.2). Asterisk exposes RTCP statistics through the
+ * RTP quality per live call leg (ADR-43, section 4.2). Asterisk exposes RTCP statistics through the
  * CHANNEL(rtcp,...) dialplan function, which ARI reads with GET /channels/{id}/variable. The text
  * format below follows the Asterisk documentation (semicolon separated, `key=value` pairs or the
  * documented positional order); it must be verified live on the target Asterisk (section 12).
