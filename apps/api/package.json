@@ -1,6 +1,6 @@
 {
   "name": "@betazen/api",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "BetaZen SIP Controller API: owner admin API (/admin/v1) and application API (/v1)",
   "main": "dist/main.js",

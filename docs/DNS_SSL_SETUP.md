@@ -67,6 +67,10 @@ recorded in the audit log.
 
 ## 4. Certificate
 
+**From the installer (0.6.1 and later):** `install.sh --domain=<domain>` does steps 1–4 below on its own. It runs at the end of every installer run and upgrade, but only when `sip-admin` already points at this server. See [INSTALLATION.md](INSTALLATION.md).
+
+**From the panel:**
+
 When `sip-admin` shows **Points here** or **Propagating · certificate OK**, the **Trusted
 certificate** section becomes available. A DNS change of a hostname or of the server address resets
 its status until the next check.

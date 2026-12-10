@@ -25,6 +25,8 @@ const USAGE = `Usage: betazen-sip <command>
   self-test              Read every data source the admin panel uses (run by the installer
                          inside the service sandbox); exit 2 if any check fails
   owner reset --confirm  Delete the owner account (sessions, MFA, recovery codes) to re-enroll
+  domain-auto [<domain>] Installer: save <domain> as the base domain if none is saved yet, run the
+                         same DNS check as the panel and print the hostnames ready for a certificate
 
   Installer / maintenance (need the schema-owner connection, MONGODB_ADMIN_URI):
   db-check               Connect and report version, replica set and transaction support
@@ -179,6 +181,34 @@ async function main(argv: string[]): Promise<number> {
         const chain = await ctx.audit.verifyChain();
         console.log(chain.ok ? `audit chain intact (${chain.checked} entries)` : `audit chain BROKEN at entry ${chain.brokenAtId}`);
         return chain.ok ? 0 : 2;
+      });
+    case 'domain-auto':
+      // Output for the installer, one fact per line: "base <domain>", "email <owner email>",
+      // "host <role> <fqdn> <dns status> <ready|not-ready>". Exit 0 also when nothing is ready.
+      return withContext(async (ctx) => {
+        const wanted = rest[0];
+        const saved = await ctx.domains.baseDomain();
+        if (wanted && !saved) {
+          await ctx.domains.update({ baseDomain: wanted }, 'installer');
+        } else if (wanted && saved && saved !== wanted.toLowerCase().replace(/\.$/, '')) {
+          console.error(`note: base domain ${saved} is already saved in the admin panel; --domain=${wanted} is ignored`);
+        }
+        const base = await ctx.domains.baseDomain();
+        if (!base) return 0;
+        console.log(`base ${base}`);
+        const owner = await ctx.auth.ownerProfile();
+        if (owner?.email) console.log(`email ${owner.email}`);
+        try {
+          await ctx.domains.verify('installer');
+        } catch (err) {
+          console.error(`note: DNS check not run: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        const o = await ctx.domains.overview();
+        for (const h of o.hosts) {
+          if (!h.enabled || !h.fqdn) continue;
+          console.log(`host ${h.role} ${h.fqdn} ${h.dnsStatus} ${h.certReady ? 'ready' : 'not-ready'}`);
+        }
+        return 0;
       });
     case 'owner':
       if (rest[0] !== 'reset') break;

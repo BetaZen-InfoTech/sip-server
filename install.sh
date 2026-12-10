@@ -25,6 +25,16 @@
 #                              Or set BETAZEN_MONGODB_URI, or answer the prompt.
 #                              The URI is never put on the command line.
 #
+# Domain and trusted certificate - remembered afterwards:
+#   --domain=example.com       base domain. When sip-admin.<domain> (and
+#                              sip-api.<domain>) already point at this server,
+#                              a Let's Encrypt certificate is issued and served
+#                              at the end of the run, then renewed automatically.
+#                              Without it, a domain saved in the admin panel is
+#                              used. If DNS is not ready yet, the run still
+#                              succeeds and the next run tries again.
+#   --acme-email=EMAIL         address for Let's Encrypt (default: owner email)
+#
 # Safety : refuses to run on a server with existing workloads (other listening
 #          services, Docker containers, cPanel, unmanaged Asterisk/DB/web
 #          servers). Never overwrites the master key or generated passwords.
@@ -34,7 +44,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.6.0"
+INSTALLER_VERSION="0.6.1"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -80,6 +90,10 @@ MODE=install
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
 DB_MODE_FLAG=""
 DB_URI_FILE=""
+DOMAIN_FLAG=""
+ACME_EMAIL_FLAG=""
+DOMAIN_ENV=/etc/betazen-sip/domain.env
+TLS_ACTIVE_HOST=""
 
 # ---------------------------------------------------------------------- output
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_bld=$'\e[1m'; c_off=$'\e[0m'
@@ -103,6 +117,10 @@ for arg in "$@"; do
     --mongodb=local|--mongodb=remote) DB_MODE_FLAG="${arg#--mongodb=}" ;;
     --mongodb=*) echo "--mongodb must be 'local' or 'remote'"; exit 64 ;;
     --mongodb-uri-file=*) DB_URI_FILE="${arg#--mongodb-uri-file=}" ;;
+    --domain=*) DOMAIN_FLAG="$(printf '%s' "${arg#--domain=}" | tr 'A-Z' 'a-z')"; DOMAIN_FLAG="${DOMAIN_FLAG%.}"
+      [[ "$DOMAIN_FLAG" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo "--domain must be a DNS name such as example.com"; exit 64; } ;;
+    --acme-email=*) ACME_EMAIL_FLAG="${arg#--acme-email=}"
+      [[ "$ACME_EMAIL_FLAG" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]] || { echo "--acme-email is not a valid address"; exit 64; } ;;
     --version) echo "betazen-sip installer $INSTALLER_VERSION (Asterisk $ASTERISK_VERSION, MongoDB $MONGODB_SERIES)"; exit 0 ;;
     --help|-h) usage; exit 0 ;;
     --upgrade|--rollback|--repair|--uninstall)
@@ -349,7 +367,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s120_tls_selfsigned s130_admin_site)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s120_tls_selfsigned s130_admin_site s140_domain_tls)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1645,6 +1663,79 @@ EOF
   ok "Admin panel: https://$(server_ips | head -1)/ (self-signed certificate until a domain is configured)"
 }
 
+# ---------------------------------------------------------------------- trusted certificate (always)
+# Issues a Let's Encrypt certificate for sip-admin (and sip-api) once their DNS points at this server,
+# with the same DNS check as the admin panel, and serves the hostnames with it. Never fails the run:
+# while DNS is not ready the panel stays on the self-signed certificate, and every later run retries.
+s140_domain_tls() {
+  local base email out line admin="" api="" names live=/etc/letsencrypt/live/betazen-domains
+  local site=/etc/nginx/sites-available/betazen-domains h covered code
+  base="$DOMAIN_FLAG"; [ -n "$base" ] || base="$(env_get "$DOMAIN_ENV" BETAZEN_DOMAIN)"
+  email="$ACME_EMAIL_FLAG"; [ -n "$email" ] || email="$(env_get "$DOMAIN_ENV" BETAZEN_ACME_EMAIL)"
+  if [ -n "$DOMAIN_FLAG$ACME_EMAIL_FLAG" ]; then
+    touch "$DOMAIN_ENV"; chmod 0640 "$DOMAIN_ENV"
+    if [ -n "$DOMAIN_FLAG" ]; then env_set "$DOMAIN_ENV" BETAZEN_DOMAIN "$DOMAIN_FLAG"; fi
+    if [ -n "$ACME_EMAIL_FLAG" ]; then env_set "$DOMAIN_ENV" BETAZEN_ACME_EMAIL "$ACME_EMAIL_FLAG"; fi
+  fi
+  if ! out="$(/usr/local/sbin/betazen-sip domain-auto ${base:+"$base"} 2>&1)"; then
+    warn "Domain check could not run: $(tail -1 <<<"$out"). The panel keeps the self-signed certificate."
+    return 0
+  fi
+  base=""
+  while IFS= read -r line; do
+    set -f; set -- $line; set +f
+    case "${1:-}" in
+      base) base="${2:-}" ;;
+      email) [ -n "$email" ] || email="${2:-}" ;;
+      host)
+        if [ "${5:-}" = ready ]; then
+          case "${2:-}" in sip-admin) admin="${3:-}" ;; sip-api) api="${3:-}" ;; esac
+        elif [ "${2:-}" = sip-admin ] || [ "${2:-}" = sip-api ]; then
+          warn "${3:-}: DNS ${4:-unknown}, not ready for a certificate yet"
+        fi ;;
+      note:) info "$line" ;;
+    esac
+  done <<<"$out"
+  if [ -z "$base" ]; then
+    info "No domain configured: the admin panel uses the self-signed certificate (add --domain=example.com, or use Domains & SSL in the panel)"
+    return 0
+  fi
+  if [ -z "$admin" ]; then
+    warn "sip-admin.$base does not point at this server yet. Create an A record for it (and sip-api.$base) with the value $(server_ips | head -1), DNS only (no proxy). The next installer run, or Domains & SSL in the panel, issues the certificate."
+    return 0
+  fi
+  names="$admin${api:+ $api}"
+
+  # Already served with a valid certificate for exactly these names: renewals are certbot.timer's job.
+  covered=1
+  for h in $names; do
+    [ -s "$live/fullchain.pem" ] && openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$h" 2>/dev/null | grep -q 'does match' \
+      && [ -L /etc/nginx/sites-enabled/betazen-domains ] && grep -q "server_name $h;" "$site" 2>/dev/null || covered=0
+  done
+  if [ "$covered" = 1 ] && openssl x509 -in "$live/fullchain.pem" -noout -checkend 1209600 >/dev/null 2>&1; then
+    ok "Trusted certificate active for $names (renewed automatically by certbot.timer)"
+    TLS_ACTIVE_HOST="$admin"
+    return 0
+  fi
+
+  info "Requesting a Let's Encrypt certificate for $names"
+  if ! "$HELPER" tls-issue production "${email:--}" $names; then
+    warn "Certificate request failed (see the output above). The panel keeps the self-signed certificate; fix the cause and run the installer again, or use Domains & SSL."
+    return 0
+  fi
+  if ! "$HELPER" web-apply production "$admin" "${api:--}"; then
+    warn "Certificate issued, but the nginx sites for $names could not be applied (see above); Domains & SSL in the panel can retry."
+    return 0
+  fi
+  code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' --resolve "$admin:443:127.0.0.1" "https://$admin/admin/v1/health" 2>/dev/null || true)"
+  if [ "$code" = 200 ]; then
+    ok "Admin panel served at https://$admin/ with a trusted Let's Encrypt certificate"
+    TLS_ACTIVE_HOST="$admin"
+  else
+    warn "Certificate installed, but https://$admin/ did not answer as expected (HTTP $code)"
+  fi
+}
+
 # ---------------------------------------------------------------------- health (always)
 health() {
   CURRENT_STAGE=health
@@ -1756,7 +1847,11 @@ health() {
   printf '  %-22s %s\n' "MongoDB" "$( [ "$DB_MODE" = local ] && echo "$(mongod --version 2>/dev/null | sed -n 's/^db version v//p') (local, loopback, replica set $MONGODB_RS)" || echo "remote ($(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^database: *//p'))")"
   printf '  %-22s %s\n' "Redis" "$(redis-server --version 2>/dev/null | awk '{print $3}' | tr -d 'v=')"
   printf '  %-22s %s\n' "Controller" "$(readlink -f "$PREFIX/current" 2>/dev/null || echo 'not deployed') (Node.js $("$NODE_BIN" --version 2>/dev/null || echo '?'))"
-  printf '  %-22s %s\n' "Admin panel" "https://$(server_ips | head -1)/"
+  if [ -n "$TLS_ACTIVE_HOST" ]; then
+    printf '  %-22s %s\n' "Admin panel" "https://$TLS_ACTIVE_HOST/ (trusted certificate; https://$(server_ips | head -1)/ stays as a fallback)"
+  else
+    printf '  %-22s %s\n' "Admin panel" "https://$(server_ips | head -1)/"
+  fi
   local owner_line
   owner_line="$(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^owner: *//p' || true)"
   printf '  %-22s %s\n' "Owner" "${owner_line:-?}"
@@ -1769,13 +1864,17 @@ health() {
     ""|"not enrolled"*) echo "  First login: run 'betazen-sip enroll-token' on this console and open the admin panel." ;;
     *) echo "  Sign in: open the admin panel; get the console code with 'betazen-sip login-token'." ;;
   esac
-  echo "  The browser warns about the self-signed certificate: compare its SHA-256 with"
-  echo "  'openssl x509 -in $TLS_DIR/server.crt -noout -fingerprint -sha256' before continuing."
+  if [ -z "$TLS_ACTIVE_HOST" ]; then
+    echo "  The browser warns about the self-signed certificate: compare its SHA-256 with"
+    echo "  'openssl x509 -in $TLS_DIR/server.crt -noout -fingerprint -sha256' before continuing."
+  fi
   echo
   echo "  Pending (later releases / owner input):"
   echo "    - SMTP for email OTP (until then sign-in uses 'betazen-sip login-token')"
   echo "    - Owner SSH public key, then disable password + root SSH login (SEC-15)"
-  echo "    - Domain: create the DNS records, verify, issue the certificate (admin panel > Domains & SSL)"
+  if [ -z "$TLS_ACTIVE_HOST" ]; then
+    echo "    - Domain: point sip-admin/sip-api at this server, then re-run with --domain=<domain> (or admin panel > Domains & SSL)"
+  fi
   echo "    - WireGuard management VPN peer, operator VPN to CCR2004"
   echo "    - SIP trunks (operator handoff data), Meta, AI providers"
   echo "${c_bld}================================================================================${c_off}"

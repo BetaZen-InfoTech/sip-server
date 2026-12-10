@@ -2,6 +2,23 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.6.1] - 2026-12-10
+
+### Added
+- **Trusted certificate from the installer.**
+  - A new option `install.sh --domain=<domain>`, optionally with `--acme-email=<email>`. The domain is remembered for later runs.
+  - A new stage `s140_domain_tls`, run on every installer run and upgrade:
+    - runs the panel's DNS check (`betazen-sip domain-auto`);
+    - when `sip-admin` points here, issues a Let's Encrypt certificate for `sip-admin`, plus `sip-api` if it points here too;
+    - serves both names with it and checks the result over HTTPS.
+  - A domain the owner saved in the admin panel is used without the flag.
+  - A run where the certificate is already valid changes nothing.
+  - A DNS or certificate problem prints a warning but never fails the run.
+  - The installation summary shows the trusted hostname.
+
+### Fixed
+- **The admin domain stayed on the self-signed certificate.** On the dev server, DNS and port 80 were correct, but the certificate was never requested: until now this was a manual step in Domains & SSL. Certificate Transparency logs showed no certificate ever issued for the hostname.
+
 ## [0.6.0] - 2026-12-10
 
 Phase 8: API gateway, application integration and webhooks. One designer, three builders, an integrator, two reviewers and a fixer.

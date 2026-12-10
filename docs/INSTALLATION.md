@@ -1,6 +1,6 @@
 # Installation
 
-> **Installer v0.6.0** installs the infrastructure layer plus the controller application: Node.js runtime,
+> **Installer v0.6.1** installs the infrastructure layer plus the controller application: Node.js runtime,
 > MongoDB (local) or a connection to your MongoDB (remote), owner admin API, public `/v1` API, the privileged
 > agent and the admin panel, which is served over HTTPS on the server IP (and on `sip-admin.<your-domain>`
 > once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)). Signed online distribution
@@ -36,15 +36,32 @@ match the manifest. Production dependencies are installed on the server from the
 ## 3. Run (VPS SSH shell, as root)
 
 ```bash
-scp dist-release/betazen-sip-0.6.0.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.6.1.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.6.0.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.6.0.tar.gz
-sudo bash betazen-sip-0.6.0/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.6.0/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.6.0/install.sh
+sha256sum betazen-sip-0.6.1.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.6.1.tar.gz
+sudo bash betazen-sip-0.6.1/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.6.1/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.6.1/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
+
+### Domain and trusted certificate (recommended)
+
+Before the run, create A records for `sip-admin.<domain>` and `sip-api.<domain>` with the server's IPv4 address. If you use Cloudflare, set them to DNS only (grey cloud). Then add the domain to the command:
+
+```bash
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.6.1/install.sh --domain=example.com
+```
+
+At the end of the run the installer:
+
+1. Saves the domain (unless the admin panel already has one).
+2. Runs the same DNS check as **Domains & SSL**.
+3. If `sip-admin` points at this server, requests a Let's Encrypt certificate for `sip-admin` (and `sip-api` if it points here too).
+4. Serves both names with that certificate.
+
+Renewal is automatic (`certbot.timer`). The domain is remembered in `/etc/betazen-sip/domain.env`, so later runs and upgrades need no flag. A run where the certificate is already valid changes nothing. If DNS is not ready yet, the run still succeeds: the panel stays on the self-signed certificate, and the next run, or **Domains & SSL**, issues the certificate. Use `--acme-email=you@example.com` to choose the Let's Encrypt contact address; the default is the owner's email.
 
 ### Database: local or remote MongoDB
 
@@ -61,7 +78,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.6.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.6.1/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 
