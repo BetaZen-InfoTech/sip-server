@@ -25,6 +25,8 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   schema_migrations: ['find'],
   // The call event log is append-only for the service, like the audit log (retention is a TTL index).
   call_events: ['find', 'insert'],
+  // Published events are immutable; `remove` is only used when an application is deleted.
+  event_outbox: ['find', 'insert', 'remove'],
 };
 
 interface Privilege {

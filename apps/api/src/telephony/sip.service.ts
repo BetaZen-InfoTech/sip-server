@@ -38,8 +38,16 @@ export interface EndpointDoc {
   outbound_did: string | null;
   allowed_prefixes: string[];
   secret_rotated_at: Date | null;
+  /** Owning application (a voice account's endpoint); missing or null = an owner endpoint. */
+  app_id?: string | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** Who performs a change: the owner (panel) or an application (/v1). Recorded in the audit log. */
+export interface Actor {
+  type: 'owner' | 'application';
+  id: string;
 }
 
 export interface TrunkDoc {
@@ -90,6 +98,8 @@ export interface ConfigVersionDoc {
   error?: string | null;
   created_at: Date;
   created_by: string;
+  /** When rendering of this revision began: voice-account changes made up to then are contained in it. */
+  render_started_at?: Date;
   finished_at?: Date | null;
 }
 
@@ -108,6 +118,7 @@ export const endpointView = (e: EndpointDoc) => ({
   outboundTrunkId: e.outbound_trunk_id,
   outboundDid: e.outbound_did,
   allowedPrefixes: e.allowed_prefixes,
+  appId: e.app_id ?? null,
   createdAt: iso(e.created_at),
   updatedAt: iso(e.updated_at),
   secretRotatedAt: iso(e.secret_rotated_at ?? e.created_at),
@@ -213,8 +224,19 @@ export class SipService {
     return this.store.col<SettingDoc>('server_settings');
   }
 
-  private async log(actorId: string, meta: RequestMeta, a: SpecificAudit, result: 'success' | 'failure' = 'success') {
-    await this.audit.append({ actorType: 'owner', actorId, result, ip: meta.ip, requestId: meta.requestId, ...a });
+  private async log(actorId: string, meta: RequestMeta, a: SpecificAudit, result: 'success' | 'failure' = 'success', actorType: 'owner' | 'application' | 'system' = 'owner') {
+    await this.audit.append({ actorType, actorId, result, ip: meta.ip, requestId: meta.requestId, ...a });
+  }
+
+  private didAllocations() {
+    return this.store.col<{ _id: string; app_id: string; tenant_id: string | null }>('did_allocations');
+  }
+
+  private applyListeners: ((job: JobDoc) => Promise<void>)[] = [];
+
+  /** Called after a configuration revision was recorded as applied (also when found out later by reconciliation). */
+  addApplyListener(fn: (job: JobDoc) => Promise<void>) {
+    this.applyListeners.push(fn);
   }
 
   // ------------------------------------------------------------------------ overview
@@ -263,9 +285,25 @@ export class SipService {
     if (fields.length) throw new SipError('invalid', 'invalid endpoint settings', fields);
   }
 
+  /** An endpoint owned by application X may only present DIDs allocated to X as caller ID. */
+  private async checkAppOutboundDid(appId: string | null | undefined, outboundDid: string | null) {
+    if (!appId || !outboundDid) return;
+    const alloc = await this.didAllocations().findOne({ _id: outboundDid });
+    if (!alloc || alloc.app_id !== appId) {
+      throw new SipError('invalid', 'invalid endpoint settings', [{ path: 'outboundDid', message: 'this endpoint belongs to an application; the caller ID must be a DID allocated to that application' }]);
+    }
+  }
+
   async createEndpoint(raw: unknown, actorId: string, meta: RequestMeta = {}) {
+    const r = await this.createEndpointFor(raw, { type: 'owner', id: actorId }, meta, { appId: null });
+    return { endpoint: r.endpoint, password: r.password };
+  }
+
+  /** Shared by the SIP page (owner endpoints) and voice accounts (appId set). The password is generated here and returned once. */
+  async createEndpointFor(raw: unknown, actor: Actor, meta: RequestMeta, opts: { appId: string | null }) {
     const input = EndpointInput.parse(raw);
     await this.checkEndpointRefs(input);
+    await this.checkAppOutboundDid(opts.appId, input.outboundDid);
     await this.assertEndpointFree(input.username, input.extension);
     const id = randomUUID();
     const password = generatePassword();
@@ -285,6 +323,7 @@ export class SipService {
       outbound_did: input.outboundDid,
       allowed_prefixes: input.allowedPrefixes,
       secret_rotated_at: null,
+      ...(opts.appId ? { app_id: opts.appId } : {}),
       created_at: now,
       updated_at: now,
     };
@@ -295,8 +334,8 @@ export class SipService {
       if (isDuplicateKey(err)) throw new SipError('conflict', 'username or extension already exists');
       throw err;
     }
-    await this.log(actorId, meta, { action: 'sip.endpoint.created', targetType: 'sip_endpoint', targetId: id, details: { username: input.username, extension: input.extension } });
-    return { endpoint: endpointView(doc), password };
+    await this.log(actor.id, meta, { action: 'sip.endpoint.created', targetType: 'sip_endpoint', targetId: id, details: { username: input.username, extension: input.extension, appId: opts.appId } }, 'success', actor.type);
+    return { endpoint: endpointView(doc), password, doc };
   }
 
   private async assertEndpointFree(username: string, extension: string, exceptId?: string) {
@@ -304,7 +343,7 @@ export class SipService {
     if (clash) throw new SipError('conflict', clash.username === username ? `username ${username} already exists` : `extension ${extension} already exists`);
   }
 
-  async updateEndpoint(id: string, raw: unknown, actorId: string, meta: RequestMeta = {}) {
+  async updateEndpoint(id: string, raw: unknown, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner') {
     const cur = await this.endpoints().findOne({ _id: id });
     if (!cur) throw new SipError('not_found', 'endpoint not found');
     const patch = asObject(raw);
@@ -325,6 +364,7 @@ export class SipService {
       ...patch,
     });
     await this.checkEndpointRefs(input);
+    await this.checkAppOutboundDid(cur.app_id, input.outboundDid);
     if (input.extension !== cur.extension) await this.assertEndpointFree(input.username, input.extension, id);
     const set = {
       extension: input.extension,
@@ -344,29 +384,49 @@ export class SipService {
       if (isDuplicateKey(err)) throw new SipError('conflict', `extension ${input.extension} already exists`);
       throw err;
     }
-    await this.log(actorId, meta, { action: 'sip.endpoint.updated', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username, changed: changedKeys(cur, set) } });
+    await this.log(actorId, meta, { action: 'sip.endpoint.updated', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username, changed: changedKeys(cur, set) } }, 'success', actorType);
     return { endpoint: endpointView({ ...cur, ...set }) };
   }
 
   async rotateEndpoint(id: string, actorId: string, meta: RequestMeta = {}) {
+    const r = await this.rotateEndpointFor(id, { type: 'owner', id: actorId }, meta);
+    return { endpoint: r.endpoint, password: r.password };
+  }
+
+  async rotateEndpointFor(id: string, actor: Actor, meta: RequestMeta = {}) {
     const cur = await this.endpoints().findOne({ _id: id });
     if (!cur) throw new SipError('not_found', 'endpoint not found');
     const password = generatePassword();
     await this.vault.put(`sip.endpoint.${id}`, 'sip-endpoint-password', password);
     const now = this.now();
     await this.endpoints().updateOne({ _id: id }, { $set: { secret_rotated_at: now, updated_at: now } });
-    await this.log(actorId, meta, { action: 'sip.endpoint.password_rotated', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username } });
+    await this.log(actor.id, meta, { action: 'sip.endpoint.password_rotated', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username } }, 'success', actor.type);
     return { endpoint: endpointView({ ...cur, secret_rotated_at: now, updated_at: now }), password };
   }
 
-  async deleteEndpoint(id: string, actorId: string, meta: RequestMeta = {}) {
+  async setEndpointEnabled(id: string, enabled: boolean, actor: Actor, meta: RequestMeta = {}) {
     const cur = await this.endpoints().findOne({ _id: id });
     if (!cur) throw new SipError('not_found', 'endpoint not found');
+    await this.endpoints().updateOne({ _id: id }, { $set: { enabled, updated_at: this.now() } });
+    await this.log(actor.id, meta, { action: 'sip.endpoint.updated', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username, changed: ['enabled'] } }, 'success', actor.type);
+  }
+
+  async deleteEndpoint(id: string, actorId: string, meta: RequestMeta = {}, opts: { allowAppOwned?: boolean } = {}) {
+    const cur = await this.endpoints().findOne({ _id: id });
+    if (!cur) throw new SipError('not_found', 'endpoint not found');
+    if (cur.app_id && !opts.allowAppOwned) {
+      throw new SipError('in_use', `this endpoint is owned by application ${cur.app_id}; delete the voice account instead`);
+    }
     const routed = await this.dids().find({ route_endpoint_id: id }).toArray();
     if (routed.length) throw new SipError('in_use', `${routed.length} DID(s) route to this endpoint (${routed.map((d) => d._id).join(', ')}); change their routing first`);
     await this.endpoints().deleteOne({ _id: id });
     await this.vault.delete(`sip.endpoint.${id}`).catch(() => undefined);
     await this.log(actorId, meta, { action: 'sip.endpoint.deleted', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username } });
+  }
+
+  /** Whether a DID routes to this endpoint (voice account deletion is refused while it does). */
+  async didsRoutedTo(endpointId: string): Promise<string[]> {
+    return (await this.dids().find({ route_endpoint_id: endpointId }).toArray()).map((d) => d._id);
   }
 
   // ------------------------------------------------------------------------ trunks
@@ -473,7 +533,15 @@ export class SipService {
   private async checkDidRefs(i: DidInput) {
     const fields: { path: string; message: string }[] = [];
     if (!(await this.trunks().findOne({ _id: i.trunkId }))) fields.push({ path: 'trunkId', message: 'trunk not found' });
-    if (i.routeEndpointId && !(await this.endpoints().findOne({ _id: i.routeEndpointId }))) fields.push({ path: 'routeEndpointId', message: 'endpoint not found' });
+    const ep = i.routeEndpointId ? await this.endpoints().findOne({ _id: i.routeEndpointId }) : null;
+    if (i.routeEndpointId && !ep) fields.push({ path: 'routeEndpointId', message: 'endpoint not found' });
+    // A DID allocated to an application only routes to that application's voice accounts, and vice versa.
+    const alloc = await this.didAllocations().findOne({ _id: i.number });
+    if (ep?.app_id && (!alloc || alloc.app_id !== ep.app_id)) {
+      fields.push({ path: 'routeEndpointId', message: `this endpoint belongs to application ${ep.app_id}; allocate the DID to it first` });
+    } else if (ep && alloc && ep.app_id !== alloc.app_id) {
+      fields.push({ path: 'routeEndpointId', message: `this DID is allocated to application ${alloc.app_id}; route it to one of that application's voice accounts or to nothing` });
+    }
     if (fields.length) throw new SipError('invalid', 'invalid DID settings', fields);
   }
 
@@ -512,6 +580,7 @@ export class SipService {
   async deleteDid(number: string, actorId: string, meta: RequestMeta = {}) {
     const cur = await this.dids().findOne({ _id: number });
     if (!cur) throw new SipError('not_found', 'DID not found');
+    if (await this.didAllocations().findOne({ _id: number })) throw new SipError('in_use', 'this DID is allocated to an application; release it first');
     const users = await this.endpoints().countDocuments({ outbound_did: number });
     if (users) throw new SipError('in_use', `${users} endpoint(s) use this DID as caller ID; change them first`);
     await this.dids().deleteOne({ _id: number });
@@ -672,12 +741,15 @@ export class SipService {
   async apply(actorId: string, meta: RequestMeta = {}) {
     await this.reconcileVersions();
     const revision = await this.nextRevision();
+    // Taken before reading any state: voice-account changes up to this instant are contained in the render.
+    const renderStartedAt = this.now();
     const [input, firewallCidrs] = await Promise.all([this.buildRenderInput(revision), this.firewallCidrs()]);
     const r = renderAsterisk(input);
     const doc: ConfigVersionDoc = {
       _id: randomUUID(),
       kind: 'asterisk',
       revision,
+      render_started_at: renderStartedAt,
       status: 'applying',
       sha256: this.shownHashes(r),
       content_sha256: this.contentHash(renderAsterisk({ ...input, revision: 0 }), firewallCidrs),
@@ -716,6 +788,7 @@ export class SipService {
     // Remember which dialplan is now installed: the kill switch and call limits only bind in controlled mode.
     const mode = (await this.settings().findOne({ _id: SETTING_RUNTIME_MODE }))?.value;
     await this.settings().updateOne({ _id: SETTING_APPLIED_RUNTIME_MODE }, { $set: { value: mode === 'direct' ? 'direct' : 'controlled', updated_at: now, updated_by: job.requested_by } }, { upsert: true });
+    for (const fn of this.applyListeners) await fn(job);
   }
 
   async onApplyFailed(job: JobDoc, error: string | null) {

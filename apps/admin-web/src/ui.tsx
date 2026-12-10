@@ -226,3 +226,60 @@ export function CodeInput(props: { value: string; onChange: (v: string) => void;
     />
   );
 }
+
+// ------------------------------------------------------------------ shared states (Phase 8)
+
+export function Loading({ label = 'Loading…' }: { label?: string }) {
+  return (
+    <div className="flex items-center gap-2 p-4 text-sm text-slate-500" role="status">
+      <Spinner className="h-4 w-4" /> {label}
+    </div>
+  );
+}
+
+/** Empty state: what this list is for and the next action. */
+export function EmptyState({ children, testId }: { children: ReactNode; testId?: string }) {
+  return (
+    <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-600" data-testid={testId}>
+      {children}
+    </div>
+  );
+}
+
+/** Error with a Retry button (load failures). */
+export function LoadFailed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  return (
+    <div>
+      <ErrorNote error={error} />
+      <button type="button" className="btn btn-secondary" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
+/** Responsive wrapper: wide tables scroll inside it, never the page. */
+export function TableWrap({ children }: { children: ReactNode }) {
+  return <div className="overflow-x-auto">{children}</div>;
+}
+
+export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: { id: T; label: string }[]; value: T; onChange: (t: T) => void; label: string }) {
+  return (
+    <div className="-mx-1 mb-4 overflow-x-auto">
+      <div role="tablist" aria-label={label} className="flex min-w-max gap-1 border-b border-slate-200 px-1">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            type="button"
+            aria-selected={value === t.id}
+            className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${value === t.id ? 'border-sky-500 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+            onClick={() => onChange(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

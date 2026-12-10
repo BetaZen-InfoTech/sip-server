@@ -36,8 +36,13 @@ async function main() {
     COOKIE_SECURE: process.env.E2E_COOKIE_SECURE ?? 'true',
     BETAZEN_CALL_RUNTIME: 'off',
   });
-  const ctx = await createAppContext(config);
+  // Fast webhook retries so the Deliveries test sees a dead letter in seconds (Phase 8 events module).
+  const ctx = await createAppContext(config, { events: { backoffBaseMs: 200, backoffCapMs: 400, maxAttempts: 2, pollMs: 200 } });
   await migrate(ctx.store);
+  // The background services the API process starts in main.ts; guarded so the harness also runs against older builds.
+  ctx.events?.worker?.start();
+  ctx.usage?.start?.();
+  ctx.callRequests?.startSweeper?.();
   const admin = await createAdminApp(ctx, { logger: ['error', 'warn'] });
 
   const web = express();

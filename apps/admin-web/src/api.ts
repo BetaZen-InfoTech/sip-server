@@ -260,6 +260,9 @@ export interface WebhookEndpoint {
   createdAt: string;
   lastDeliveryAt: string | null;
   lastStatus: 'delivered' | 'failed' | 'blocked' | null;
+  /** Phase 8: the previous signing secret is also accepted until this time (rotation overlap). */
+  previousSecretValidUntil?: string | null;
+  consecutiveFailures?: number;
 }
 
 export interface Delivery {
@@ -272,6 +275,9 @@ export interface Delivery {
   durationMs: number;
   responseSnippet: string;
   createdAt: string;
+  /** Phase 8 */
+  attempt?: number | null;
+  dispatchId?: string | null;
 }
 
 export interface ApplicationDetail extends Application {
@@ -315,6 +321,8 @@ export interface SipEndpoint {
   createdAt: string;
   updatedAt: string;
   secretRotatedAt: string | null;
+  /** Phase 8: set when the endpoint belongs to an application (a voice account). */
+  appId?: string | null;
 }
 
 export interface SipTrunk {
@@ -425,6 +433,9 @@ export interface CallSessionView {
   endReason: EndReason | null;
   hangupCause: number | null;
   hangupText: string | null;
+  /** Phase 8: set when the call belongs to an application. */
+  applicationId?: string | null;
+  tenantId?: string | null;
 }
 export interface CallEventView {
   seq: number;
@@ -527,4 +538,211 @@ export interface CdrStatusView {
   pendingBytes: number | null;
   total: number;
   rejectedLines: number;
+}
+
+
+// ------------------------------------------------------------------ application integration (Phase 8)
+
+export interface Tenant {
+  id: string;
+  name: string;
+  externalRef: string;
+  agencyId: string | null;
+  status: 'active' | 'disabled';
+  /** false when the external reference left the application's mapping (every /v1 call on it answers 403 tenant_not_mapped). */
+  usable: boolean;
+}
+
+export type VoiceAccountState = 'pending_apply' | 'active' | 'disabled';
+
+export interface VoiceAccount {
+  id: string;
+  tenantId: string;
+  externalRef: string | null;
+  displayName: string;
+  state: VoiceAccountState;
+  credentialsPending: boolean;
+  enabled: boolean;
+  sip: { username: string; extension: string };
+  outbound: { callerId: string | null; allowedPrefixes: string[] } | null;
+  createdBy?: 'owner' | 'application';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoiceAccountCreated {
+  voiceAccount: VoiceAccount;
+  sip: { username: string; password: string; domain: string; port: number; transports: string[] };
+  notice: string;
+}
+
+export interface VoiceAccountRotated {
+  voiceAccount: VoiceAccount;
+  sip: { username: string; password: string };
+  notice: string;
+}
+
+export interface DidAllocation {
+  number: string;
+  tenantId: string | null;
+  note: string;
+  allocatedAt: string;
+  /** Voice account the DID currently routes to, when any. */
+  inboundVoiceAccountId?: string | null;
+  /** Voice accounts that use this DID as outbound caller ID. */
+  callerIdUsers?: number;
+}
+
+export interface AppPolicy {
+  maxVoiceAccounts: number;
+  maxConcurrentCalls: number;
+  callsPerMinute: number;
+  requestsPerMinute: number;
+  allowOutbound: boolean;
+  allowedPrefixes: string[];
+  extensionRange: { from: number; to: number } | null;
+  updatedAt?: string | null;
+}
+
+export interface ExtensionRangeRow {
+  appId: string;
+  appName?: string;
+  from: number;
+  to: number;
+}
+
+export interface UsageDay {
+  day: string;
+  apiRequests: number;
+  apiRateLimited: number;
+  callsInbound: number;
+  callsOutbound: number;
+  callsInternal: number;
+  callsAnswered: number;
+  callsMissed: number;
+  callsFailed: number;
+  talkSeconds: number;
+  originateRequests: number;
+  originateRefused: number;
+  originateFailed: number;
+  webhookDelivered: number;
+  webhookFailedAttempts: number;
+  webhookDead: number;
+  wsEventsSent: number;
+}
+
+export interface UsageReport {
+  items: UsageDay[];
+  totals: Partial<Omit<UsageDay, 'day'>>;
+  live?: { activeCalls: number; originating: number; maxConcurrentCalls: number; voiceAccounts: { count: number; max: number } };
+}
+
+export type DispatchState = 'pending' | 'in_flight' | 'retrying' | 'delivered' | 'dead' | 'canceled';
+
+export interface Dispatch {
+  id: string;
+  eventId: string;
+  eventType: string;
+  endpointId: string;
+  sequence: number;
+  state: DispatchState;
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string | null;
+  lastAttemptAt: string | null;
+  lastHttpStatus: number | null;
+  lastError: string | null;
+  deadReason: 'max_attempts' | 'expired' | 'blocked' | 'gone' | null;
+  replays: number;
+  synthetic?: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface OutboxEvent {
+  eventId: string;
+  event: string;
+  timestamp: string;
+  schemaVersion: number;
+  sequence: number;
+  applicationId: string;
+  tenantId: string | null;
+  data: Record<string, unknown>;
+}
+
+export interface DispatchDetail {
+  dispatch: Dispatch;
+  attempts: Delivery[];
+  envelope: OutboxEvent | null;
+}
+
+export interface WorkerStatus {
+  running: boolean;
+  workerId: string;
+  pending: number;
+  retrying: number;
+  inFlight: number;
+  dead: number;
+  oldestDueAgeSec: number | null;
+  lastRunAt: string | null;
+  streams: { connections: number; byApp: Record<string, number> };
+}
+
+export interface ProvisioningSettings {
+  autoApply: boolean;
+}
+
+/** The subset of OpenAPI 3.1 the API reference page renders. */
+export interface OpenApiDoc {
+  openapi: string;
+  info: { title?: string; version?: string; description?: string };
+  paths: Record<string, Record<string, OpenApiOperation>>;
+  components?: { schemas?: Record<string, JsonSchema>; securitySchemes?: Record<string, unknown> };
+  'x-websocket'?: Record<string, unknown>;
+}
+
+export interface JsonSchema {
+  type?: string | string[];
+  description?: string;
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  items?: JsonSchema;
+  enum?: unknown[];
+  const?: unknown;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  allOf?: JsonSchema[];
+  additionalProperties?: boolean | JsonSchema;
+  format?: string;
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  default?: unknown;
+  $ref?: string;
+}
+
+export interface OpenApiOperation {
+  operationId?: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  security?: Record<string, string[]>[];
+  parameters?: { name: string; in: string; required?: boolean; description?: string; schema?: JsonSchema }[];
+  requestBody?: { content?: Record<string, { schema?: JsonSchema }> };
+  responses?: Record<string, { description?: string; content?: Record<string, { schema?: JsonSchema }> }>;
+  'x-idempotent'?: boolean;
+  'x-errors'?: string[];
+}
+
+/** Admin list endpoints wrap their array under a name; accept a bare array too. */
+export function listOf<T>(r: unknown, ...keys: string[]): T[] {
+  if (Array.isArray(r)) return r as T[];
+  if (r && typeof r === 'object') {
+    const o = r as Record<string, unknown>;
+    for (const k of [...keys, 'items']) if (Array.isArray(o[k])) return o[k] as T[];
+    for (const v of Object.values(o)) if (Array.isArray(v)) return v as T[];
+  }
+  return [];
 }

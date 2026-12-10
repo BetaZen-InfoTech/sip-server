@@ -438,4 +438,148 @@ export const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    id: '0006_app_integration',
+    description: 'Tenants, voice accounts, DID allocations, app policies, call requests, usage, idempotency keys, event outbox and webhook dispatches',
+    async up(db) {
+      // ------------------------------------------------------------ tenants (an application's business units)
+      await ensureCollection(db, 'tenants', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'name', 'external_ref', 'status', 'created_at', 'updated_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: UUID_PATTERN },
+          app_id: { bsonType: 'string' },
+          name: { bsonType: 'string', minLength: 2, maxLength: 80 },
+          external_ref: { bsonType: 'string', pattern: '^[A-Za-z0-9_.:-]{1,128}$' },
+          agency_id: nullable('string'),
+          status: { enum: ['active', 'disabled'] },
+        },
+      });
+      await db.collection('tenants').createIndex({ app_id: 1, external_ref: 1 }, { unique: true });
+      await db.collection('tenants').createIndex({ app_id: 1, created_at: 1 });
+
+      // ------------------------------------------------------------ voice accounts (SIP endpoints owned by an application)
+      await ensureCollection(db, 'voice_accounts', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'tenant_id', 'endpoint_id', 'display_name', 'desired_enabled', 'state', 'credentials_pending', 'changed_at', 'created_by', 'created_at', 'updated_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: UUID_PATTERN },
+          state: { enum: ['pending_apply', 'active', 'disabled'] },
+          desired_enabled: { bsonType: 'bool' },
+          credentials_pending: { bsonType: 'bool' },
+          external_ref: nullable('string'),
+          created_by: { enum: ['owner', 'application'] },
+        },
+      });
+      const va = db.collection('voice_accounts');
+      await va.createIndex({ endpoint_id: 1 }, { unique: true });
+      await va.createIndex({ app_id: 1, tenant_id: 1, created_at: 1 });
+      await va.createIndex({ app_id: 1, external_ref: 1 }, { unique: true, partialFilterExpression: { external_ref: { $type: 'string' } } });
+      await va.createIndex({ state: 1, changed_at: 1 });
+
+      // ------------------------------------------------------------ DID allocations (one DID, one application)
+      await ensureCollection(db, 'did_allocations', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'allocated_at', 'allocated_by'],
+        properties: {
+          _id: { bsonType: 'string', pattern: '^\\+[1-9][0-9]{6,14}$' },
+          tenant_id: nullable('string'),
+          note: { bsonType: 'string', maxLength: 200 },
+        },
+      });
+      await db.collection('did_allocations').createIndex({ app_id: 1, tenant_id: 1 });
+
+      // ------------------------------------------------------------ application policies (quotas)
+      await ensureCollection(db, 'app_policies', {
+        bsonType: 'object',
+        required: ['_id', 'max_voice_accounts', 'max_concurrent_calls', 'calls_per_minute', 'requests_per_minute', 'allow_outbound', 'allowed_prefixes', 'updated_at', 'updated_by'],
+        properties: {
+          max_voice_accounts: { bsonType: ['int', 'long', 'double'], minimum: 0, maximum: 10_000 },
+          max_concurrent_calls: { bsonType: ['int', 'long', 'double'], minimum: 0, maximum: 1000 },
+          calls_per_minute: { bsonType: ['int', 'long', 'double'], minimum: 1, maximum: 600 },
+          requests_per_minute: { bsonType: ['int', 'long', 'double'], minimum: 60, maximum: 6000 },
+          allow_outbound: { bsonType: 'bool' },
+          allowed_prefixes: { bsonType: 'array', maxItems: 20, items: { bsonType: 'string', pattern: '^\\+[1-9][0-9]{0,5}$' } },
+        },
+      });
+
+      // ------------------------------------------------------------ originate requests (POST /v1/calls)
+      await ensureCollection(db, 'call_requests', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'voice_account_id', 'endpoint_id', 'destination', 'state', 'created_at', 'expires_at'],
+        properties: {
+          _id: { bsonType: 'string', pattern: UUID_PATTERN },
+          state: { enum: ['originating', 'linked', 'failed', 'canceled'] },
+          metadata: nullable('object'),
+        },
+      });
+      await db.collection('call_requests').createIndex({ app_id: 1, state: 1 });
+      await db.collection('call_requests').createIndex({ state: 1, expires_at: 1 });
+      await db.collection('call_requests').createIndex({ created_at: 1 }, { expireAfterSeconds: 30 * 86_400, name: 'ttl_30d' });
+
+      // ------------------------------------------------------------ daily usage (kept: Phase 12 billing reads it)
+      await ensureCollection(db, 'usage_daily', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'day', 'day_start', 'updated_at'],
+        properties: { day: { bsonType: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' } },
+      });
+      await db.collection('usage_daily').createIndex({ app_id: 1, day: -1 });
+      await db.collection('usage_daily').createIndex({ day: 1 });
+
+      // ------------------------------------------------------------ idempotency keys (24 h)
+      await ensureCollection(db, 'idempotency_keys', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'request_hash', 'state', 'created_at'],
+        properties: { _id: { bsonType: 'string', pattern: '^[0-9a-f]{64}$' }, state: { enum: ['in_progress', 'completed'] } },
+      });
+      await db.collection('idempotency_keys').createIndex({ created_at: 1 }, { expireAfterSeconds: 86_400, name: 'ttl_24h' });
+
+      // ------------------------------------------------------------ event outbox and webhook dispatches
+      await ensureCollection(db, 'event_outbox', {
+        bsonType: 'object',
+        required: ['_id', 'app_id', 'sequence', 'type', 'occurred_at', 'created_at', 'body', 'synthetic'],
+        properties: {
+          _id: { bsonType: 'string', pattern: '^evt_[0-9a-f-]{36}$' },
+          sequence: { bsonType: ['int', 'long'], minimum: 1 },
+          type: { bsonType: 'string', maxLength: 64 },
+          body: { bsonType: 'string', maxLength: 65_536 },
+          synthetic: { bsonType: 'bool' },
+          dedupe_key: nullable('string'),
+        },
+      });
+      const outbox = db.collection('event_outbox');
+      await outbox.createIndex({ app_id: 1, sequence: 1 }, { unique: true });
+      await outbox.createIndex({ app_id: 1, dedupe_key: 1 }, { unique: true, partialFilterExpression: { dedupe_key: { $type: 'string' } }, name: 'dedupe' });
+      await outbox.createIndex({ session_id: 1 }, { partialFilterExpression: { session_id: { $type: 'string' } } });
+      await outbox.createIndex({ created_at: 1 }, { expireAfterSeconds: 30 * 86_400, name: 'ttl_30d' });
+
+      await ensureCollection(db, 'webhook_dispatches', {
+        bsonType: 'object',
+        required: ['_id', 'event_id', 'app_id', 'endpoint_id', 'event_type', 'sequence', 'state', 'attempts', 'max_attempts', 'next_attempt_at', 'created_at', 'updated_at'],
+        properties: {
+          state: { enum: ['pending', 'in_flight', 'retrying', 'delivered', 'dead', 'canceled'] },
+          attempts: { bsonType: ['int', 'long'], minimum: 0 },
+          max_attempts: { bsonType: ['int', 'long'], minimum: 1, maximum: 50 },
+          dead_reason: { enum: ['max_attempts', 'expired', 'blocked', 'gone', null] },
+          last_error: { bsonType: ['string', 'null'], maxLength: 300 },
+        },
+      });
+      const d = db.collection('webhook_dispatches');
+      await d.createIndex({ event_id: 1, endpoint_id: 1 }, { unique: true });
+      await d.createIndex({ state: 1, next_attempt_at: 1 });
+      await d.createIndex({ state: 1, lease_until: 1 });
+      await d.createIndex({ app_id: 1, state: 1, created_at: -1 });
+      await d.createIndex({ endpoint_id: 1, created_at: -1 });
+      await d.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0, name: 'ttl_expires_at' });
+
+      // ------------------------------------------------------------ indexes on earlier collections (new optional fields)
+      await db.collection('webhook_deliveries').createIndex({ dispatch_id: 1 }, { partialFilterExpression: { dispatch_id: { $type: 'string' } } });
+      await db.collection('call_sessions').createIndex({ app_id: 1, created_at: -1 }, { partialFilterExpression: { app_id: { $type: 'string' } } });
+      await db.collection('call_sessions').createIndex({ app_id: 1, state: 1 }, { partialFilterExpression: { app_id: { $type: 'string' } } });
+      await db.collection('sip_endpoints').createIndex({ app_id: 1 }, { partialFilterExpression: { app_id: { $type: 'string' } } });
+
+      // Owner opt-in; never overwrite what the owner set.
+      await db.collection('server_settings').updateOne({ _id: 'apps.auto_apply' as never }, { $setOnInsert: { value: { enabled: false }, updated_at: new Date(), updated_by: 'system' } }, { upsert: true });
+    },
+  },
 ];

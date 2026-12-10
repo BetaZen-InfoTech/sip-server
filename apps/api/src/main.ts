@@ -30,6 +30,11 @@ async function bootstrap() {
   const pub = await createPublicApp(ctx);
   await pub.listen(config.PUBLIC_LISTEN_PORT, config.PUBLIC_LISTEN_HOST);
   log.log(`application API listening on ${config.PUBLIC_LISTEN_HOST}:${config.PUBLIC_LISTEN_PORT}`);
+  // Phase 8: WebSocket stream on the public listener, webhook delivery worker, usage flush, originate sweeper.
+  ctx.events.stream.attach(pub.getHttpServer());
+  ctx.events.worker.start();
+  ctx.usage.start();
+  ctx.callRequests.startSweeper();
 
   if (callRuntimeEnabled(config)) {
     ctx.calls.start();
@@ -41,6 +46,12 @@ async function bootstrap() {
   }
 
   const shutdown = async () => {
+    // Reverse order of start: stream, worker (waits for in-flight deliveries), usage flush, sweepers.
+    await ctx.events.stream.close().catch(() => undefined);
+    await ctx.events.worker.stop().catch(() => undefined);
+    await ctx.usage.stop().catch(() => undefined);
+    ctx.callRequests.stopSweeper();
+    ctx.provisioning.stop();
     await ctx.calls.stop();
     ctx.cdr.stop();
     ctx.recordings.stopSweeper();

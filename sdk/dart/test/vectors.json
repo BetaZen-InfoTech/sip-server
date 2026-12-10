@@ -1,0 +1,14 @@
+[
+  {
+    "secret": "whsec_test_one",
+    "timestamp": 1767225600,
+    "body": "{\"eventId\":\"evt_1\",\"event\":\"call.completed\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"schemaVersion\":1,\"sequence\":7,\"applicationId\":\"app1\",\"tenantId\":null,\"data\":{\"note\":\"héllo ☃\"}}",
+    "signature": "v1=114c98658e3e840906eb430aae285ff14eeed046675996aaec1f5c04565f5711"
+  },
+  {
+    "secret": "whsec_test_two",
+    "timestamp": 1767225700,
+    "body": "{\"eventId\":\"evt_1\",\"event\":\"call.completed\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"schemaVersion\":1,\"sequence\":7,\"applicationId\":\"app1\",\"tenantId\":null,\"data\":{\"note\":\"héllo ☃\"}}",
+    "signature": "v1=4c700d8c959d6dc039753fb521edd7a47cb02425a0002d67c86fd18420d159da"
+  }
+]

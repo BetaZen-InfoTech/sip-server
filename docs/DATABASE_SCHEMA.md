@@ -1,0 +1,101 @@
+# Database schema
+
+MongoDB 8 (replica set, ADR-16). Every collection has a `$jsonSchema` validator created by a migration (`apps/api/src/database/migrations.ts`), and the list of collections lives in `COLLECTIONS` (`src/database/mongo.ts`). The service role (`roles.ts`) gets read/write on every collection except those listed under "Role limits" below.
+
+This page documents the schema as of migration `0006_app_integration` (release 0.6.0). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
+
+Conventions: ids are strings (UUID) unless stated; times are BSON dates in UTC; secrets are never stored in plaintext: they are HMAC hashes (`*_hash`) or encrypted vault entries referenced by `secret_id`.
+
+## Role limits
+
+| Collection | Service role may | Why |
+|---|---|---|
+| `audit_logs` | find, insert | tamper-evident hash chain, append only |
+| `call_events` | find, insert | append-only call log, retention by TTL |
+| `event_outbox` | find, insert, remove | published events are immutable; `remove` only when an application is deleted |
+| `schema_migrations` | find | only the admin role migrates |
+
+The role has no `changeStream` privilege (the design does not use change streams).
+
+## 0001 security foundation
+
+| Collection | Purpose and key fields | Indexes / TTL |
+|---|---|---|
+| `server_settings` | Owner settings, one document per key (`_id` = key such as `calls.outbound_blocked`, `apps.auto_apply`); `value`, `updated_at`, `updated_by` | none beyond `_id` |
+| `owner_account` | The single owner: `singleton`, `email`, `password_hash` (Argon2id), TOTP secret reference, `status`, `created_at` | unique `singleton` (`one_owner`) |
+| `console_tokens` | One-time console codes: `purpose`, `token_hash`, `expires_at`, `used_at` | unique `token_hash`; `purpose, used_at, expires_at`; TTL 1 day after `expires_at` (0004) |
+| `secrets` | Encrypted vault: `name`, `purpose`, `current_version`, `versions[]` (`key_version`, `nonce`, `ciphertext`, `auth_tag`) | unique `name` |
+| `auth_challenges` | Sign-in and step-up challenges: `token_hash`, `owner_id`, `purpose`, `possession_method`, `expires_at` | unique `token_hash`; TTL 1 day after `expires_at` |
+| `otp_challenges` | Email codes: `auth_challenge_id`, `code_hash`, `attempts`, `max_attempts`, `expires_at`, `sent_at` | `auth_challenge_id, created_at`; TTL 1 day after `expires_at` |
+| `recovery_codes` | `owner_id`, `code_hash`, `used_at` | unique `code_hash`; `owner_id, used_at` |
+| `admin_sessions` | `token_hash`, `csrf_token_hash`, `owner_id`, `last_seen_at`, `idle_timeout_sec`, `absolute_expires_at`, `mfa_verified_at`, `revoked_at` | unique `token_hash`; `owner_id, revoked_at, last_seen_at` |
+| `login_throttle` | Brute-force counters: `failures`, `window_start` | TTL 1 day after `window_start` |
+| `audit_logs` | `occurred_at`, `actor_type` (owner, application, system), `action`, `result`, `details`, `prev_hash`, `hash` | unique `hash`; `occurred_at`; `action, _id` |
+| `counters` | Named counters (`_id` = name). Includes `webhook_seq:<appId>` (per-application event sequence) and call sequence counters | none |
+
+## 0002 domains, jobs, applications
+
+| Collection | Purpose and key fields | Indexes / TTL |
+|---|---|---|
+| `domain_hosts` | `role`, `fqdn`, `enabled`, `updated_at` | unique `fqdn` |
+| `dns_checks` | `checked_at`, `results` | `checked_at`; TTL 90 days |
+| `privileged_jobs` | Jobs for the privileged agent: `op`, `params`, `status`, `requested_by`, `active_lock` | `created_at`; `status`; unique partial `active_lock` (`one_active_job`) |
+| `applications` | `name`, `kind` (bizenly, waapi, meta_whatsapp, custom), `status`, `scopes`, `mapping`, `created_at` | unique `name` |
+| `app_credentials` | `app_id`, `client_id`, `secret_hash` (HMAC), `label`, `revoked_at`, `last_used_at` | unique `client_id`; `app_id` |
+| `app_access_tokens` | `token_hash`, `app_id`, `credential_id`, `scopes`, `expires_at` | unique `token_hash`; TTL on `expires_at` (1 day grace) |
+| `webhook_endpoints` | `app_id`, `url`, `events`, `secret_id`, `enabled`, `last_delivery_at`, `last_status`. 0.6 optional: `previous_secret_id`, `previous_secret_expires_at`, `consecutive_failures` | `app_id` |
+| `webhook_deliveries` | One row per delivery **attempt** (log): `endpoint_id`, `event`, `status`, `http_status`, `error`, `duration_ms`. 0.6 optional: `dispatch_id`, `attempt`, `signed_with` | `endpoint_id, created_at`; TTL 30 days (`ttl_30d`); partial `dispatch_id` (0006) |
+
+## 0003 SIP core
+
+| Collection | Purpose and key fields | Indexes |
+|---|---|---|
+| `sip_endpoints` | Phones: `username`, `extension`, `display_name`, `codecs`, `max_contacts`, `enabled`, `secret_id`, `outbound_trunk_id`, `outbound_did`, `allowed_prefixes`. 0.6 optional: `app_id` (owner application; missing or null = owner endpoint) | unique `username`; unique `extension`; partial `app_id` (0006) |
+| `sip_trunks` | Operator trunks: `name`, `operator`, `auth_mode`, `host`, `port`, `transport`, `match_cidrs`, `codecs`, `number_format`, `max_channels`, `enabled`, password in the vault | unique `name` |
+| `did_numbers` | `_id` = E.164 number, `trunk_id`, `route_endpoint_id`, `label`, `enabled` | `trunk_id` |
+| `config_versions` | Rendered Asterisk configuration revisions: `kind`, `revision`, `sha256`, `files`, `status`, `created_by`. 0.6 optional: `render_started_at` | unique `kind, revision` |
+
+## 0004 TTL cleanup
+
+Adds the TTL indexes listed above (`auth_challenges`, `otp_challenges`, `console_tokens`, `login_throttle`, `dns_checks`). No new collection.
+
+## 0005 calls
+
+| Collection | Purpose and key fields | Indexes / TTL |
+|---|---|---|
+| `call_sessions` | One document per call: `state`, `direction`, `from`, `to`, `did`, `a_channel_id`, `legs[]`, timestamps, `end_reason`, `talk_seconds`, `version` (optimistic concurrency). 0.6 optional ownership stamp: `app_id`, `tenant_id`, `voice_account_id`, `app_metadata` | unique `a_channel_id`; `legs.channel_id`; `state, created_at`; `created_at`; partial `app_id, created_at` and `app_id, state` (0006) |
+| `call_events` | Append-only: `session_id`, `seq`, `type`, `leg_id`, `at`, `data` | unique `session_id, seq`; TTL 180 days on `at` |
+| `recordings` | `session_id`, `name`, `format`, `state`, `consent`, `retention_until`, `started_at` | unique `name`; `session_id`; `state, retention_until`; `started_at` |
+| `cdr_records` | Asterisk CDR rows: `uniqueid`, `linkedid`, `start`, `end`, `session_id`, `ingested_at` | `start`; `linkedid`; `uniqueid`; `session_id` |
+
+## 0006 application integration (Phase 8)
+
+| Collection | Purpose and key fields | Indexes / TTL |
+|---|---|---|
+| `tenants` | An application's business unit: `app_id`, `name` (2-80), `external_ref` (workstation, WAapi account or phone number ID), `agency_id`, `status` (active, disabled) | unique `app_id, external_ref`; `app_id, created_at` |
+| `voice_accounts` | Links a tenant to an owned SIP endpoint: `app_id`, `tenant_id`, `endpoint_id`, `external_ref`, `display_name`, `desired_enabled`, `state` (pending_apply, active, disabled), `credentials_pending`, `changed_at`, `rotations`, `created_by` | unique `endpoint_id`; `app_id, tenant_id, created_at`; unique partial `app_id, external_ref`; `state, changed_at` |
+| `did_allocations` | `_id` = E.164 number (equals `did_numbers._id`), `app_id`, `tenant_id` (null = any tenant), `note`, `allocated_at`, `allocated_by` | `app_id, tenant_id` |
+| `app_policies` | `_id` = application id: `max_voice_accounts`, `max_concurrent_calls`, `calls_per_minute`, `requests_per_minute`, `allow_outbound`, `allowed_prefixes`, `extension_range`, `updated_by`. A missing document means the safe defaults | none |
+| `call_requests` | Pending `POST /v1/calls` originations: `_id` = the final call id, `app_id`, `voice_account_id`, `endpoint_id`, `destination`, `state` (originating, linked, failed, canceled), `expires_at` | `app_id, state`; `state, expires_at`; TTL 30 days on `created_at` |
+| `usage_daily` | One row per application and UTC day (`_id` = `<appId>:<YYYY-MM-DD>`): API, call, webhook and WebSocket counters (counts only, no money) | `app_id, day`; `day` |
+| `idempotency_keys` | `_id` = SHA-256 of `appId:key`, `request_hash`, `state`, `status`, `response` (secrets redacted) | TTL 24 hours on `created_at` |
+| `event_outbox` | Immutable published events: `_id` = `evt_<uuid>`, `app_id`, `tenant_id`, `sequence` (gap-free per application), `type`, `occurred_at`, `body` (the exact JSON envelope, at most 64 KiB), `synthetic`, `dedupe_key`, `session_id` | unique `app_id, sequence`; unique partial `app_id, dedupe_key` (`dedupe`); partial `session_id`; TTL 30 days on `created_at` |
+| `webhook_dispatches` | One row per event and subscribed endpoint: `event_id`, `app_id`, `endpoint_id`, `state` (pending, in_flight, retrying, delivered, dead, canceled), `attempts`, `max_attempts`, `next_attempt_at`, `lease_owner`, `lease_until`, `last_http_status`, `last_error`, `dead_reason`, `replays`, `expires_at` | unique `event_id, endpoint_id`; `state, next_attempt_at`; `state, lease_until`; `app_id, state, created_at`; `endpoint_id, created_at`; TTL on `expires_at` (set to finish time + 30 days) |
+
+The migration also inserts the setting `apps.auto_apply` (`{ enabled: false }`) with `$setOnInsert`, so an existing value is never overwritten.
+
+## Retention summary
+
+| Data | Kept |
+|---|---|
+| Event outbox and finished dispatches | 30 days |
+| Webhook attempt log, call requests | 30 days |
+| Call events | 180 days |
+| DNS checks | 90 days |
+| Idempotency keys | 24 hours |
+| Usage counters (`usage_daily`) | not expired |
+| Audit log | not expired (tamper-evident chain) |
+
+## Check the live schema
+
+`betazen-sip` (CLI) and the installer run `assertSchemaCurrent` after migrating. To list what a server has: `mongosh` as `betazen_admin`, then `db.getCollectionInfos()` and `db.<name>.getIndexes()`.

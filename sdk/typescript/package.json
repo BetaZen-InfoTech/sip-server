@@ -1,0 +1,16 @@
+{
+  "name": "@betazen/sip-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Server-side client for the BetaZen SIP Controller application API: OAuth client credentials, idempotent calls, signed webhook verification and the event stream.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  }
+}

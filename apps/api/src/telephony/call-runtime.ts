@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { isDuplicateKey, type Store } from '../database/mongo';
+import type { CallEventSink, CallOwnershipResolver } from '../apps/contracts';
 import type { RequestMeta } from '../jobs/job.service';
 import type { AuditLog } from '../security/audit-log';
 import { AriClient, AriError, loadAriConfig, seg, type AriChannel, type AriEvent, type AriSocket } from './ari-client';
@@ -43,6 +44,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
 const TRUNK_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
 const OUT_CHANNEL_RE = /^PJSIP\/([a-z0-9][a-z0-9_.-]{2,31})-[0-9a-f]{8}$/;
+const ORIGINATED_CHANNEL_RE = /^bz-o-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const INBOUND_CTX_RE = /^bz-in-([a-z0-9][a-z0-9-]{1,30})$/;
 
 interface SettingDoc {
@@ -116,6 +118,9 @@ export class CallRuntime extends EventEmitter {
   private readonly leftovers = { channels: new Map<string, number | undefined>(), bridges: new Set<string>() };
   private readonly dtmfSeen = new Map<string, number>();
   private pending = 0;
+  /** Phase 8 hooks: call-event routing (outbox) and call ownership (application tenancy). Optional: without them the runtime is unchanged. */
+  private sink: CallEventSink | undefined;
+  private ownership: CallOwnershipResolver | undefined;
   private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
 
   constructor(
@@ -137,6 +142,12 @@ export class CallRuntime extends EventEmitter {
       log: opts.log ?? (() => undefined),
     };
     this.backoffMs = this.o.backoffInitialMs;
+  }
+
+  /** Connects the Phase 8 event router and the ownership resolver (called once while the application context is built). */
+  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver }): void {
+    if (hooks.sink) this.sink = hooks.sink;
+    if (hooks.ownership) this.ownership = hooks.ownership;
   }
 
   // ------------------------------------------------------------------------ collections and settings
@@ -489,7 +500,8 @@ export class CallRuntime extends EventEmitter {
           // The same channel entering twice is one call.
           if (this.chan.has(ch.id) || this.starting.has(ch.id)) return;
           this.starting.add(ch.id);
-          sid = randomUUID();
+          // A call that /v1 originated keeps the id it was given when it was accepted (bz-o-<uuid>).
+          sid = ORIGINATED_CHANNEL_RE.exec(ch.id)?.[1] ?? randomUUID();
           this.newSid.set(ch.id, sid);
         }
         break;
@@ -576,8 +588,19 @@ export class CallRuntime extends EventEmitter {
     seq++;
     this.seqs.set(doc._id, seq);
     const clean = cleanEventData(data);
+    const evt: CallEventDoc = { _id: randomUUID(), session_id: doc._id, seq, type, leg_id: legId, at: this.now(), data: clean };
     try {
-      await this.eventsCol().insertOne({ _id: randomUUID(), session_id: doc._id, seq, type, leg_id: legId, at: this.now(), data: clean });
+      const sink = this.sink;
+      if (sink && doc.app_id) {
+        // The runtime event and the application's outbox rows commit together or not at all.
+        await this.store.transaction(async (tx) => {
+          await this.eventsCol().insertOne(evt, { session: tx });
+          await sink.onCallEvent(doc, evt, tx);
+        });
+        sink.afterCommit?.(doc);
+      } else {
+        await this.eventsCol().insertOne(evt);
+      }
     } catch (err) {
       if (!isDuplicateKey(err)) this.o.log('warn', `event log failed: ${String(err)}`);
     }
@@ -633,6 +656,29 @@ export class CallRuntime extends EventEmitter {
     }
   }
 
+  /** Parties of a call as PJSIP usernames, for ownership resolution. */
+  private partiesOf(ch: AriChannel, args: string[], direction: CallSessionDoc['direction']): { callerUsername: string | null; calleeUsername: string | null } {
+    const caller = direction === 'inbound' ? null : (OUT_CHANNEL_RE.exec(ch.name ?? '')?.[1] ?? null);
+    const callee = args[0] === 'ep' && USERNAME_RE.test(args[1] ?? '') ? args[1]! : null;
+    return { callerUsername: caller, calleeUsername: callee };
+  }
+
+  /** Stamps the owning application/tenant/voice account on a session before it is inserted. A resolver failure never blocks a call. */
+  private async stamp(doc: CallSessionDoc, p: { callerUsername: string | null; calleeUsername: string | null }): Promise<void> {
+    if (!this.ownership) return;
+    try {
+      const own = await this.ownership.resolve({ sessionId: doc._id, direction: doc.direction, did: doc.did, ...p });
+      if (own) {
+        doc.app_id = own.appId;
+        doc.tenant_id = own.tenantId;
+        doc.voice_account_id = own.voiceAccountId;
+        doc.app_metadata = own.metadata;
+      }
+    } catch (err) {
+      this.o.log('warn', `ownership of ${doc._id} could not be resolved: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private baseDoc(sid: string, ch: AriChannel, direction: CallSessionDoc['direction'], x: Partial<CallSessionDoc>): CallSessionDoc {
     const callerLeg = this.mkLeg(ch.id, 'caller', direction === 'outbound' ? 'endpoint' : direction === 'inbound' ? 'trunk' : 'endpoint', { number: ch.caller?.number ?? null }, 'up');
     return {
@@ -678,6 +724,7 @@ export class CallRuntime extends EventEmitter {
     doc.legs[0]!.state = 'gone';
     doc.legs[0]!.left_at = doc.ended_at;
     doc.legs[0]!.cause = cause;
+    await this.stamp(doc, this.partiesOf(ch, args, direction));
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
@@ -731,6 +778,15 @@ export class CallRuntime extends EventEmitter {
     if (!USERNAME_RE.test(username)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid endpoint argument');
     const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username, enabled: true });
     if (!ep) return this.finalRefusal(sid, ch, args, 'failed', 1, extra, 'the endpoint does not exist or is disabled');
+    const parties = this.partiesOf(ch, args, inbound ? 'inbound' : 'internal');
+    // An application's voice account may only call voice accounts of the same application (controlled mode only, like the kill switch).
+    if (!inbound && parties.callerUsername && this.ownership) {
+      const allowed = await this.ownership.internalCallAllowed(parties.callerUsername, username).catch((err) => {
+        this.o.log('warn', `internal call check failed, refusing: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      });
+      if (!allowed) return this.finalRefusal(sid, ch, args, 'rejected', 21, { ...extra, to: ep.extension }, 'cross-application internal call');
+    }
     const trunkMax = inbound ? await this.trunkMax(inbound[1]!) : 0;
     // Check and reserve with no await in between: two simultaneous calls cannot both take the last slot.
     if (this.activeTotal() >= settings.maxActiveCalls || (inbound && this.activeOnTrunk(inbound[1]!) >= trunkMax)) {
@@ -739,7 +795,7 @@ export class CallRuntime extends EventEmitter {
     this.reserved.set(sid, inbound ? inbound[1]! : null);
     try {
       const doc = this.baseDoc(sid, ch, inbound ? 'inbound' : 'internal', { ...extra, to: ep.extension });
-      await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined });
+      await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined, parties });
     } finally {
       this.reserved.delete(sid);
     }
@@ -769,6 +825,13 @@ export class CallRuntime extends EventEmitter {
     if (!ep || !trunk) return refuse('failed', 21, 'endpoint or trunk is not available');
     if (ep.outbound_trunk_id !== trunk._id || !ep.outbound_did) return refuse('failed', 21, 'the endpoint may not use this trunk');
     if (!ep.allowed_prefixes.some((p) => dest.startsWith(p))) return refuse('failed', 21, 'destination prefix is not allowed for this endpoint');
+    if (this.ownership && ep.app_id) {
+      const ok = await this.ownership.outboundCallAllowed(ep.username, dest).catch((err) => {
+        this.o.log('warn', `outbound policy check failed, refusing: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      });
+      if (!ok) return refuse('rejected', 21, 'the application, tenant or policy does not allow this call');
+    }
     // The caller ID must be a DID of this very trunk (CALL-07): re-checked here, not trusted from the dialplan.
     const did = await this.store.col<DidDoc>('did_numbers').findOne({ _id: ep.outbound_did, trunk_id: trunk._id, enabled: true });
     const callerWanted = did ? formatNumber(did._id, trunk.number_format) : null;
@@ -789,6 +852,7 @@ export class CallRuntime extends EventEmitter {
         calleeNumber: dest,
         timeout: 60,
         variables: { 'CALLERID(num)': callerWanted, 'CALLERID(name)': '' },
+        parties: { callerUsername: m[1]!, calleeUsername: null },
       });
     } finally {
       this.reserved.delete(sid);
@@ -799,9 +863,10 @@ export class CallRuntime extends EventEmitter {
   private async begin(
     doc: CallSessionDoc,
     ari: AriClient,
-    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined },
+    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined; parties?: { callerUsername: string | null; calleeUsername: string | null } },
   ): Promise<void> {
     doc.state = 'routing';
+    await this.stamp(doc, c.parties ?? { callerUsername: null, calleeUsername: c.calleeEndpoint });
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
@@ -879,7 +944,8 @@ export class CallRuntime extends EventEmitter {
         await this.persist(doc);
         await this.logEvent(doc, 'answered', leg.channel_id, {});
         try {
-          await this.recordings.start(doc._id, 'policy', null);
+          const rec = await this.recordings.start(doc._id, 'policy', null);
+          if (rec) await this.logEvent(doc, 'recording_started', null, { recordingId: rec._id, name: rec.name });
         } catch (err) {
           await this.logEvent(doc, 'recording_refused', null, { reason: err instanceof CallError ? err.code : 'error' });
           await this.audit.append({ actorType: 'system', action: 'recording.refused', targetType: 'call', targetId: doc._id, result: 'denied', details: { reason: err instanceof CallError ? err.code : 'error' } });
@@ -1075,7 +1141,7 @@ export class CallRuntime extends EventEmitter {
     return leg;
   }
 
-  async hangup(sid: string, input: { legId?: string; reason?: 'normal' | 'busy' | 'rejected' }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async hangup(sid: string, input: { legId?: string; reason?: 'normal' | 'busy' | 'rejected' }, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     const reason = input.reason ?? 'normal';
     const cause = reason === 'busy' ? 17 : reason === 'rejected' ? 21 : 16;
     await this.command(sid, async (doc, ari) => {
@@ -1096,12 +1162,12 @@ export class CallRuntime extends EventEmitter {
         throw new CallError('call_state_changed', 'the call had already ended in Asterisk');
       }
       await this.logEvent(doc, 'hangup_requested', input.legId ?? null, { reason });
-      await this.auditCmd('calls.hangup', doc, actorId, meta, { legId: input.legId ?? null, reason });
+      await this.auditCmd('calls.hangup', doc, actorId, meta, { legId: input.legId ?? null, reason }, actorType);
     });
   }
 
-  private async auditCmd(action: string, doc: CallSessionDoc, actorId: string, meta: RequestMeta, details: Record<string, unknown> = {}) {
-    await this.audit.append({ actorType: 'owner', actorId, action, targetType: 'call', targetId: doc._id, result: 'success', ip: meta.ip, requestId: meta.requestId, details });
+  private async auditCmd(action: string, doc: CallSessionDoc, actorId: string, meta: RequestMeta, details: Record<string, unknown> = {}, actorType: 'owner' | 'application' = 'owner') {
+    await this.audit.append({ actorType, actorId, action, targetType: 'call', targetId: doc._id, result: 'success', ip: meta.ip, requestId: meta.requestId, details });
   }
 
   private settle(doc: CallSessionDoc): void {
@@ -1310,8 +1376,12 @@ export class CallRuntime extends EventEmitter {
 
   /** Recording controls run on the call's chain so they never overlap with its events. */
   recordingCommand(sid: string, action: 'start' | 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta = {}) {
-    return this.command(sid, async () => {
-      if (action === 'start') return this.recordings.start(sid, 'owner', actorId, meta);
+    return this.command(sid, async (doc) => {
+      if (action === 'start') {
+        const rec = await this.recordings.start(sid, 'owner', actorId, meta);
+        if (rec) await this.logEvent(doc, 'recording_started', null, { recordingId: rec._id, name: rec.name });
+        return rec;
+      }
       if (action === 'pause') return this.recordings.pause(sid, actorId, meta);
       if (action === 'resume') return this.recordings.resume(sid, actorId, meta);
       return this.recordings.stop(sid, actorId, meta);
@@ -1325,7 +1395,14 @@ export class CallRuntime extends EventEmitter {
    * (context bz-ep-<user>). The dialplan enforces the allowlist, limits and caller ID; this method
    * never picks an external destination by itself.
    */
-  async originate(endpointId: string, destination: string, actorId: string, meta: RequestMeta = {}): Promise<{ channelId: string }> {
+  async originate(
+    endpointId: string,
+    destination: string,
+    actorId: string,
+    meta: RequestMeta = {},
+    opts: { actorType?: 'owner' | 'application'; sessionId?: string } = {},
+  ): Promise<{ channelId: string; sessionId: string }> {
+    if (opts.sessionId !== undefined && !UUID_RE.test(opts.sessionId)) throw new CallError('validation_failed', 'invalid call id');
     const ari = this.requireAri();
     const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: endpointId });
     if (!ep) throw new CallError('not_found', 'endpoint not found');
@@ -1341,14 +1418,16 @@ export class CallRuntime extends EventEmitter {
       throw this.safeMap(e);
     });
     if (st.state === 'offline') throw new CallError('endpoint_offline', `${ep.username} is not registered`);
-    const channelId = `bz-o-${randomUUID()}`;
+    // The call keeps this id for its whole life: the channel id becomes the session id when it enters Stasis.
+    const sessionId = opts.sessionId ?? randomUUID();
+    const channelId = `bz-o-${sessionId}`;
     try {
       await ari.request('POST', '/channels', { endpoint: `PJSIP/${ep.username}`, context: `bz-ep-${ep.username}`, extension: destination, priority: 1, channelId, timeout: 30 });
     } catch (err) {
       throw this.safeMap(err);
     }
     await this.audit.append({
-      actorType: 'owner',
+      actorType: opts.actorType ?? 'owner',
       actorId,
       action: 'calls.originate',
       targetType: 'endpoint',
@@ -1358,7 +1437,7 @@ export class CallRuntime extends EventEmitter {
       requestId: meta.requestId,
       details: { endpoint: ep.username, external, destinationPrefix: external ? destination.slice(0, 5) : destination, channelId },
     });
-    return { channelId };
+    return { channelId, sessionId };
   }
 
   private safeMap(err: unknown): unknown {
@@ -1437,7 +1516,7 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Uncontrolled channels can only be hung up. */
-  async hangupChannel(channelId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async hangupChannel(channelId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     const ari = this.requireAri();
     if (this.chan.has(channelId)) throw new CallError('conflict', 'this channel belongs to a controlled call');
     try {
@@ -1445,6 +1524,6 @@ export class CallRuntime extends EventEmitter {
     } catch (err) {
       throw this.safeMap(err);
     }
-    await this.audit.append({ actorType: 'owner', actorId, action: 'calls.channel_hangup', targetType: 'channel', targetId: channelId, result: 'success', ip: meta.ip, requestId: meta.requestId });
+    await this.audit.append({ actorType, actorId, action: 'calls.channel_hangup', targetType: 'channel', targetId: channelId, result: 'success', ip: meta.ip, requestId: meta.requestId });
   }
 }

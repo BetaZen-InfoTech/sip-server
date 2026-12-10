@@ -15,13 +15,15 @@ export const SCOPES = {
   'meta:provision': 'Request WhatsApp Business Calling SIP configuration',
   'webhooks:manage': 'Manage the application\'s own webhook endpoints',
   'usage:read': 'Read channel usage and quotas',
+  'tenants:read': 'List the application\'s tenants',
+  'events:read': 'Receive events over the WebSocket stream',
 } as const;
 export type Scope = keyof typeof SCOPES;
 export const SCOPE_NAMES = Object.keys(SCOPES) as [Scope, ...Scope[]];
 
 export const DEFAULT_SCOPES: Record<AppKind, Scope[]> = {
-  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read'],
-  waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read'],
+  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read'],
+  waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read', 'tenants:read', 'events:read'],
   meta_whatsapp: ['calls:read', 'calls:control', 'meta:provision'],
   custom: ['calls:read'],
 };

@@ -55,6 +55,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
     if (exception instanceof ApiError) {
       status = exception.status;
       body = { code: exception.code, message: exception.message, ...exception.extra };
+      // Throttling refusals tell the client when to come back.
+      const wait = exception.extra.retryAfter;
+      if (status === 429 && typeof wait === 'number' && !res.getHeader('Retry-After')) res.setHeader('Retry-After', String(Math.max(1, Math.ceil(wait))));
     } else if (exception instanceof AuthError) {
       status = AUTH_STATUS[exception.code] ?? 400;
       body = { code: exception.code, message: exception.message };

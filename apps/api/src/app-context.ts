@@ -1,13 +1,21 @@
 import { existsSync } from 'node:fs';
 import { AgentClient } from './agent/agent-client';
 import { ApplicationService } from './apps/application.service';
+import { CallRequestService } from './apps/call-requests.service';
+import type { EventsOptions } from './apps/contracts';
+import { PolicyService } from './apps/policy.service';
+import { ProvisioningApplier } from './apps/provisioning-apply';
+import { TokenBucketLimiter } from './apps/rate-limit';
 import type { SafePostOptions } from './apps/safe-https';
+import { TenancyService } from './apps/tenancy.service';
+import { UsageService } from './apps/usage.service';
 import { WebhookService } from './apps/webhook.service';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
 import type { AppConfig } from './config';
 import { MongoStore, type Store } from './database/mongo';
 import type { DnsTransport, ResolverSpec } from './domains/dns-check';
 import { DomainService } from './domains/domain.service';
+import { createEventsModule, type EventsModule } from './events';
 import { JobService } from './jobs/job.service';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
@@ -34,6 +42,13 @@ export interface AppContext {
   calls: CallRuntime;
   recordings: RecordingService;
   cdr: CdrIngestor;
+  /** Phase 8: outbox, delivery worker and WebSocket stream. */
+  events: EventsModule;
+  tenancy: TenancyService;
+  policies: PolicyService;
+  usage: UsageService;
+  callRequests: CallRequestService;
+  provisioning: ProvisioningApplier;
   now: () => Date;
 }
 
@@ -81,6 +96,10 @@ export interface AppContextOptions {
   recordings?: RecordingServiceOptions;
   /** Tests: allow loopback webhook receivers with a private CA. */
   webhookTesting?: SafePostOptions['testing'];
+  /** Tests: event worker timing (retry backoff, polling) and stream limits. */
+  events?: EventsOptions;
+  /** Tests: automatic apply timing. */
+  provisioning?: { debounceMs?: number; retryMs?: number; maxRetries?: number };
 }
 
 export async function createAppContext(config: AppConfig, opts: AppContextOptions = {}): Promise<AppContext> {
@@ -115,7 +134,39 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   registerJobHooks(store, jobs, now);
   jobs.onSuccess('asterisk.apply', (job) => sip.onApplySucceeded(job));
   jobs.onFailure('asterisk.apply', (job, error) => sip.onApplyFailed(job, error));
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: calls.runtime, recordings, cdr, now };
+
+  // Phase 8, in dependency order: usage -> events -> policies -> tenancy -> call requests -> provisioning.
+  const warn = (level: 'warn' | 'error', msg: string) => console.error(`[api] ${level}: ${msg}`);
+  const usage = new UsageService(store, now, warn);
+  const events = createEventsModule({
+    store,
+    vault,
+    audit,
+    apps,
+    webhooks,
+    usage,
+    now,
+    nodeId: config.BETAZEN_NODE_ID,
+    options: { ...(opts.webhookTesting ? { testing: opts.webhookTesting } : {}), ...opts.events },
+  });
+  const policies = new PolicyService(store, audit, now);
+  const tenancy = new TenancyService(store, audit, sip, policies, domains, now);
+  const runtime = calls.runtime;
+  const callRequests = new CallRequestService(store, audit, tenancy, policies, usage, events.bus, () => runtime, new TokenBucketLimiter(() => now().getTime()), now, warn);
+  const provisioning = new ProvisioningApplier({
+    store,
+    audit,
+    now,
+    apply: (actorId, meta) => sip.apply(actorId, meta),
+    pending: () => tenancy.pendingCount(),
+    log: warn,
+    ...opts.provisioning,
+  });
+  tenancy.useProvisioning(provisioning);
+  runtime.attach({ sink: events.router, ownership: tenancy });
+  // Also runs when a successful apply is only discovered later (reconciliation), so voice accounts become active either way.
+  sip.addApplyListener((job) => tenancy.onApplySucceeded(job));
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, now };
 }
 
 /** What a successful job changes in the recorded state. */

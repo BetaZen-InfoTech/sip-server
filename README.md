@@ -4,7 +4,7 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.5.3, early development.** Done so far:
+> **Status: v0.6.0, early development.** Done so far:
 >
 > - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
@@ -18,6 +18,9 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 > - The panel is tested on desktop Chrome, Firefox and Safari, and on Android and iPhone screen sizes.
 > - Calls: live call list with hangup, hold, mute, DTMF, transfer, conference and merge; recording with a
 >   consent notice, retention and step-up playback; call history and CDR records from Asterisk.
+> - API gateway: tenants and voice accounts per application, DID allocation, per-application policy and
+>   quotas, `POST /v1/calls`, idempotency keys, rate limits, usage, an OpenAPI document, TypeScript and
+>   Dart SDKs, a webhook outbox with retries, dead letters and replay, and a WebSocket event stream.
 > - WebRTC, mobile push, IVR, WhatsApp calling and AI are later phases.
 >
 > See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for the exact status of every requirement.
@@ -37,6 +40,8 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 | [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md) | Connecting Bizenly |
 | [docs/WAAPI_INTEGRATION.md](docs/WAAPI_INTEGRATION.md) | Connecting WAapi |
 | [docs/META_WHATSAPP_SETUP.md](docs/META_WHATSAPP_SETUP.md) | Official Meta WhatsApp Business Calling over SIP |
+| [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md) | Every collection, index and retention rule |
+| [sdk/typescript](sdk/typescript/README.md), [sdk/dart](sdk/dart/README.md) | Server-side SDKs for the `/v1` API, webhook verification and the event stream (generated types, no credentials in apps) |
 | [CHANGELOG.md](CHANGELOG.md) | Changes per release |
 
 ## Repository layout

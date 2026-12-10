@@ -2,6 +2,56 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.6.0] - 2026-12-10
+
+Phase 8: API gateway, application integration and webhooks. One designer, three builders, an integrator, two reviewers and a fixer.
+
+### Added
+- **Tenants and voice accounts:**
+  - tenants are created from an application's mapped workstations;
+  - voice accounts are SIP endpoints owned by an application and a tenant; the password is shown once;
+  - DID allocation and release per application.
+- **Per-application policy:** outbound on/off, allowed prefixes, concurrent calls, calls per minute, voice-account and DID quotas.
+- **`/v1` API:**
+  - 22 routes with per-route scopes, including `POST /v1/calls`;
+  - idempotency keys, rate-limit headers and usage counters;
+  - every foreign id returns 404;
+  - an OpenAPI document generated from the same route table;
+  - TypeScript and Dart SDKs.
+- **Events:**
+  - call events and their webhook rows are written in one transaction (outbox);
+  - a delivery worker with leased retries, backoff, dead letters and replay;
+  - SSRF checks on every attempt;
+  - webhook secret rotation with an overlap window;
+  - a WebSocket stream `/v1/events` with resume and backpressure.
+- **Panel:**
+  - Tenants, Voice Accounts, Numbers, Policy, Deliveries and Usage tabs on the Applications page;
+  - an API reference page.
+- Migration `0006` with nine new collections. The service role can insert into `event_outbox` but not update it.
+
+### Fixed before release (from the reviews)
+- **Toll fraud.** Voice-account SIP phones could still dial out after the owner disabled their application or turned outbound off. Outbound calls from an application's endpoint now check, at call time, the application, the tenant, `allowOutbound` and the live prefixes, and are refused if the check fails or errors.
+- Concurrent creates could exceed the voice-account quota.
+- An audit write failure after a placed call could make a retry place a second call.
+- Failed calls were counted twice in usage.
+- An application could re-enable a voice account the owner had disabled.
+- A disabled tenant could still rotate or update its voice accounts.
+- `/v1` originate now returns 503 when the call runtime is not in controlled mode.
+- Burst connections could exceed the WebSocket caps.
+- Webhook usage was counted after the delivery lease had been lost.
+
+### Still open
+- On the plain SIP path, per-application concurrent-call and calls-per-minute limits are not enforced.
+- Disabling an application does not switch its SIP accounts off. They can still register and make internal calls, but outbound is refused.
+- In direct mode, or while the ARI app is down, internal calls between applications are not isolated. This needs a per-application dialplan context.
+- An endpoint left behind by a crash during voice-account creation is not swept.
+- The live checks on the dev server listed in `docs/TESTING.md` have not been run yet.
+
+### Tests
+- API: 39 suites, 505 passed, 2 skipped.
+- Browser: Chrome and Android passed, 14 passed and 1 skipped each.
+- Firefox, Safari and iPhone were not run for this release.
+
 ## [0.5.3] - 2026-12-10
 
 Found by the Phase 7 live test on the dev server (real Asterisk 22.12, ARI and MongoDB).

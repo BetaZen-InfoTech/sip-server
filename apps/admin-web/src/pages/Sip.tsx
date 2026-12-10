@@ -232,6 +232,16 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
   const [busy, setBusy] = useState(false);
   const [secret, setSecret] = useState<{ endpoint: SipEndpoint; password: string } | null>(null);
   const [online, setOnline] = useState<Record<string, string>>({});
+  const [appNames, setAppNames] = useState<Record<string, string>>({});
+
+  // Names of the applications that own endpoints (voice accounts), for the badge. Best effort.
+  const hasAppEndpoints = data.endpoints.some((e) => e.appId);
+  useEffect(() => {
+    if (!hasAppEndpoints) return;
+    api<{ applications: { id: string; name: string }[] }>('GET', '/applications', undefined, { background: true })
+      .then((r) => setAppNames(Object.fromEntries(r.applications.map((a) => [a.id, a.name]))))
+      .catch(() => setAppNames({}));
+  }, [hasAppEndpoints]);
 
   // Registration state per endpoint (best effort: the status section reports ARI problems itself).
   useEffect(() => {
@@ -386,7 +396,14 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
                   <tr key={ep.id} className="border-t border-slate-100 align-top" data-testid={`endpoint-${ep.username}`}>
                     <td className="py-1.5 pr-3 font-mono">{ep.extension}</td>
                     <td className="pr-3 font-mono text-xs">{ep.username}</td>
-                    <td className="pr-3">{ep.displayName}</td>
+                    <td className="pr-3">
+                      {ep.displayName}
+                      {ep.appId && (
+                        <div>
+                          <Badge tone="blue">Application: {appNames[ep.appId] ?? 'unknown'}</Badge>
+                        </div>
+                      )}
+                    </td>
                     <td className="pr-3 text-xs">{ep.codecs.join(', ')}</td>
                     <td className="pr-3 text-xs">
                       {ep.outboundTrunkId ? (
@@ -415,7 +432,12 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
                       <button className="btn btn-secondary px-2 py-1" onClick={() => void rotate(ep)}>
                         Rotate secret
                       </button>{' '}
-                      <button className="btn btn-danger px-2 py-1" onClick={() => void remove(ep)}>
+                      <button
+                        className="btn btn-danger px-2 py-1"
+                        disabled={!!ep.appId}
+                        title={ep.appId ? 'This endpoint is a voice account of an application. Delete the voice account on the Applications page instead.' : undefined}
+                        onClick={() => void remove(ep)}
+                      >
                         Delete
                       </button>
                     </td>

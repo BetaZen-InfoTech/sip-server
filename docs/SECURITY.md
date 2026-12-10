@@ -157,6 +157,20 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
   free-disk minimum. Known gap: recordings are not encrypted at rest (Phase 12).
 - **Control surface.** Only the owner session can control calls. ARI listens on loopback only.
 
+## 8c. Application API, tenants, events (Phase 8, release 0.6.0)
+
+- **Tenant isolation.** Every `/v1` query filters by the authenticated application. Ids in bodies and queries (`tenantId`, `voiceAccountId`, `outboundDid`) are selectors only; a miss is `404 not_found`, never 403, so other applications' ids do not leak. Ownership is stamped on the call session when it is created, and events are routed only to `session.app_id`. A tenant whose external reference leaves the application mapping answers `403 tenant_not_mapped` on every request (no cache).
+- **Scopes.** Each route requires exactly one scope, taken from the same registry that generates the OpenAPI document, so the documented and the enforced scope cannot differ. A test fails if a `/v1` path contains `trunk`, `apply`, `config` or `jobs`: applications never get infrastructure power. Trunk names are never exposed in views. An application that is not active gets tokens with no scopes.
+- **Voice accounts.** They are SIP endpoints owned by the application. Creating or changing one never touches Asterisk directly: the owner's apply job (or the owner's opt-in auto-apply, default off, with step-up to enable) deploys it, and the account stays `pending_apply` until then. Quotas, an extension range per application (no overlap), an outbound allow-list (policy prefixes AND the account's prefixes) and the kill switch bound what an application can do. App-initiated password rotations are limited to 10 per account per UTC day.
+- **Cross-application calls.** In controlled mode the runtime refuses an internal call from an application's voice account to anything that is not a voice account of the same application, with reason `rejected`. As with the kill switch, this holds only in controlled mode (not in the direct fallback).
+- **Idempotency.** `Idempotency-Key` on POSTs; responses are stored with secrets removed (`password: null`, `secretRedacted: true`), so a database copy never contains a SIP password.
+- **Rate limits.** A per-application token bucket (in memory, exact for the single API process; resets on a restart) in addition to the per-IP limit and nginx. 429 carries `Retry-After`; every response carries `RateLimit-*` headers.
+- **Webhooks.** HMAC-SHA256 over `timestamp.body`, receivers reject timestamps outside 300 s and deduplicate on `eventId`. Rotation has an optional overlap (0-168 h): the new secret signs `X-BetaZen-Signature`, the old one `X-BetaZen-Signature-Previous`; at most two secrets are valid, and the old one is deleted from the vault when the overlap ends. SSRF checks run on every attempt against the current URL (see 8a). `last_error` fields are built from codes, never from response bodies.
+- **Outbox.** `event_outbox` is insert/find/remove for the service role (events are immutable; remove is only used when an application is deleted). Replays are audited (`webhook.dispatch_replayed`, `webhook.dead_replayed`).
+- **WebSocket.** Authenticated before the upgrade with a bearer token (header or subprotocol, never the URL), scope `events:read`, 5 connections per application and 500 in total, frames over 4 KiB close the connection, the token is re-checked every 30 s (revoke, disable or a scope change closes with 4401), slow consumers are closed (4429). Connect and close are audited.
+- **Owner changes** (tenants, voice accounts, policy, number allocation, auto-apply, secret rotation) need a fresh verification (step-up) except disabling, releasing, ending an overlap and replaying; all are audited with actor `owner`, `application` or `system`.
+- **Known limits.** Request, webhook and stream counters can lose up to 10 s on a crash (call counters are exact). Recordings are still not encrypted at rest (Phase 12). Answer/reject, WebRTC and push (Phase 9) are not implemented, so nothing in this section covers them.
+
 ## 9. Tests
 
 | Area | Test file |
@@ -172,3 +186,5 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
 | Step-up on critical routes, `/v1` token flow and scope guard, admin routes unreachable from `/v1` | `apps/api/test/http/integrations-api.spec.ts` |
 
 Run: `npm test -w @betazen/api`.
+| Phase 8 events, outbox, worker, signing, WebSocket | `apps/api/test/events/*.spec.ts`, `apps/api/test/http/events-admin-api.spec.ts` |
+| Phase 8 tenants, policy, rate limits, usage, `/v1`, OpenAPI, idempotency | `apps/api/test/apps/tenancy.spec.ts`, `rate-limit.spec.ts`, `usage.spec.ts`, `apps/api/test/http/public-v1.spec.ts`, `tenancy-admin-api.spec.ts`, `apps/api/test/public-api/*.spec.ts` |

@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.5.3"
+INSTALLER_VERSION="0.6.0"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -1518,6 +1518,21 @@ EOF
   # The application API (/v1, 127.0.0.1:3000).
   write_managed /etc/nginx/snippets/betazen-public-api.conf root:root 0644 <<'EOF'
 # Managed by BetaZen SIP Controller
+# WebSocket event stream (GET /v1/events): needs the Upgrade headers and no buffering.
+location = /v1/events {
+    limit_req zone=betazen_api burst=10 nodelay;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_read_timeout 75s;
+    proxy_send_timeout 75s;
+    proxy_buffering off;
+}
 location /v1/ {
     limit_req zone=betazen_api burst=40 nodelay;
     include snippets/betazen-headers.conf;

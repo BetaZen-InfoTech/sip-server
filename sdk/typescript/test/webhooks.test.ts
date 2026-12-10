@@ -1,0 +1,48 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { signWebhook, verifyWebhook, WebhookVerificationError } from '../src/webhooks.ts';
+
+const vectors = JSON.parse(readFileSync(new URL('./vectors.json', import.meta.url), 'utf8')) as { secret: string; timestamp: number; body: string; signature: string }[];
+
+test('signWebhook reproduces the server vectors', () => {
+  for (const v of vectors) assert.equal(signWebhook(v.secret, v.timestamp, v.body), v.signature);
+});
+
+test('verifyWebhook accepts a valid delivery, from a Headers object or a plain map', () => {
+  const v = vectors[0]!;
+  const now = () => v.timestamp * 1000 + 1000;
+  const h = { 'X-BetaZen-Signature': v.signature, 'X-BetaZen-Timestamp': String(v.timestamp) };
+  assert.equal(verifyWebhook({ rawBody: v.body, headers: h, secrets: [v.secret], now }).eventId, 'evt_1');
+  assert.equal(verifyWebhook({ rawBody: Buffer.from(v.body), headers: new Headers(h), secrets: [v.secret], now }).event, 'call.completed');
+});
+
+test('accepts the previous secret via the previous-signature header or secrets list', () => {
+  const [a, b] = vectors as [(typeof vectors)[0], (typeof vectors)[0]];
+  const ts = a.timestamp;
+  const bSig = signWebhook(b.secret, ts, a.body);
+  const headers = { 'x-betazen-signature': bSig, 'x-betazen-signature-previous': a.signature, 'x-betazen-timestamp': String(ts) };
+  verifyWebhook({ rawBody: a.body, headers, secrets: [a.secret], now: () => ts * 1000 });
+  verifyWebhook({ rawBody: a.body, headers, secrets: [b.secret], now: () => ts * 1000 });
+});
+
+test('rejects tampering, wrong secrets, stale and malformed timestamps, missing headers', () => {
+  const v = vectors[0]!;
+  const ts = String(v.timestamp);
+  const base = { 'x-betazen-signature': v.signature, 'x-betazen-timestamp': ts };
+  const now = () => v.timestamp * 1000;
+  const reason = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (e) {
+      return (e as WebhookVerificationError).reason;
+    }
+    return 'accepted';
+  };
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body + ' ', headers: base, secrets: [v.secret], now })), 'bad_signature');
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: base, secrets: ['other'], now })), 'bad_signature');
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: base, secrets: [v.secret], now: () => now() + 301_000 })), 'stale_timestamp');
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: { ...base, 'x-betazen-timestamp': 'abc' }, secrets: [v.secret], now })), 'bad_timestamp');
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: {}, secrets: [v.secret], now })), 'missing_header');
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: base, secrets: [], now })), 'no_secret');
+});

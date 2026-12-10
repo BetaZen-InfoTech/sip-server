@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OwnedSessionFields } from '../apps/contracts';
 
 /**
  * Call model (Phase 7): the session state machine, stored documents, validation schemas and the
@@ -53,6 +54,9 @@ export interface CallSessionView {
   endReason: EndReason | null;
   hangupCause: number | null;
   hangupText: string | null;
+  /** Owning application and tenant (null for the owner's own calls). */
+  applicationId: string | null;
+  tenantId: string | null;
 }
 export interface CallEventView {
   seq: number;
@@ -221,7 +225,7 @@ export interface CallLegDoc {
   cause_txt: string | null;
 }
 
-export interface CallSessionDoc {
+export interface CallSessionDoc extends OwnedSessionFields {
   _id: string;
   state: CallState;
   controlled: boolean;
@@ -435,6 +439,8 @@ export function sessionView(s: CallSessionDoc, recording: { id: string; state: '
     endReason: s.end_reason,
     hangupCause: s.hangup_cause,
     hangupText: s.hangup_text,
+    applicationId: s.app_id ?? null,
+    tenantId: s.tenant_id ?? null,
   };
 }
 

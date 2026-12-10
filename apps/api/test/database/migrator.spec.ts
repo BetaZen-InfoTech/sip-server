@@ -24,7 +24,7 @@ describe('migrator (DB-01)', () => {
     expect(second.alreadyApplied).toContain('0001_security_foundation');
     await expect(assertSchemaCurrent(store)).resolves.toBeUndefined();
     // Seeds are present once.
-    expect(await store.col('server_settings').countDocuments()).toBe(7);
+    expect(await store.col('server_settings').countDocuments()).toBe(8);
   });
 
   it('0005_calls: seeds settings once, never overwrites the owner, rejects bad documents', async () => {
@@ -38,6 +38,24 @@ describe('migrator (DB-01)', () => {
     const a = { _id: '11111111-1111-4111-8111-111111111111', state: 'active', direction: 'internal', a_channel_id: 'x', legs: [], created_at: new Date(), version: 1 };
     await store.col('call_sessions').insertOne(a as never);
     await expect(store.col('call_sessions').insertOne({ ...a, _id: '22222222-2222-4222-8222-222222222222' } as never)).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it('0006_app_integration: seeds the auto-apply setting once, keeps existing applications and enforces tenant uniqueness', async () => {
+    await migrate(store);
+    expect(await store.col('server_settings').findOne({ _id: 'apps.auto_apply' as never })).toMatchObject({ value: { enabled: false } });
+    // The owner turned it on and an application exists; re-running the migration changes neither.
+    await store.col('server_settings').updateOne({ _id: 'apps.auto_apply' as never }, { $set: { value: { enabled: true } } });
+    const app = { _id: '33333333-3333-4333-8333-333333333333', name: 'Existing', kind: 'custom', status: 'active', scopes: ['calls:read'], mapping: {}, created_at: new Date() };
+    await store.db.collection('applications').insertOne(app as never);
+    await store.db.collection('schema_migrations').deleteOne({ _id: '0006_app_integration' as never });
+    const again = await migrate(store);
+    expect(again.applied).toEqual(['0006_app_integration']);
+    expect((await store.col('server_settings').findOne({ _id: 'apps.auto_apply' as never }))?.value).toEqual({ enabled: true });
+    expect(await store.db.collection('applications').findOne({ _id: app._id as never })).toMatchObject({ scopes: ['calls:read'], status: 'active' });
+    const tenant = { _id: '44444444-4444-4444-8444-444444444444', app_id: app._id, name: 'Tenant', external_ref: 'ws-1', agency_id: null, status: 'active', created_at: new Date(), updated_at: new Date() };
+    await store.col('tenants').insertOne(tenant as never);
+    await expect(store.col('tenants').insertOne({ ...tenant, _id: '55555555-5555-4555-8555-555555555555' } as never)).rejects.toMatchObject({ code: 11000 });
+    await expect(store.col('tenants').insertOne({ ...tenant, _id: 'not-a-uuid', external_ref: 'ws-2' } as never)).rejects.toThrow(/validation/i);
   });
 
   it('serializes concurrent runners (installer and service starting together)', async () => {
@@ -137,6 +155,10 @@ describe('least-privilege service role (INS-04, SEC-12)', () => {
         await expect(svc.col('call_events').updateOne({ _id: 'e1' as never }, { $set: { type: 'x' } })).rejects.toMatchObject({ codeName: 'Unauthorized' });
         await expect(svc.col('call_events').deleteOne({ _id: 'e1' as never })).rejects.toMatchObject({ codeName: 'Unauthorized' });
         await svc.col('recordings').countDocuments();
+        // The event outbox is insert and delete only for the service: a stored event is never edited.
+        await svc.col('event_outbox').insertOne({ _id: 'evt_11111111-1111-4111-8111-111111111111', app_id: 'a', sequence: 1, type: 'x', body: '{}', synthetic: false, occurred_at: new Date(), created_at: new Date() } as never);
+        await expect(svc.col('event_outbox').updateOne({ _id: 'evt_11111111-1111-4111-8111-111111111111' as never }, { $set: { type: 'y' } })).rejects.toMatchObject({ codeName: 'Unauthorized' });
+        await svc.col('event_outbox').deleteOne({ _id: 'evt_11111111-1111-4111-8111-111111111111' as never });
         // Transactions work for the service user.
         await svc.transaction(async (tx) => {
           await svc.col('login_throttle').insertOne({ _id: 'ip:x', failures: 1, window_start: new Date() } as never, { session: tx });

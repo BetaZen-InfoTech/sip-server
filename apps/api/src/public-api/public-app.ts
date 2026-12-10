@@ -1,29 +1,20 @@
-import {
-  CanActivate,
-  Controller,
-  type DynamicModule,
-  ExecutionContext,
-  Get,
-  HttpCode,
-  Inject,
-  Injectable,
-  Module,
-  Post,
-  Req,
-  Res,
-  SetMetadata,
-  UseGuards,
-  type INestApplication,
-} from '@nestjs/common';
-import { NestFactory, Reflector } from '@nestjs/core';
+import { Controller, type DynamicModule, Get, Inject, Module, Post, Req, Res, UseGuards, type INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
-import { AppError, type ApplicationDoc } from '../apps/application.service';
+import { AppError } from '../apps/application.service';
 import { SCOPE_NAMES, type Scope } from '../apps/catalog';
-import { ApiError, ApiExceptionFilter, RateLimiter, requestIdMiddleware, securityHeadersMiddleware, type AppRequest } from '../http/http-support';
+import { TokenBucketLimiter } from '../apps/rate-limit';
+import { ApiError, ApiExceptionFilter, RateLimiter, requestIdMiddleware, securityHeadersMiddleware } from '../http/http-support';
 import { APP_CONTEXT } from '../http/tokens';
+import { AppTokenGuard, APP_LIMITER, PUBLIC_OPTIONS, RequireScope, Route, type PublicOptions, type PublicRequest } from './guard';
+import { buildOpenApi } from './openapi';
+import { V1Controller } from './v1.controller';
+
+export { AppTokenGuard, RequireScope };
+export type { PublicRequest };
 
 /**
  * Public application API (/v1, blueprint §19) on 127.0.0.1:3000, published by Nginx on the API
@@ -31,46 +22,6 @@ import { APP_CONTEXT } from '../http/tokens';
  * never exposes infrastructure operations.
  */
 export const PUBLIC_PREFIX = 'v1';
-
-export interface PublicRequest extends AppRequest {
-  application?: { app: ApplicationDoc; scopes: Scope[]; tokenId: string };
-}
-
-const REQUIRED_SCOPE = 'betazen:required-scope';
-export const RequireScope = (scope: Scope) => SetMetadata(REQUIRED_SCOPE, scope);
-
-@Injectable()
-export class AppTokenGuard implements CanActivate {
-  constructor(
-    @Inject(APP_CONTEXT) private readonly ctx: AppContext,
-    private readonly reflector: Reflector,
-  ) {}
-
-  async canActivate(context: ExecutionContext): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<PublicRequest>();
-    const res = context.switchToHttp().getResponse<Response>();
-    const m = /^Bearer ([A-Za-z0-9_-]{1,200})$/.exec(req.get('authorization') ?? '');
-    if (!m) {
-      res.setHeader('WWW-Authenticate', 'Bearer realm="betazen"');
-      throw new ApiError(401, 'unauthenticated', 'bearer token required');
-    }
-    try {
-      req.application = await this.ctx.apps.authenticate(m[1]!);
-    } catch (err) {
-      if (err instanceof AppError) {
-        res.setHeader('WWW-Authenticate', 'Bearer realm="betazen", error="invalid_token"');
-        throw new ApiError(401, 'invalid_token', 'invalid or expired token');
-      }
-      throw err;
-    }
-    const scope = this.reflector.getAllAndOverride<Scope | undefined>(REQUIRED_SCOPE, [context.getHandler(), context.getClass()]);
-    if (scope && !req.application.scopes.includes(scope)) {
-      res.setHeader('WWW-Authenticate', `Bearer realm="betazen", error="insufficient_scope", scope="${scope}"`);
-      throw new ApiError(403, 'insufficient_scope', `this token lacks the ${scope} scope`);
-    }
-    return true;
-  }
-}
 
 const TokenRequest = z.object({
   grant_type: z.literal('client_credentials'),
@@ -84,6 +35,7 @@ export class PublicController {
   constructor(@Inject(APP_CONTEXT) private readonly ctx: AppContext) {}
 
   @Get('health')
+  @Route('health')
   health() {
     return { status: 'ok' };
   }
@@ -93,7 +45,7 @@ export class PublicController {
    * JSON or form-encoded. Errors use the OAuth error format.
    */
   @Post('auth/token')
-  @HttpCode(200)
+  @Route('token')
   async token(@Req() req: PublicRequest, @Res() res: Response) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
@@ -138,15 +90,36 @@ export class PublicController {
   /** Who am I: the application, its scopes and mapping (lets integrators verify their setup). */
   @Get('me')
   @UseGuards(AppTokenGuard)
-  me(@Req() req: PublicRequest) {
+  @Route('me')
+  async me(@Req() req: PublicRequest) {
     const { app, scopes } = req.application!;
-    return { application: { id: app._id, name: app.name, kind: app.kind, status: app.status, mapping: app.mapping }, scopes };
+    const p = await this.ctx.policies.get(app._id);
+    return {
+      application: { id: app._id, name: app.name, kind: app.kind, status: app.status, mapping: app.mapping },
+      scopes,
+      limits: {
+        maxVoiceAccounts: p.maxVoiceAccounts,
+        maxConcurrentCalls: p.maxConcurrentCalls,
+        callsPerMinute: p.callsPerMinute,
+        requestsPerMinute: p.requestsPerMinute,
+        allowOutbound: p.allowOutbound,
+        allowedPrefixes: p.allowedPrefixes,
+      },
+    };
+  }
+
+  /** The OpenAPI 3.1 document of this API, generated from the same schemas the handlers parse with. */
+  @Get('openapi.json')
+  @Route('openapi')
+  openapi(@Res({ passthrough: true }) res: Response) {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return buildOpenApi();
   }
 
   /** The application's own webhook endpoints (read-only here; managed by the owner). */
   @Get('webhooks')
   @UseGuards(AppTokenGuard)
-  @RequireScope('webhooks:manage')
+  @Route('listWebhooks')
   async webhooks(@Req() req: PublicRequest) {
     const rows = await this.ctx.webhooks.list(req.application!.app._id);
     return { webhooks: rows.map((w) => ({ id: w._id, url: w.url, events: w.events, enabled: w.enabled })) };
@@ -155,11 +128,16 @@ export class PublicController {
 
 @Module({})
 class PublicModule {
-  static forContext(ctx: AppContext): DynamicModule {
+  static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController],
-      providers: [{ provide: APP_CONTEXT, useValue: ctx }, AppTokenGuard],
+      controllers: [PublicController, V1Controller],
+      providers: [
+        { provide: APP_CONTEXT, useValue: ctx },
+        { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },
+        { provide: PUBLIC_OPTIONS, useValue: options },
+        AppTokenGuard,
+      ],
     };
   }
 }
@@ -170,7 +148,10 @@ function errorHandler(filter: ApiExceptionFilter) {
   };
 }
 
-export async function createPublicApp(ctx: AppContext, opts: { tokenRatePerMinute?: number; generalRatePerMinute?: number; logger?: false | ('error' | 'warn' | 'log')[] } = {}): Promise<INestApplication> {
+export async function createPublicApp(
+  ctx: AppContext,
+  opts: { tokenRatePerMinute?: number; generalRatePerMinute?: number; logger?: false | ('error' | 'warn' | 'log')[]; appRateOverride?: number } = {},
+): Promise<INestApplication> {
   const server = express();
   server.disable('x-powered-by');
   server.set('trust proxy', 'loopback');
@@ -183,7 +164,7 @@ export async function createPublicApp(ctx: AppContext, opts: { tokenRatePerMinut
   server.use(`/${PUBLIC_PREFIX}/auth/token`, express.urlencoded({ extended: false, limit: '4kb', type: 'application/x-www-form-urlencoded' }));
   server.use(errorHandler(filter));
 
-  const app = await NestFactory.create<NestExpressApplication>(PublicModule.forContext(ctx), new ExpressAdapter(server), {
+  const app = await NestFactory.create<NestExpressApplication>(PublicModule.forContext(ctx, { appRateOverride: opts.appRateOverride }), new ExpressAdapter(server), {
     bodyParser: false,
     logger: opts.logger ?? ['error', 'warn'],
   });

@@ -135,6 +135,24 @@ async function openPage(page: Page, name: string) {
   await page.getByRole('navigation').first().getByRole('link', { name, exact: true }).click();
 }
 
+/** Completes the "Confirm it's you" dialog. With `expected`, the dialog must appear; otherwise it is optional (the MFA may still be fresh). */
+async function stepUpIfAsked(page: Page, secret: string, expected: boolean) {
+  const dialog = page.getByRole('dialog');
+  if (expected) await expect(dialog.getByRole('heading', { name: "Confirm it's you" })).toBeVisible();
+  else if (!(await dialog.waitFor({ state: 'visible', timeout: 2500 }).then(() => true, () => false))) return;
+  await dialog.getByLabel('Console code').fill(await consoleToken('console_login'));
+  await dialog.getByRole('button', { name: 'Verify' }).click();
+  await dialog.getByLabel('Authenticator app code').fill(await freshTotp(secret));
+  await dialog.getByRole('button', { name: 'Verify' }).click();
+  await expect(dialog).toBeHidden();
+}
+
+async function openApp(page: Page, name: string) {
+  await openPage(page, 'Applications');
+  await page.getByRole('button', { name: new RegExp(name) }).first().click();
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+}
+
 // ------------------------------------------------------------------ the journey
 
 test.describe.serial('owner admin panel', () => {
@@ -358,6 +376,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('secret-client_secret')).toHaveCount(0);
     await expect(page.getByText('never used')).toBeVisible();
     // Private targets are refused for webhooks.
+    await page.getByRole('tab', { name: 'Webhooks' }).click();
     await page.getByLabel('Endpoint URL (https)').fill('https://127.0.0.1/hook');
     await page.getByRole('button', { name: 'Add webhook' }).click();
     await expect(page.getByRole('alert')).toContainText(/private, loopback/i);
@@ -493,6 +512,211 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('Applications: policy, tenant, voice account (password once, pending apply), number allocation', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    // Where the MFA time can be aged the dialog must appear on the first sensitive action; elsewhere it is optional.
+    const canAge = !REMOTE || !!process.env.E2E_AGE_MFA_CMD;
+    if (canAge) await ageMfa();
+    let expectDialog = canAge;
+    const stepUp = async () => {
+      await stepUpIfAsked(page, secret, expectDialog);
+      expectDialog = false;
+    };
+
+    // A number to allocate (the SIP test deleted its own).
+    await openPage(page, 'SIP');
+    await page.getByLabel('DID number (E.164)').fill('+919876500001');
+    await page.getByLabel('DID trunk').selectOption({ label: 'e2e-trunk' });
+    await page.getByRole('button', { name: 'Create number' }).click();
+    await stepUp();
+    await expect(page.getByTestId('did-+919876500001')).toBeVisible();
+
+    await openApp(page, 'Bizenly e2e');
+    await expect(page.getByRole('tablist', { name: 'Application sections' })).toBeVisible();
+
+    // Policy: client-side validation first, then a save that needs step-up.
+    await page.getByRole('tab', { name: 'Policy & quotas' }).click();
+    await expect(page.getByTestId('app-policy')).toBeVisible();
+    await page.getByLabel('Maximum voice accounts').fill('abc');
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await expect(page.getByText('Whole number from 0 to 10000.')).toBeVisible();
+    await page.getByLabel('Maximum voice accounts').fill('5');
+    await page.getByLabel('Maximum concurrent calls').fill('2');
+    await page.getByLabel('First extension').fill('2000');
+    await page.getByLabel('Last extension').fill('2009');
+    await page.getByLabel('Allowed destination prefixes').fill('+91');
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await stepUp();
+    await expect(page.getByTestId('policy-saved')).toBeVisible();
+    await page.reload();
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Policy & quotas' }).click();
+    await expect(page.getByLabel('Maximum voice accounts')).toHaveValue('5');
+    await expect(page.getByLabel('First extension')).toHaveValue('2000');
+    await expect(page.getByTestId('auto-apply')).toContainText('Global setting');
+
+    // Tenant from the mapped workstations.
+    await page.getByRole('tab', { name: 'Tenants' }).click();
+    await expect(page.getByTestId('tenants-empty')).toBeVisible();
+    await page.getByLabel('Tenant name').fill('Workstation One');
+    await page.getByLabel('Workstation ID').selectOption('ws-1');
+    await page.getByRole('button', { name: 'Create tenant' }).click();
+    await stepUp();
+    await expect(page.getByTestId('tenant-ws-1')).toContainText('usable');
+
+    // Voice account: the SIP password is shown once and the account waits for the owner's apply.
+    await page.getByRole('tab', { name: 'Voice accounts' }).click();
+    await expect(page.getByTestId('voice-accounts-empty')).toBeVisible();
+    await page.getByLabel('Voice account tenant').selectOption({ label: 'Workstation One' });
+    await page.getByLabel('Voice account name').fill('Agent One');
+    await page.getByRole('button', { name: 'Create voice account' }).click();
+    await stepUp();
+    const pw = page.getByTestId('secret-sip_password');
+    await expect(pw).toHaveText(/^\S{12,}$/);
+    const password = (await pw.textContent()) ?? '';
+    await expect(page.getByTestId('voice-account-secret')).toContainText('cannot be shown again');
+    await page.getByRole('button', { name: 'I have stored it safely' }).click();
+    await expect(page.getByTestId('secret-sip_password')).toHaveCount(0);
+    await expect(page.getByTestId('voice-account-table')).toContainText('pending apply');
+    await expect(page.getByRole('link', { name: 'Apply SIP configuration' })).toBeVisible();
+    expect(await page.locator('main').innerText()).not.toContain(password);
+    // Disable needs a confirmation (no step-up); the account then offers Enable.
+    page.once('dialog', (d) => void d.accept());
+    await page.getByTestId('voice-account-table').getByRole('button', { name: 'Disable' }).click();
+    await expect(page.getByTestId('voice-account-table').getByRole('button', { name: 'Enable' })).toBeVisible();
+    await page.getByTestId('voice-account-table').getByRole('button', { name: 'Enable' }).click();
+    await stepUp();
+    await expect(page.getByTestId('voice-account-table').getByRole('button', { name: 'Disable' })).toBeVisible();
+
+    // The SIP page labels the application's endpoint and refuses its deletion there.
+    await openPage(page, 'SIP');
+    await expect(page.getByTestId('endpoint-table')).toContainText('Application: Bizenly e2e');
+    await expect(page.getByTestId('endpoint-table').getByRole('row', { name: /Application: Bizenly e2e/ }).getByRole('button', { name: 'Delete' })).toBeDisabled();
+
+    // Number allocation and release.
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Numbers' }).click();
+    await expect(page.getByTestId('numbers-empty')).toBeVisible();
+    await page.getByLabel('Number to allocate').selectOption('+919876500001');
+    await page.getByRole('button', { name: 'Allocate number' }).click();
+    await stepUp();
+    await expect(page.getByTestId('did-alloc-+919876500001')).toBeVisible();
+    page.once('dialog', (d) => void d.accept());
+    await page.getByTestId('did-alloc-+919876500001').getByRole('button', { name: 'Release' }).click();
+    await expect(page.getByTestId('did-alloc-+919876500001')).toHaveCount(0);
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on application tabs').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
+  test('Applications: webhook secret rotation with overlap, then ending the overlap', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const stepUp = () => stepUpIfAsked(page, secret, false);
+
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Webhooks' }).click();
+    await page.getByLabel('Endpoint URL (https)').fill('https://hooks.example.invalid/x');
+    await page.getByRole('button', { name: 'Add webhook' }).click();
+    await stepUp();
+    await expect(page.getByTestId('secret-signing_secret')).toBeVisible();
+    await page.getByRole('button', { name: 'I have stored it safely' }).click();
+    await expect(page.getByText('https://hooks.example.invalid/x')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Rotate secret' }).click();
+    await expect(page.getByTestId('rotate-dialog')).toBeVisible();
+    await expect(page.getByTestId('rotate-dialog').getByRole('combobox')).toHaveValue('24'); // default overlap
+    await page.getByRole('button', { name: 'Rotate now' }).click();
+    await stepUp();
+    await expect(page.getByTestId('secret-signing_secret')).toBeVisible();
+    await expect(page.getByTestId('app-secret')).toContainText('previous secret also works until');
+    await page.getByRole('button', { name: 'I have stored it safely' }).click();
+    const previous = page.locator('[data-testid^="previous-secret-"]');
+    await expect(previous).toContainText('Previous signing secret also valid until');
+    page.once('dialog', (d) => void d.accept());
+    await page.getByRole('button', { name: 'End overlap now' }).click();
+    await expect(previous).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
+  test('Applications: a failing webhook is retried, becomes dead, shows its event and can be replayed', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE, 'needs the fast retry options of the local harness; the real server retries for hours (checked live instead)');
+    test.setTimeout(120_000);
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Webhooks' }).click();
+    await page.getByRole('button', { name: 'Send test' }).click();
+    await expect(page.getByTestId('webhook-test-result')).toBeVisible({ timeout: 30_000 });
+
+    await page.getByRole('tab', { name: 'Deliveries' }).click();
+    await expect(page.getByTestId('worker-status')).toContainText('worker running');
+    // The unresolvable host fails every attempt; with the harness's two attempts it ends as a dead letter.
+    const dead = page.getByTestId('dispatch-dead').first();
+    await expect(dead).toBeVisible({ timeout: 60_000 });
+    await expect(dead).toContainText('webhook.test');
+    await expect(dead).toContainText('test');
+    await expect(dead).toContainText('all attempts used');
+    await page.getByLabel('Filter by state').selectOption('dead');
+    await expect(page.getByTestId('dispatch-dead').first()).toBeVisible();
+
+    await page.getByRole('button', { name: 'Details' }).first().click();
+    await expect(page.locator('pre').first()).toContainText('"event": "webhook.test"');
+
+    page.once('dialog', (d) => void d.accept());
+    await page.getByRole('button', { name: 'Replay', exact: true }).first().click();
+    await expect(page.getByTestId('deliveries-notice')).toContainText('Queued for delivery again');
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
+  test('Applications: usage tab shows today, API reference lists POST /v1/calls with its scope', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    const appsExist = DISPOSABLE; // the earlier tests created the application there
+    if (appsExist) {
+      await openApp(page, 'Bizenly e2e');
+      await page.getByRole('tab', { name: 'Usage' }).click();
+      await expect(page.getByTestId('app-usage')).toContainText('billing amounts arrive in Phase 12');
+      if (!REMOTE) {
+        // The failed webhook attempts of the previous test are flushed to today's row within 10 s.
+        const today = new Date().toISOString().slice(0, 10);
+        await expect(async () => {
+          await page.getByRole('button', { name: 'Refresh' }).click();
+          await expect(page.getByTestId(`usage-${today}`)).toBeVisible({ timeout: 1500 });
+        }).toPass({ timeout: 45_000 });
+        await expect(page.getByTestId('usage-totals')).toBeVisible();
+      } else {
+        await expect(page.getByTestId('usage-table').or(page.getByTestId('usage-empty'))).toBeVisible();
+      }
+    }
+
+    await openPage(page, 'API reference');
+    await expect(page.getByRole('heading', { name: 'API reference' })).toBeVisible();
+    await expect(page.getByText('There is no')).toBeVisible();
+    const op = page.locator('[data-testid^="op-"]').filter({ hasText: '/v1/calls' }).filter({ hasText: 'POST' }).filter({ hasText: 'calls:write' }).first();
+    await expect(op).toBeVisible();
+    await expect(op).toContainText('idempotent');
+    await op.getByRole('button').first().click();
+    await expect(op.getByText('curl', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('api-websocket')).toBeVisible();
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on API reference').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
   test('Calls: runtime state, empty tabs and CDR status without Asterisk', async ({ page }) => {
     const problems = watchConsole(page);
     await page.goto('/');
@@ -572,7 +796,7 @@ test.describe.serial('owner admin panel', () => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Applications', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Applications', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

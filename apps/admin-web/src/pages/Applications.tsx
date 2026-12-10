@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type AppCatalog, type AppKind, type Application, type ApplicationDetail, type Delivery, type WebhookEndpoint } from '../api';
 import { useStepUp } from '../StepUp';
-import { Badge, CodeBlock, ErrorNote, Field, PageHeader, SecretOnce, Spinner, SubmitButton, formatTime } from '../ui';
+import { Badge, CodeBlock, ErrorNote, Field, PageHeader, SecretOnce, Spinner, SubmitButton, Tabs, formatTime } from '../ui';
+import { Deliveries } from './applications/Deliveries';
+import { Numbers } from './applications/Numbers';
+import { Policy } from './applications/Policy';
+import { Tenants } from './applications/Tenants';
+import { Usage } from './applications/Usage';
+import { VoiceAccounts } from './applications/VoiceAccounts';
 import { usePublicEndpoint } from '../public-endpoint';
 
 export const KIND_LABEL: Record<AppKind, string> = {
@@ -19,6 +25,18 @@ const STATUS_TONE: Record<Application['status'], 'green' | 'amber' | 'red' | 'gr
   disabled: 'amber',
   error: 'red',
 };
+
+type AppTab = 'overview' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'webhooks' | 'deliveries' | 'usage';
+const APP_TABS: { id: AppTab; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'tenants', label: 'Tenants' },
+  { id: 'voice', label: 'Voice accounts' },
+  { id: 'numbers', label: 'Numbers' },
+  { id: 'policy', label: 'Policy & quotas' },
+  { id: 'webhooks', label: 'Webhooks' },
+  { id: 'deliveries', label: 'Deliveries' },
+  { id: 'usage', label: 'Usage' },
+];
 
 type MappingField = { key: string; label: string; required?: boolean; type?: 'text' | 'list' | 'select'; options?: { value: string; label: string }[]; hint?: string };
 
@@ -283,6 +301,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
   const [error, setError] = useState<unknown>(null);
   const [secret, setSecret] = useState<{ items: { label: string; value: string }[]; notice: string } | null>(null);
   const [label, setLabel] = useState('');
+  const [tab, setTab] = useState<AppTab>('overview');
 
   async function load() {
     try {
@@ -387,14 +406,18 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
         </div>
       </section>
 
+      {secret && (
+        <div data-testid="app-secret">
+          <SecretOnce items={secret.items} notice={secret.notice} onDone={() => setSecret(null)} />
+        </div>
+      )}
+
+      <Tabs tabs={APP_TABS} value={tab} onChange={setTab} label="Application sections" />
+
+      {tab === 'overview' && (
       <section className="card p-5">
         <h3 className="font-medium">API credentials</h3>
         <p className="mt-1 text-sm text-slate-600">OAuth 2.0 client credentials. The secret is shown once; only a keyed hash is stored. Tokens last one hour.</p>
-        {secret && (
-          <div className="mt-3">
-            <SecretOnce items={secret.items} notice={secret.notice} onDone={() => setSecret(null)} />
-          </div>
-        )}
         <div className="overflow-x-auto">
         <table className="mt-3 w-full text-sm">
           <tbody className="divide-y divide-slate-100">
@@ -445,7 +468,14 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
         />
       </section>
 
-      <Webhooks appId={id} hooks={app.webhooks} events={catalog.events} onChanged={() => void load()} onSecret={setSecret} />
+      )}
+      {tab === 'tenants' && <Tenants app={app} />}
+      {tab === 'voice' && <VoiceAccounts app={app} />}
+      {tab === 'numbers' && <Numbers app={app} />}
+      {tab === 'policy' && <Policy app={app} />}
+      {tab === 'webhooks' && <Webhooks appId={id} hooks={app.webhooks} events={catalog.events} onChanged={() => void load()} onSecret={setSecret} />}
+      {tab === 'deliveries' && <Deliveries app={app} />}
+      {tab === 'usage' && <Usage app={app} />}
     </div>
   );
 }
@@ -470,6 +500,8 @@ function Webhooks({
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<{ id: string; rows: Delivery[] } | null>(null);
   const [lastTest, setLastTest] = useState<Delivery | null>(null);
+  const [rotating, setRotating] = useState<string | null>(null);
+  const [overlap, setOverlap] = useState('24');
 
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
@@ -529,10 +561,27 @@ function Webhooks({
               <span className="break-all font-mono text-sm">{h.url}</span>
               <span className="flex items-center gap-2">
                 {!h.enabled && <Badge tone="gray">paused</Badge>}
+                {(h.consecutiveFailures ?? 0) > 0 && <Badge tone="amber">{h.consecutiveFailures} failure(s) in a row</Badge>}
                 {h.lastStatus && <Badge tone={h.lastStatus === 'delivered' ? 'green' : 'red'}>{h.lastStatus}</Badge>}
               </span>
             </div>
             <div className="mt-1 text-xs text-slate-500">{h.events.join(', ')}</div>
+            {h.previousSecretValidUntil && new Date(h.previousSecretValidUntil).getTime() > Date.now() && (
+              <p className="mt-1 text-xs text-amber-800" data-testid={`previous-secret-${h.id}`}>
+                Previous signing secret also valid until {formatTime(h.previousSecretValidUntil)}.{' '}
+                <button
+                  type="button"
+                  className="underline"
+                  disabled={running}
+                  onClick={() => {
+                    if (window.confirm('End the overlap now? Receivers still using the previous secret will fail signature checks immediately.'))
+                      void run(() => api('POST', `/applications/${appId}/webhooks/${h.id}/end-overlap`));
+                  }}
+                >
+                  End overlap now
+                </button>
+              </p>
+            )}
             <div className="mt-2 flex flex-wrap gap-2">
               <button className="btn btn-secondary px-2 py-1 text-xs" disabled={running} onClick={() => void run(async () => setLastTest(await api<Delivery>('POST', `/applications/${appId}/webhooks/${h.id}/test`)))}>
                 Send test
@@ -546,12 +595,7 @@ function Webhooks({
               <button
                 className="btn btn-secondary px-2 py-1 text-xs"
                 disabled={running}
-                onClick={() =>
-                  void run(async () => {
-                    const r = await withStepUp(() => api<{ signingSecret: string; notice: string }>('POST', `/applications/${appId}/webhooks/${h.id}/rotate-secret`));
-                    onSecret({ notice: r.notice, items: [{ label: 'signing_secret', value: r.signingSecret }] });
-                  })
-                }
+                onClick={() => setRotating(rotating === h.id ? null : h.id)}
               >
                 Rotate secret
               </button>
@@ -565,6 +609,43 @@ function Webhooks({
                 Delete
               </button>
             </div>
+            {rotating === h.id && (
+              <div className="mt-3 rounded-lg bg-slate-50 p-3" data-testid="rotate-dialog">
+                <Field label="Keep the old secret valid for" hint="During the overlap each delivery also carries X-BetaZen-Signature-Previous, so you can update the receiver without losing events.">
+                  <select className="input max-w-xs" value={overlap} onChange={(e) => setOverlap(e.target.value)}>
+                    <option value="0">0 hours (switch immediately)</option>
+                    <option value="1">1 hour</option>
+                    <option value="24">24 hours</option>
+                    <option value="72">72 hours</option>
+                    <option value="168">168 hours (7 days)</option>
+                  </select>
+                </Field>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={running}
+                    onClick={() =>
+                      void run(async () => {
+                        const r = await withStepUp(() =>
+                          api<{ signingSecret: string; previousValidUntil?: string | null; notice: string }>('POST', `/applications/${appId}/webhooks/${h.id}/rotate-secret`, { overlapHours: Number(overlap) }),
+                        );
+                        onSecret({
+                          notice: r.previousValidUntil ? `${r.notice} The previous secret also works until ${formatTime(r.previousValidUntil)}.` : r.notice,
+                          items: [{ label: 'signing_secret', value: r.signingSecret }],
+                        });
+                        setRotating(null);
+                      })
+                    }
+                  >
+                    Rotate now
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={() => setRotating(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             {log?.id === h.id && (
               <div className="overflow-x-auto">
               <table className="mt-3 w-full text-xs">
@@ -577,7 +658,7 @@ function Webhooks({
                   {log.rows.map((d) => (
                     <tr key={d.id}>
                       <td className="py-1 pr-2">{formatTime(d.createdAt)}</td>
-                      <td className="py-1 pr-2 font-mono">{d.event}</td>
+                      <td className="py-1 pr-2 font-mono">{d.event}{d.attempt ? ` #${d.attempt}` : ''}</td>
                       <td className="py-1 pr-2">{d.status}</td>
                       <td className="py-1 pr-2">{d.httpStatus ?? '—'}</td>
                       <td className="py-1 text-slate-500">{d.error ?? `${d.durationMs} ms`}</td>

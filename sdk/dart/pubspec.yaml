@@ -1,0 +1,13 @@
+name: betazen_sip
+description: "Client for the BetaZen SIP Controller public API: voice accounts, calls, usage, signed webhooks and the event stream."
+version: 0.6.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  crypto: ^3.0.5
+
+dev_dependencies:
+  test: ^1.29.0

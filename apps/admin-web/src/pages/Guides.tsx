@@ -154,31 +154,37 @@ export function Guides() {
               <p className="text-sm text-slate-700">
                 Every delivery is a <code>POST</code> with a JSON envelope and these headers: <code>X-BetaZen-Event</code>, <code>X-BetaZen-Delivery</code> (event
                 ID, use it to drop duplicates), <code>X-BetaZen-Timestamp</code> (Unix seconds) and <code>X-BetaZen-Signature: v1=&lt;hex&gt;</code> where hex =
-                HMAC-SHA256(signing secret, <code>timestamp + "." + raw body</code>).
+                HMAC-SHA256(signing secret, <code>timestamp + "." + raw body</code>), plus <code>X-BetaZen-Attempt</code>. While you rotate a secret with an overlap, each delivery also carries{' '}
+                <code>X-BetaZen-Signature-Previous</code> signed with the old secret.
               </p>
               <Steps>
                 <li>Read the raw request body exactly as received (before JSON parsing).</li>
                 <li>Reject if the timestamp is more than 5 minutes from your clock.</li>
-                <li>Compute the HMAC and compare in constant time. Answer 2xx within 10 seconds; do slow work afterwards.</li>
+                <li>
+                  Compute the HMAC with every secret you accept (the current one, and the previous one during a rotation overlap) and compare in constant time against both signature headers.
+                  Answer 2xx within 10 seconds; do slow work afterwards.
+                </li>
               </Steps>
               <CodeBlock
                 title="Node.js (Express)"
-                code={`import crypto from 'node:crypto';\napp.post('/betazen/webhook', express.raw({ type: 'application/json' }), (req, res) => {\n  const ts = req.get('X-BetaZen-Timestamp');\n  const sig = req.get('X-BetaZen-Signature') ?? '';\n  if (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return res.sendStatus(400);\n  const expected = 'v1=' + crypto.createHmac('sha256', process.env.BZ_WEBHOOK_SECRET)\n    .update(ts + '.' + req.body.toString('utf8')).digest('hex');\n  const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));\n  if (!ok) return res.sendStatus(401);\n  const event = JSON.parse(req.body.toString('utf8'));\n  res.sendStatus(204); // acknowledge first\n  queue.add(event);    // then process (idempotent by event.eventId)\n});`}
+                code={`import crypto from 'node:crypto';\n// Accept the current secret and, during a rotation overlap, the previous one.\nconst SECRETS = [process.env.BZ_WEBHOOK_SECRET, process.env.BZ_WEBHOOK_SECRET_PREVIOUS].filter(Boolean);\nconst same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));\napp.post('/betazen/webhook', express.raw({ type: 'application/json' }), (req, res) => {\n  const ts = req.get('X-BetaZen-Timestamp');\n  const sigs = [req.get('X-BetaZen-Signature'), req.get('X-BetaZen-Signature-Previous')].filter(Boolean);\n  if (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return res.sendStatus(400);\n  const body = req.body.toString('utf8');\n  const ok = SECRETS.some((secret) => {\n    const expected = 'v1=' + crypto.createHmac('sha256', secret).update(ts + '.' + body).digest('hex');\n    return sigs.some((sig) => same(sig, expected));\n  });\n  if (!ok) return res.sendStatus(401);\n  const event = JSON.parse(body);\n  res.sendStatus(204); // acknowledge first\n  queue.add(event);    // then process (idempotent by event.eventId)\n});`}
               />
               <CodeBlock
                 title="Python (Flask)"
-                code={`import hmac, hashlib, os, time\nfrom flask import request, abort\n\n@app.post('/betazen/webhook')\ndef hook():\n    ts = request.headers.get('X-BetaZen-Timestamp', '')\n    sig = request.headers.get('X-BetaZen-Signature', '')\n    if not ts.isdigit() or abs(time.time() - int(ts)) > 300: abort(400)\n    raw = request.get_data()\n    mac = hmac.new(os.environ['BZ_WEBHOOK_SECRET'].encode(), ts.encode() + b'.' + raw, hashlib.sha256)\n    if not hmac.compare_digest(sig, 'v1=' + mac.hexdigest()): abort(401)\n    return '', 204`}
+                code={`import hmac, hashlib, os, time\nfrom flask import request, abort\n\nSECRETS = [v for v in (os.environ.get('BZ_WEBHOOK_SECRET'), os.environ.get('BZ_WEBHOOK_SECRET_PREVIOUS')) if v]\n\n@app.post('/betazen/webhook')\ndef hook():\n    ts = request.headers.get('X-BetaZen-Timestamp', '')\n    sigs = [request.headers.get('X-BetaZen-Signature', ''), request.headers.get('X-BetaZen-Signature-Previous', '')]\n    if not ts.isdigit() or abs(time.time() - int(ts)) > 300: abort(400)\n    raw = request.get_data()\n    ok = False\n    for secret in SECRETS:\n        expected = 'v1=' + hmac.new(secret.encode(), ts.encode() + b'.' + raw, hashlib.sha256).hexdigest()\n        ok = any(hmac.compare_digest(sig, expected) for sig in sigs if sig) or ok\n    if not ok: abort(401)\n    return '', 204`}
               />
               <CodeBlock
                 title="PHP"
-                code={`$raw = file_get_contents('php://input');\n$ts  = $_SERVER['HTTP_X_BETAZEN_TIMESTAMP'] ?? '';\n$sig = $_SERVER['HTTP_X_BETAZEN_SIGNATURE'] ?? '';\nif (!ctype_digit($ts) || abs(time() - (int)$ts) > 300) { http_response_code(400); exit; }\n$expected = 'v1=' . hash_hmac('sha256', $ts . '.' . $raw, getenv('BZ_WEBHOOK_SECRET'));\nif (!hash_equals($expected, $sig)) { http_response_code(401); exit; }\nhttp_response_code(204);`}
+                code={`$raw = file_get_contents('php://input');\n$ts  = $_SERVER['HTTP_X_BETAZEN_TIMESTAMP'] ?? '';\n$sigs = array_filter([$_SERVER['HTTP_X_BETAZEN_SIGNATURE'] ?? '', $_SERVER['HTTP_X_BETAZEN_SIGNATURE_PREVIOUS'] ?? '']);\n$secrets = array_filter([getenv('BZ_WEBHOOK_SECRET'), getenv('BZ_WEBHOOK_SECRET_PREVIOUS')]);\nif (!ctype_digit($ts) || abs(time() - (int)$ts) > 300) { http_response_code(400); exit; }\n$ok = false;\nforeach ($secrets as $secret) {\n  $expected = 'v1=' . hash_hmac('sha256', $ts . '.' . $raw, $secret);\n  foreach ($sigs as $sig) { if (hash_equals($expected, $sig)) { $ok = true; } }\n}\nif (!$ok) { http_response_code(401); exit; }\nhttp_response_code(204);`}
               />
               <CodeBlock
                 title="Envelope"
                 code={`{\n  "eventId": "evt_…", "event": "call.incoming", "timestamp": "2026-12-09T10:00:00.000Z",\n  "schemaVersion": 1, "sequence": 42, "applicationId": "…", "tenantId": null,\n  "data": { … }\n}`}
               />
               <Note>
-                Rotating the signing secret (Applications → webhook → Rotate secret) takes effect immediately: update the receiver right away. <code>sequence</code>{' '}
+                Rotating the signing secret (Applications → Webhooks → Rotate secret) lets you keep the old secret valid for an overlap (default 24 hours): the new secret signs{' '}
+                <code>X-BetaZen-Signature</code> and the old one <code>X-BetaZen-Signature-Previous</code>, so deploy the new secret to the receiver, then press <strong>End overlap now</strong> (or wait).
+                With 0 hours the switch is immediate. Failed deliveries are retried up to 15 times and then kept as dead deliveries you can replay (Applications → Deliveries). <code>sequence</code>{' '}
                 increases per application; use it to detect gaps, not to order processing strictly.
               </Note>
             </>

@@ -6,6 +6,10 @@ import { importLegacyPostgres } from './database/legacy-import';
 import { migrate, migrationState } from './database/migrator';
 import { redactMongoUri, type Store } from './database/mongo';
 import { APP_ROLE, ensureAppRole } from './database/roles';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { buildOpenApi } from './public-api/openapi';
+import { generateDart, generateTypeScript } from './public-api/sdk-codegen';
 import { selfTest } from './system/self-test';
 
 /**
@@ -29,6 +33,10 @@ const USAGE = `Usage: betazen-sip <command>
                          BETAZEN_DB_APP_PASSWORD, user name from BETAZEN_DB_APP_USER)
   Secrets for these commands are read from the file descriptor in BETAZEN_SECRETS_FD.
   import-legacy-pg <dir> One-time import of a v0.2 PostgreSQL export (installer upgrade path)
+
+  Development:
+  sdk-generate --out-ts <file> --out-dart <file>
+                         Regenerate the SDK model files from the /v1 OpenAPI document (no database needed)
 `;
 
 /** Environment: the service env FILE (path from the root wrapper), secrets from an inherited fd, then process env. */
@@ -117,6 +125,23 @@ async function main(argv: string[]): Promise<number> {
         );
         return 0;
       });
+    case 'sdk-generate': {
+      const arg = (name: string) => {
+        const i = rest.indexOf(name);
+        return i >= 0 ? rest[i + 1] : undefined;
+      };
+      const ts = arg('--out-ts');
+      const dart = arg('--out-dart');
+      if (!ts && !dart) break;
+      const doc = buildOpenApi();
+      for (const [file, text] of [[ts, ts ? generateTypeScript(doc) : ''], [dart, dart ? generateDart(doc) : '']] as const) {
+        if (!file) continue;
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, text);
+        console.log(`wrote ${file}`);
+      }
+      return 0;
+    }
     case 'enroll-token':
     case 'login-token':
       return withContext(async (ctx) => {

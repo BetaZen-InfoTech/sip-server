@@ -17,6 +17,7 @@ import {
   type SipOverview,
 } from '../api';
 import { useStepUp } from '../StepUp';
+import { useAppNames } from './applications/hooks';
 import { Badge, ErrorNote, Field, PageHeader, Spinner, SubmitButton, formatBytes, formatTime } from '../ui';
 
 type Tab = 'live' | 'history' | 'recordings' | 'cdr' | 'settings';
@@ -71,6 +72,22 @@ function seconds(n: number | null): string {
 
 function legLabel(l: CallLegView): string {
   return l.endpoint ?? l.number ?? l.trunk ?? l.id;
+}
+
+/** Application and tenant of a call that belongs to an application (Phase 8). */
+function AppCell({ s, names }: { s: CallSessionView; names: Record<string, string> }) {
+  return (
+    <td className="pr-3 text-xs" data-testid="call-application">
+      {s.applicationId ? (
+        <>
+          {names[s.applicationId] ?? 'application'}
+          {s.tenantId && <div className="font-mono text-slate-500">{s.tenantId.slice(0, 8)}</div>}
+        </>
+      ) : (
+        <span className="text-slate-400">owner</span>
+      )}
+    </td>
+  );
 }
 
 function StateBadge({ state }: { state: CallState }) {
@@ -162,6 +179,7 @@ function LiveTab({ onOpen }: { onOpen: (id: string) => void }) {
   const [endpoints, setEndpoints] = useState<SipEndpoint[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const alive = useRef(true);
+  const appNames = useAppNames();
 
   const load = useCallback(async (background: boolean) => {
     try {
@@ -201,6 +219,7 @@ function LiveTab({ onOpen }: { onOpen: (id: string) => void }) {
 
   if (!data) return error ? <Failed error={error} onRetry={() => void load(false)} /> : <Loading />;
   const sessions = data.sessions;
+  const showApp = sessions.some((s) => s.applicationId);
   const openSession = sessions.find((s) => s.id === openId) ?? null;
 
   return (
@@ -223,6 +242,7 @@ function LiveTab({ onOpen }: { onOpen: (id: string) => void }) {
                   <th className="py-1 pr-3">From</th>
                   <th className="pr-3">To</th>
                   <th className="pr-3">Direction</th>
+                  {showApp && <th className="pr-3">Application</th>}
                   <th className="pr-3">State</th>
                   <th className="pr-3">Started</th>
                   <th />
@@ -234,6 +254,7 @@ function LiveTab({ onOpen }: { onOpen: (id: string) => void }) {
                     <td className="py-1.5 pr-3 font-mono text-xs">{s.from}</td>
                     <td className="pr-3 font-mono text-xs">{s.to}</td>
                     <td className="pr-3">{s.direction}</td>
+                    {showApp && <AppCell s={s} names={appNames} />}
                     <td className="pr-3">
                       <StateBadge state={s.state} /> {s.recording && <Badge tone="red">{s.recording.state}</Badge>}
                     </td>
@@ -535,6 +556,8 @@ function HistoryTab({ onOpen }: { onOpen: (id: string) => void }) {
   const [direction, setDirection] = useState('');
   const [q, setQ] = useState('');
   const [applied, setApplied] = useState({ state: '', direction: '', q: '' });
+  const appNames = useAppNames();
+  const showApp = (rows ?? []).some((s) => s.applicationId);
 
   const load = useCallback(
     async (after: string | null) => {
@@ -616,6 +639,7 @@ function HistoryTab({ onOpen }: { onOpen: (id: string) => void }) {
                     <th className="pr-3">From</th>
                     <th className="pr-3">To</th>
                     <th className="pr-3">Direction</th>
+                  {showApp && <th className="pr-3">Application</th>}
                     <th className="pr-3">Result</th>
                     <th className="pr-3">Talk time</th>
                     <th />
@@ -628,6 +652,7 @@ function HistoryTab({ onOpen }: { onOpen: (id: string) => void }) {
                       <td className="pr-3 font-mono text-xs">{s.from}</td>
                       <td className="pr-3 font-mono text-xs">{s.to}</td>
                       <td className="pr-3">{s.direction}</td>
+                    {showApp && <AppCell s={s} names={appNames} />}
                       <td className="pr-3">
                         <StateBadge state={s.state} /> {s.endReason && <span className="text-xs text-slate-500">{s.endReason}</span>}
                       </td>
@@ -658,6 +683,7 @@ function HistoryTab({ onOpen }: { onOpen: (id: string) => void }) {
 
 function CallDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [data, setData] = useState<CallDetailResponse | null>(null);
+  const appNames = useAppNames();
   const [error, setError] = useState<unknown>(null);
   const load = useCallback(async () => {
     try {
@@ -696,6 +722,15 @@ function CallDetail({ id, onBack }: { id: string; onBack: () => void }) {
             <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
               <dt className="text-slate-500">Direction</dt>
               <dd>{data.session.direction}</dd>
+              {data.session.applicationId && (
+                <>
+                  <dt className="text-slate-500">Application</dt>
+                  <dd data-testid="detail-application">
+                    {appNames[data.session.applicationId] ?? 'application'}
+                    {data.session.tenantId && <span className="ml-2 font-mono text-xs text-slate-500">tenant {data.session.tenantId}</span>}
+                  </dd>
+                </>
+              )}
               <dt className="text-slate-500">Trunk / DID</dt>
               <dd className="font-mono text-xs">
                 {data.session.trunk ?? '-'} / {data.session.did ?? '-'}

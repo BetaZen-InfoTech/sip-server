@@ -36,31 +36,113 @@ accepted too.
 
 Call every other endpoint with `Authorization: Bearer <access_token>`.
 
-## Endpoints (v0.4.0)
+## Conventions (release 0.6.0)
 
-| Method | Path | Scope | Purpose |
-|---|---|---|---|
-| GET | `/v1/health` | none | Liveness |
-| POST | `/v1/auth/token` | client credentials | Issue a token |
-| GET | `/v1/me` | any valid token | The application, its mapping and its token scopes |
-| GET | `/v1/webhooks` | `webhooks:manage` | The application's webhook endpoints (read-only) |
+- **Ownership.** Every route is scoped to the authenticated application. Ids in a body or query (`tenantId`, `voiceAccountId`, `outboundDid`) are only selectors, looked up inside your own application. An id that is not yours answers **404 `not_found`**, never 403, so another application's ids do not leak.
+- **Pagination.** `?cursor=<opaque>&limit=1..200` (default 50). Lists answer `{ "items": [...], "nextCursor": string | null }`. `GET /v1/webhooks` keeps its `{ "webhooks": [...] }` shape.
+- **Idempotency.** Every POST except `/v1/auth/token` accepts `Idempotency-Key: ^[A-Za-z0-9_-]{8,128}$`. It is strongly recommended for `POST /v1/calls`. The same key with the same body replays the first answer (header `Idempotent-Replayed: true`); the same key with a different body answers 422 `idempotency_key_reused`; a request still running answers 409 `idempotency_in_progress` with `Retry-After: 1`. A request that fails is not remembered, so you can retry it. Keys are kept 24 hours. **Secrets are never stored:** a replayed voice-account create or rotate answers `sip.password: null` and `secretRedacted: true`; call `/rotate` to get a new password.
+- **Rate limits.** Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds). A refusal is 429 `rate_limited` with `Retry-After`. The per-application budget is the owner's `requests_per_minute` policy (default 600). Limits are held in memory in the single API process and reset when it restarts. A per-IP limit (1200 per minute) and nginx limits stay in place.
+- **Request ids.** `X-Request-Id` on every response.
+- **Errors.** `{ "error": { "code", "message", ... }, "requestId" }`. See the catalogue below.
 
-The call, number, endpoint and recording endpoints from blueprint §19 are added with the telephony
-phases. They will use the scopes below, so credentials issued now keep working.
+## Endpoints
+
+| Method | Path | Scope | Idempotent | Success |
+|---|---|---|---|---|
+| GET | `/v1/health` | none | | 200 `{status}` |
+| POST | `/v1/auth/token` | client credentials | no | 200 token |
+| GET | `/v1/me` | any valid token | | 200 application, mapping, scopes, `limits` |
+| GET | `/v1/openapi.json` | none | | 200 OpenAPI 3.1 (`Cache-Control: public, max-age=300`) |
+| GET | `/v1/tenants` | `tenants:read` | | 200 page of Tenant |
+| GET | `/v1/tenants/:id` | `tenants:read` | | 200 Tenant |
+| GET | `/v1/voice-accounts?tenantId&state` | `sip:endpoints` | | 200 page of VoiceAccount |
+| POST | `/v1/voice-accounts` | `sip:endpoints` | yes | **201** VoiceAccountCreated |
+| GET | `/v1/voice-accounts/:id` | `sip:endpoints` | | 200 VoiceAccount |
+| PATCH | `/v1/voice-accounts/:id` | `sip:endpoints` | | 200 (`displayName`, `externalRef`) |
+| POST | `/v1/voice-accounts/:id/rotate` | `sip:endpoints` | yes | 200 new password, shown once |
+| POST | `/v1/voice-accounts/:id/disable` | `sip:endpoints` | yes | 200 |
+| POST | `/v1/voice-accounts/:id/enable` | `sip:endpoints` | yes | 200 |
+| GET | `/v1/dids?tenantId` | `numbers:read` | | 200 page of Did |
+| GET | `/v1/calls?state&tenantId&voiceAccountId&direction&from&to` | `calls:read` | | 200 page of PublicCallView |
+| GET | `/v1/calls/active` | `calls:read` | | 200 `{items}` |
+| GET | `/v1/calls/:id` | `calls:read` | | 200 PublicCallView |
+| POST | `/v1/calls` | `calls:write` | yes | **202** `{callId, status: "originating"}` |
+| POST | `/v1/calls/:id/hangup` | `calls:control` | yes | 200 `{ok: true}` |
+| GET | `/v1/usage?from&to` | `usage:read` | | 200 `{items: UsageDay[], totals}` (at most 92 days, default last 7) |
+| GET | `/v1/channels/usage` | `usage:read` | | 200 concurrency, limits, voice account count |
+| GET | `/v1/webhooks` | `webhooks:manage` | | 200 the application's webhook endpoints (read-only) |
+| GET (WebSocket) | `/v1/events?cursor&types` | `events:read` | | 101 upgrade, see below |
+
+The full request and response schemas, error codes per operation and a `curl` example are in the panel's **API reference** page, and in the document at `/v1/openapi.json`. Both are generated from the same zod schemas the server validates with. The scope in the document is the scope the server enforces (one registry). New scopes in 0.6: `tenants:read` and `events:read`. Existing applications keep the scopes they have; add the new ones in the panel.
+
+### Voice accounts
+
+A voice account is a SIP login that belongs to your application and one tenant.
+
+1. `POST /v1/voice-accounts` with `{tenantId, displayName, externalRef?, outboundDid?, allowedPrefixes?, codecs?, maxContacts?}` returns **201** with `{voiceAccount, sip: {username, password, domain, port, transports}, notice}`. **The password is shown once.**
+2. The account starts in state **`pending_apply`**. It becomes `active` only after the owner applies the SIP configuration (panel: SIP page), or automatically when the owner turned on auto-apply (about 30 seconds after the last change). A call from a pending account answers 409 `voice_account_not_ready`.
+3. Phones register only from networks the owner listed under SIP → Client networks (the firewall opens 5060 only to those).
+4. The extension comes from the range the owner set in your policy. Quota: `max_voice_accounts`; beyond it 429 `quota_exceeded` (`quota: "voice_accounts"`). App-initiated password rotations are limited to 10 per account per UTC day.
+5. `outboundDid` needs the owner's `allow_outbound` policy and a DID allocated to your application. `allowedPrefixes` must stay inside the policy prefixes.
+
+### Originate
+
+`POST /v1/calls` with `{voiceAccountId, destination, mode?: "agent_first", metadata?}` returns **202** `{callId, status: "originating"}` after the telephony runtime accepted the channel. `callId` is the final session id; it never changes. The agent's phone rings first, then the destination is dialled.
+
+- `mode` other than `agent_first` answers 422 `mode_not_supported` (AI and IVR modes are Phase 10).
+- An internal destination (3-6 digits) must be an extension of one of your own voice accounts, otherwise 403 `destination_not_allowed`.
+- An external destination must be E.164 with a leading `+`, outbound must be allowed in your policy, and the number must start with a prefix in **both** the policy and the account's allowed prefixes. The owner's outbound kill switch answers 409 `outbound_blocked`.
+- Limits: `calls_per_minute` (429 `call_rate_limited` with `Retry-After`) and `max_concurrent_calls` (429 `concurrency_limit`).
+- A request that is not answered within 60 seconds becomes `failed` with `endReason: "not_answered"` and a `call.failed` event.
+- `metadata`: at most 10 keys matching `^[A-Za-z][A-Za-z0-9_]{0,39}$`, values up to 256 characters.
+
+Calls between an application's voice accounts and anything it does not own (owner phones, other applications' accounts) are refused in controlled mode. This guard is enforced only while the runtime is in controlled mode, like the kill switch.
+
+### WebSocket `/v1/events`
+
+Authenticate with `Authorization: Bearer <token>`, or, from a client that cannot set headers, the subprotocol list `bz.events.v1, bz.bearer.<token>`. The token needs `events:read`.
+
+- Query: `cursor` (the last `sequence` you processed; rows with a larger sequence are replayed in batches of 100, then the stream goes live) and `types` (comma separated, `*` suffix wildcards such as `call.*`). Without a cursor the stream starts live.
+- Server frames (JSON text): `{"type":"ready","latestSequence","oldestSequence","resumedFrom"}`, `{"type":"event","sequence":N,"event":<envelope>}`, `{"type":"heartbeat","at","latestSequence"}` every 25 s and `{"type":"resync_required","oldestSequence"}`. The `event` is the same envelope as a webhook body. Client messages are ignored (frames over 4 KiB close the connection).
+- Limits: 5 connections per application, 500 in total. A protocol ping every 25 s; the connection is dropped without a pong after 60 s.
+- Close codes: 1001 server shutdown, 1009 frame too big, 4400 invalid cursor, 4401 token invalid, revoked or expired (the token is re-checked every 30 s), 4409 resync required (events older than 30 days are gone), 4429 consumer too slow. Reconnect with your last `sequence` as `cursor`.
+- Handshake refusals are HTTP: 401 `invalid_token`, 403 `insufficient_scope`, 429 `rate_limited`, 503 when the server is full, 400 for a bad query.
+- nginx forwards the upgrade at `/v1/events` with a 75 s read timeout.
+
+### Not in release 0.6.0
+
+These routes are **not registered** and answer 404, so nothing mocks them: `/v1/calls/:id/answer` and `/reject` and other live call controls, `/v1/webrtc/session` and `/v1/devices/register` (Phase 9, mobile and WebRTC); the `ai_agent` and `ivr` modes (Phase 10); `/v1/integrations/meta/provision` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
+
+## Limits
+
+| Item | Value |
+|---|---|
+| Request body | 64 KiB |
+| Page size | 1 to 200, default 50 |
+| Idempotency key | 8-128 characters `[A-Za-z0-9_-]`, kept 24 hours |
+| Per-IP requests | 1200 per minute (plus nginx 10 r/s, burst 40) |
+| Per-application requests | policy 60 to 6000 per minute, default 600; bucket capacity max(10, rpm/4) |
+| Per-application originate | policy 1 to 600 per minute, default 10 |
+| Concurrent calls / voice accounts | policy; defaults 0 and 0 until the owner sets them |
+| Password rotations by the application | 10 per voice account per UTC day |
+| Webhook endpoints per application | 10 |
+| WebSocket | 5 per application, 500 total |
 
 ## Scopes
 
 | Scope | Grants |
 |---|---|
+| `tenants:read` | List the application's tenants |
 | `calls:read` | Call state and history |
 | `calls:write` | Originate calls |
-| `calls:control` | Answer, reject and control live calls |
-| `numbers:read` | DIDs assigned to the application |
-| `recordings:read` | Recordings of the application's calls |
-| `sip:endpoints` | Dedicated SIP/WebRTC endpoints |
-| `meta:provision` | WhatsApp Business Calling SIP configuration |
+| `calls:control` | Hang up calls (answer and reject arrive with Phase 9) |
+| `numbers:read` | DIDs allocated to the application |
+| `recordings:read` | Recordings of the application's calls (Phase 12) |
+| `sip:endpoints` | Voice accounts (dedicated SIP endpoints) |
+| `meta:provision` | WhatsApp Business Calling SIP configuration (Phase 11) |
 | `webhooks:manage` | The application's webhook endpoints |
-| `usage:read` | Channel usage and quotas |
+| `usage:read` | Usage and channel limits |
+| `events:read` | The WebSocket event stream |
 
 ## Errors
 
@@ -70,13 +152,21 @@ phases. They will use the scopes below, so credentials issued now keep working.
 
 | Status | Code | Meaning |
 |---|---|---|
+| 400 | `invalid_json` | The body is not JSON |
 | 401 | `unauthenticated` / `invalid_token` | Missing, unknown or expired token (`WWW-Authenticate` explains which) |
-| 403 | `insufficient_scope` | The token lacks the endpoint's scope |
-| 404 | `not_found` | |
-| 422 | `validation_failed` | `fields[]` lists the problems |
-| 429 | `rate_limited` | Respect `Retry-After` |
+| 403 | `insufficient_scope` | The token lacks the endpoint's scope. An application that is not active gets tokens with no scopes, so every scoped route answers this |
+| 403 | `tenant_disabled`, `tenant_not_mapped` | The tenant is disabled, or its external reference left the application mapping (checked on every request) |
+| 403 | `outbound_not_allowed`, `destination_not_allowed` | Policy or allow-list |
+| 404 | `not_found` | Unknown id, or an id that belongs to another application |
+| 409 | `voice_account_not_ready`, `voice_account_disabled`, `call_state_changed`, `endpoint_offline`, `outbound_blocked`, `extension_range_missing`, `idempotency_in_progress`, `in_use` | State conflicts |
+| 413 | `payload_too_large` | Body over 64 KiB |
+| 422 | `validation_failed` (`fields[]`), `idempotency_key_reused`, `mode_not_supported` | |
+| 429 | `rate_limited`, `call_rate_limited`, `concurrency_limit`, `quota_exceeded` (`quota`) | Respect `Retry-After` when present |
+| 503 | `runtime_unavailable` | The telephony runtime is not connected |
 
 Every response carries `X-Request-Id`. Quote it when reporting a problem.
+
+SDKs: `sdk/typescript` and `sdk/dart` wrap these routes (token caching, automatic idempotency keys, 429 retries, webhook verification, event stream). Their types are generated from the OpenAPI document. They are for server-side use: never put the client secret in a browser or mobile app.
 
 ## Tenant identity
 
@@ -84,11 +174,11 @@ The application's identity and its mapping (Bizenly application / agency / works
 account, WABA and phone number IDs) are bound to the credential. They are never taken from a request
 body. See [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) and [WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md).
 
-## Owner call routes (`/admin/v1`, v0.6.0)
+## Owner call routes (`/admin/v1`, Phase 7)
 
 These routes belong to the owner panel, not to the application API above. They need an owner session
 (cookie) and, for every change, the CSRF header. Every change is written to the audit log. The Calls page is
-their only client; applications get call endpoints in a later phase.
+their only client; applications use the `/v1` call routes above.
 
 | Method | Path | Step-up | Purpose |
 |---|---|---|---|
@@ -117,3 +207,40 @@ their only client; applications get call endpoints in a later phase.
 
 Errors: `503 runtime_unavailable` (ARI not connected), `409 call_state_changed`, `409 endpoint_offline`,
 `409 consent_prompt_missing`, `422 validation_failed`, `507 insufficient_storage`.
+
+## Owner application routes (`/admin/v1`, release 0.6.0)
+
+Owner session (cookie) and the CSRF header on every change. All changes are audited.
+
+| Method | Path | Step-up | Purpose |
+|---|---|---|---|
+| GET | `/applications/:id/tenants` | no | List tenants |
+| POST | `/applications/:id/tenants` | yes | `{name, externalRef, agencyId?}` |
+| POST | `/applications/:id/tenants/import-mapping` | yes | Create a tenant for each mapped entry (Bizenly workstations, WAapi account or phone number, Meta phone number) |
+| PATCH | `/applications/:id/tenants/:tid` | only to `active` | `{name?, status?}` |
+| DELETE | `/applications/:id/tenants/:tid` | yes | Refused while voice accounts exist |
+| GET | `/applications/:id/voice-accounts?tenantId` | no | |
+| POST | `/applications/:id/voice-accounts` | yes | Same body as `/v1`; the password is returned once |
+| POST | `/applications/:id/voice-accounts/:vid/rotate` | yes | |
+| POST | `/applications/:id/voice-accounts/:vid/disable` | no | |
+| POST | `/applications/:id/voice-accounts/:vid/enable` | yes | |
+| DELETE | `/applications/:id/voice-accounts/:vid` | yes | Refused (409 `in_use`) while a number routes to it |
+| GET | `/applications/:id/dids` | no | Allocated numbers |
+| POST | `/applications/:id/dids` | yes | `{number, tenantId?, note?}` |
+| DELETE | `/applications/:id/dids/:number` | no | URL-encode the `+`; refused while in use |
+| GET, PUT | `/applications/:id/policy` | PUT yes | Quotas and permissions |
+| GET | `/applications/:id/usage?from&to` | no | At most 92 days |
+| GET | `/usage/summary?date` | no | All applications for one day |
+| GET | `/policies/extension-ranges` | no | Every application's range (the panel's "Suggest free range") |
+| GET, PUT | `/provisioning/settings` | PUT enabling: yes | `{autoApply}` |
+| GET | `/api-docs/openapi.json` | no | The same document as `/v1/openapi.json` |
+| GET | `/applications/:id/events?cursor&limit&type` | no | Stored event envelopes |
+| GET | `/applications/:id/dispatches?state&endpointId&cursor&limit` | no | Delivery list with retry state |
+| GET | `/applications/:id/dispatches/:did` | no | One dispatch with its attempts and event |
+| POST | `/applications/:id/dispatches/:did/replay` | no (audited) | Deliver an event again |
+| POST | `/applications/:id/webhooks/:wid/replay-dead` | no (audited) | `{since?}`, at most 1000 |
+| POST | `/applications/:id/webhooks/:wid/rotate-secret` | yes | `{overlapHours?: 0..168}` returns `{signingSecret, previousValidUntil, notice}` |
+| POST | `/applications/:id/webhooks/:wid/end-overlap` | no | Revoke the previous secret now |
+| GET | `/events/status` | no | Delivery worker and stream status |
+
+The panel (Applications → tabs, API reference page) is the client of these routes.

@@ -11,8 +11,10 @@ Content-Type: application/json
 User-Agent: BetaZen-SIP-Webhooks/1
 X-BetaZen-Event: call.incoming
 X-BetaZen-Delivery: evt_6f1c…          (event ID, unique; use it to drop duplicates)
-X-BetaZen-Timestamp: 1765274400        (Unix seconds)
+X-BetaZen-Attempt: 1                   (1 for the first try, 2 for the first retry, …)
+X-BetaZen-Timestamp: 1765274400        (Unix seconds, set again on every attempt)
 X-BetaZen-Signature: v1=5d41402abc4b2a76b9719d911017c592…
+X-BetaZen-Signature-Previous: v1=…     (only during a secret rotation overlap)
 
 {"eventId":"evt_6f1c…","event":"call.incoming","timestamp":"2026-12-09T10:00:00.000Z",
  "schemaVersion":1,"sequence":42,"applicationId":"…","tenantId":null,"data":{…}}
@@ -20,7 +22,21 @@ X-BetaZen-Signature: v1=5d41402abc4b2a76b9719d911017c592…
 
 - Answer with any **2xx within 10 seconds**. Do slow work after you acknowledge.
 - 3xx is a failure: redirects are not followed. Configure the final URL.
-- `sequence` increases per application. Use it to detect gaps, not to impose strict ordering.
+- `sequence` increases by one per application with no gaps, in commit order. Use it to detect gaps. Retries can arrive out of order, so do not impose strict ordering on processing.
+- The body is built once when the event is published, so every attempt and every replay sends the same bytes with the same `eventId`. Deduplicate on `eventId`.
+- `timestamp` in the body is when the event happened. `X-BetaZen-Timestamp` is when this attempt was signed.
+
+## How delivery works (release 0.6.0)
+
+Events are written to a **transactional outbox in MongoDB**, in the same transaction as the call event that caused them: a crash can never leave an event without its webhook, or a webhook without its event. An in-process worker with database leases then delivers them (no extra service, nothing to install; a restart picks up where it stopped).
+
+- A delivery that does not answer 2xx within 10 s is retried with exponential backoff and jitter: about 10 s, 20 s, 40 s, … capped at 1 hour, up to **15 attempts** (roughly 7 to 9 hours). A `Retry-After` header (up to 1 hour) is honoured. An event older than 24 hours is not delivered any more.
+- An address that fails the SSRF check, or a receiver answering **410 Gone**, stops retrying at once.
+- A paused endpoint, or a disabled application, holds its events without using attempts.
+- An event that uses every attempt becomes a **dead letter**. It stays visible for 30 days (Applications → Deliveries), with its attempts and the event as sent. **Replay** delivers it again (same `eventId`), singly or for all dead events of an endpoint (at most 1000 at a time). Replays are audited.
+- Retention: events and finished deliveries 30 days, the attempt log 30 days.
+- Limits: 8 deliveries in flight, 2 per endpoint.
+- The checks run again on every attempt against the endpoint's current URL, so changing a URL to a private address blocks the next attempt.
 
 ## Verifying the signature
 
@@ -28,39 +44,72 @@ X-BetaZen-Signature: v1=5d41402abc4b2a76b9719d911017c592…
 
 1. Take the raw body bytes exactly as received, before any JSON parsing.
 2. Reject the request if `|now - timestamp| > 300` seconds (replay window).
-3. Compare with a constant-time function.
+3. Compute the signature with every secret you accept (the current one, and the previous one during a rotation overlap) and compare it with **both** `X-BetaZen-Signature` and `X-BetaZen-Signature-Previous`, using a constant-time function. Accept if any pair matches.
+4. Deduplicate on `eventId` (replays and retries repeat it).
 
 Node.js:
 
 ```js
-const expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');
-const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+const sigs = [req.get('X-BetaZen-Signature'), req.get('X-BetaZen-Signature-Previous')].filter(Boolean);
+const ok = secrets.some((secret) => {
+  const expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');
+  return sigs.some((sig) => sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected)));
+});
 ```
 
 Python:
 
 ```python
-mac = hmac.new(secret.encode(), ts.encode() + b'.' + raw_body, hashlib.sha256).hexdigest()
-ok = hmac.compare_digest(sig, 'v1=' + mac)
+sigs = [s for s in (headers.get('X-BetaZen-Signature'), headers.get('X-BetaZen-Signature-Previous')) if s]
+ok = False
+for secret in secrets:
+    expected = 'v1=' + hmac.new(secret.encode(), ts.encode() + b'.' + raw_body, hashlib.sha256).hexdigest()
+    ok = any(hmac.compare_digest(sig, expected) for sig in sigs) or ok
 ```
 
 PHP:
 
 ```php
-$ok = hash_equals('v1=' . hash_hmac('sha256', $ts . '.' . $raw, $secret), $sig);
+$ok = false;
+foreach ($secrets as $secret) {
+  $expected = 'v1=' . hash_hmac('sha256', $ts . '.' . $raw, $secret);
+  foreach ($sigs as $sig) { if (hash_equals($expected, $sig)) { $ok = true; } }
+}
 ```
 
-The admin panel's Integration guides page has complete handlers for Express, Flask and plain PHP.
+The admin panel's Integration guides page has complete handlers for Express, Flask and plain PHP, and both SDKs (`sdk/typescript`, `sdk/dart`) have a `verifyWebhook` that checks both headers against a list of secrets and the replay window.
 
 ## Events
 
-`call.incoming`, `call.created`, `call.ringing`, `call.answered`, `call.held`, `call.resumed`,
-`call.transferred`, `call.merged`, `call.missed`, `call.completed`, `call.failed`,
-`conference.participant.joined`, `conference.participant.left`, `recording.started`,
-`recording.completed`, `transcript.ready`, `summary.ready`, `ai.started`, `ai.completed`,
-`translation.started`, `translation.completed`, `trunk.status.changed`, `channel.limit.reached`, and
-`webhook.test`, which the **Send test** button sends. The call events start flowing with the
-telephony phases. `webhook.test` works now.
+The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The status column is what release 0.6.0 emits.
+
+| Event | Status in 0.6.0 | Emitted when |
+|---|---|---|
+| `call.incoming` | emitted | An inbound call is created (once per call) |
+| `call.created` | emitted | An outbound or internal call is created |
+| `call.ringing` | emitted | The call starts ringing |
+| `call.answered` | emitted | The call is answered |
+| `call.held`, `call.resumed` | emitted | A leg is put on hold or resumed (`legId` in `data`) |
+| `call.transferred` | emitted | A transfer completes |
+| `call.merged` | emitted | Two calls are merged (`mergedWith` only when both are yours) |
+| `call.completed` | emitted | An answered call ends normally |
+| `call.missed` | emitted | An inbound call ends unanswered (no answer, busy, canceled, rejected) |
+| `call.failed` | emitted | Any other end, a refused call, or an originate that was not answered in 60 s |
+| `conference.participant.joined`, `conference.participant.left` | emitted | A participant joins or leaves a conference |
+| `recording.started`, `recording.completed` | emitted | A recording starts, or finishes (`recordingId`, `durationSeconds`) |
+| `channel.limit.reached` | emitted | A call is refused for capacity or call rate, or your concurrency policy is hit |
+| `webhook.test` | emitted | **Send test** in the panel (marked `synthetic`, shown as "test") |
+| `transcript.ready`, `summary.ready` | not emitted yet | Call intelligence (later phase) |
+| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | not emitted yet | Phase 10 |
+| `trunk.status.changed` | not emitted yet | Later phase |
+
+`data` for call events is the app-safe call view: `id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata`. It never contains trunk names, SIP Call-IDs, channel or bridge ids, or another application's data. Events go only to the application that owns the call (inbound calls through a number allocated to it, calls from or to its voice accounts, and calls it originated). Each runtime event is published at most once (a deduplication key per call and event).
+
+A call handed over by the incoming-call flow continues in later phases: push notification and the native call screen (Phase 9). In 0.6.0 the flow ends at the webhook.
+
+## Realtime stream
+
+The same envelopes are available over a WebSocket, `GET /v1/events` (scope `events:read`), with a resume cursor. See [API_DOCUMENTATION.md](API_DOCUMENTATION.md) for the protocol, close codes and limits. A webhook and the stream see the same `sequence` numbers.
 
 ## Rules for endpoint URLs (SSRF protection)
 
@@ -72,14 +121,17 @@ telephony phases. `webhook.test` works now.
 - The response body is read up to 4 KiB, and the first 512 characters are kept in the delivery log
   for 30 days.
 
-## Rotation
+## Rotation with overlap
 
-**Rotate secret** issues a new secret, and it takes effect immediately. There is no overlap period:
-update your receiver right after rotating. During a planned rotation, have the receiver accept both
-the old and the new secret for a few minutes.
+**Rotate secret** (Applications → Webhooks, needs a fresh verification) asks how long the old secret stays valid: 0, 1, 24 (default), 72 or 168 hours.
+
+- `X-BetaZen-Signature` always carries the **new** secret, in the unchanged `v1=` format.
+- While the overlap lasts, `X-BetaZen-Signature-Previous` carries the same signature made with the **old** secret. A receiver that still has only the old secret can check that header; a receiver on the new secret can ignore it.
+- Deploy the new secret to the receiver, then press **End overlap now** (no verification needed, because it only removes access), or wait for the end time. Expired previous secrets are deleted from the vault by a sweeper every minute.
+- A second rotation during an overlap replaces the "previous" secret with the one that was current: at most two secrets are valid at any time.
+- With 0 hours the switch is immediate, as in earlier releases.
+- Rotations and ends are audited (`webhook.secret_rotated`, `webhook.previous_secret_ended`).
 
 ## Testing
 
-**Send test** delivers a signed `webhook.test` event and shows the HTTP status and duration. A 2xx
-moves the application from *configured* to *tested*. The **Delivery log** shows recent attempts,
-including blocked ones.
+**Send test** publishes a signed `webhook.test` event through the same outbox as real events (it takes a real sequence number and is marked `synthetic`), delivers it at once and shows the HTTP status and duration. A 2xx moves the application from *configured* to *tested*. If the test fails it keeps retrying like any event. The **Delivery log** (per webhook) and the **Deliveries** tab (all dispatches, with state, attempts, next attempt, last HTTP status, the stored event, replay) show every attempt, including blocked ones.

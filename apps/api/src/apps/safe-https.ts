@@ -83,7 +83,7 @@ export interface SafePostOptions {
   headers: Record<string, string>;
   timeoutMs?: number;
   /** Tests only: allow loopback targets and accept this CA. */
-  testing?: { allowPrivate: boolean; ca?: string };
+  testing?: { allowPrivate: boolean; ca?: string; lookup?: LookupFunction };
 }
 
 export interface SafePostResult {
@@ -93,8 +93,37 @@ export interface SafePostResult {
   snippet: string;
   durationMs: number;
   error?: string;
+  /** Seconds the receiver asked us to wait (Retry-After), at most 3600. */
+  retryAfterSeconds?: number;
   blocked?: boolean;
   remoteAddress?: string;
+}
+
+/** Retry-After: delta-seconds or an HTTP-date; capped at one hour. */
+export function parseRetryAfter(value: string | string[] | undefined, nowMs = Date.now()): number | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return undefined;
+  const v = raw.trim();
+  let secs: number;
+  if (/^\d{1,10}$/.test(v)) secs = Number(v);
+  else {
+    const t = Date.parse(v);
+    if (!Number.isFinite(t)) return undefined;
+    secs = Math.ceil((t - nowMs) / 1000);
+  }
+  return Math.max(0, Math.min(3600, secs));
+}
+
+/** Resolves every address of a name; tests may substitute the resolver (never used in production). */
+function resolveAll(hostname: string, testLookup: LookupFunction | undefined, cb: (err: NodeJS.ErrnoException | null, list: { address: string; family: number }[]) => void): void {
+  if (!testLookup) {
+    dnsLookup(hostname, { all: true, verbatim: true }, (err, addresses) => cb(err, (addresses ?? []) as { address: string; family: number }[]));
+    return;
+  }
+  testLookup(hostname, { all: true } as never, ((err: NodeJS.ErrnoException | null, address: string | { address: string; family: number }[], family?: number) => {
+    if (err) return cb(err, []);
+    cb(null, typeof address === 'string' ? [{ address, family: family ?? (isIP(address) || 4) }] : address);
+  }) as never);
 }
 
 export function safePost(rawUrl: string, body: string, opts: SafePostOptions): Promise<SafePostResult> {
@@ -111,9 +140,8 @@ export function safePost(rawUrl: string, body: string, opts: SafePostOptions): P
   let blockedReason: string | null = null;
 
   const lookup: LookupFunction = (hostname, options, callback) => {
-    dnsLookup(hostname, { all: true, verbatim: true }, (err, addresses) => {
+    resolveAll(hostname, opts.testing?.lookup, (err, list) => {
       if (err) return callback(err, '', 4);
-      const list = addresses as { address: string; family: number }[];
       const bad = list.find((a) => isBlockedAddress(a.address));
       if (!allowPrivate && (bad || list.length === 0)) {
         blockedReason = `${hostname} resolves to a non-public address (${bad?.address ?? 'none'})`;
@@ -157,6 +185,7 @@ export function safePost(rawUrl: string, body: string, opts: SafePostOptions): P
               status,
               snippet,
               remoteAddress: res.socket?.remoteAddress,
+              ...(parseRetryAfter(res.headers['retry-after']) !== undefined ? { retryAfterSeconds: parseRetryAfter(res.headers['retry-after']) } : {}),
               ...(status >= 300 && status < 400 ? { error: 'redirects are not followed; use the final URL' } : status >= 300 ? { error: `HTTP ${status}` } : {}),
             }),
           );

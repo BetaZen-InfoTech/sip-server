@@ -42,6 +42,16 @@ export const COLLECTIONS = [
   'call_events',
   'recordings',
   'cdr_records',
+  // 0006: app integration
+  'tenants',
+  'voice_accounts',
+  'did_allocations',
+  'app_policies',
+  'call_requests',
+  'usage_daily',
+  'idempotency_keys',
+  'event_outbox',
+  'webhook_dispatches',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

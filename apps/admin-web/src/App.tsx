@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, onAuthLost, type AuthState } from './api';
 import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
+import { ApiReference } from './pages/ApiReference';
 import { Applications } from './pages/Applications';
 import { Audit } from './pages/Audit';
 import { Calls } from './pages/Calls';
@@ -23,6 +24,7 @@ const PAGES = [
   { id: 'sip', label: 'SIP' },
   { id: 'calls', label: 'Calls' },
   { id: 'applications', label: 'Applications' },
+  { id: 'api', label: 'API reference' },
   { id: 'guides', label: 'Integration guides' },
   { id: 'jobs', label: 'Jobs' },
   { id: 'sessions', label: 'Sessions' },
@@ -180,6 +182,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'sip' && <Sip />}
           {page === 'calls' && <Calls />}
           {page === 'applications' && <Applications />}
+          {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}
           {page === 'jobs' && <Jobs />}
           {page === 'sessions' && <Sessions onSignedOut={onSignedOut} />}

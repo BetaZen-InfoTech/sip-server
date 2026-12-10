@@ -1,0 +1,111 @@
+import { toPublicCallView, type CallEventSink, type CallOwnership, type PublicEventType, type UsageRecorder } from '../apps/contracts';
+import type { Store, Tx } from '../database/mongo';
+import type { CallEventDoc, CallSessionDoc, RecordingDoc } from '../telephony/call-model';
+import type { OutboxEventBus } from './event-bus';
+
+interface Mapped {
+  type: PublicEventType;
+  dedupeKey: string;
+  extra?: Record<string, unknown>;
+}
+
+const MISSED_REASONS = new Set(['no_answer', 'busy', 'canceled', 'rejected']);
+
+/**
+ * Turns the call runtime's internal events into the public events of the application that owns
+ * the call (CLAUDE.md §9). It runs inside the same transaction that stores the runtime event, so
+ * an event and its webhook/stream rows commit together or not at all. Events go only to
+ * `session.app_id`: a call nobody owns produces nothing.
+ *
+ * Not emitted in Phase 8: trunk.status.changed, transcript.ready, summary.ready, ai.*, translation.*.
+ */
+export class CallEventRouter implements CallEventSink {
+  constructor(
+    private readonly store: Store,
+    private readonly bus: OutboxEventBus,
+    private readonly usage: UsageRecorder,
+  ) {}
+
+  /** Pure mapping (exported through the class for tests). */
+  map(session: CallSessionDoc, event: CallEventDoc): Mapped[] {
+    const sid = session._id;
+    const seqKey = `${sid}:${event.seq}`;
+    const legId = event.leg_id;
+    switch (event.type) {
+      case 'created':
+        return session.direction === 'inbound' ? [{ type: 'call.incoming', dedupeKey: `${sid}:incoming` }] : [{ type: 'call.created', dedupeKey: `${sid}:created` }];
+      case 'ringing':
+        return [{ type: 'call.ringing', dedupeKey: `${sid}:ringing` }];
+      case 'answered':
+        return [{ type: 'call.answered', dedupeKey: `${sid}:answered` }];
+      case 'hold':
+        return [{ type: 'call.held', dedupeKey: seqKey, extra: { legId } }];
+      case 'unhold':
+        return [{ type: 'call.resumed', dedupeKey: seqKey, extra: { legId } }];
+      case 'transfer_done':
+        return [{ type: 'call.transferred', dedupeKey: seqKey, extra: { legId } }];
+      case 'merged':
+      case 'merged_into':
+        return [{ type: 'call.merged', dedupeKey: seqKey }]; // mergedWith is added by onCallEvent (needs a lookup)
+      case 'participant_joined':
+        return [{ type: 'conference.participant.joined', dedupeKey: seqKey, extra: { legId } }];
+      case 'leg_ended': {
+        const leg = session.legs.find((l) => l.channel_id === legId);
+        return leg?.role === 'participant' ? [{ type: 'conference.participant.left', dedupeKey: seqKey, extra: { legId } }] : [];
+      }
+      case 'recording_started':
+        return [{ type: 'recording.started', dedupeKey: seqKey, extra: { recordingId: typeof event.data.recordingId === 'string' ? event.data.recordingId : null } }];
+      case 'recording_finished':
+        return [{ type: 'recording.completed', dedupeKey: seqKey }]; // recordingId and duration are added by onCallEvent (needs a lookup)
+      case 'ended': {
+        const reason = session.end_reason;
+        if (session.answered_at && reason === 'normal') return [{ type: 'call.completed', dedupeKey: `${sid}:final` }];
+        if (!session.answered_at && session.direction === 'inbound' && reason && MISSED_REASONS.has(reason)) return [{ type: 'call.missed', dedupeKey: `${sid}:final` }];
+        return [{ type: 'call.failed', dedupeKey: `${sid}:final` }];
+      }
+      case 'refused': {
+        const reason = typeof event.data.reason === 'string' ? event.data.reason : null;
+        const out: Mapped[] = [{ type: 'call.failed', dedupeKey: `${sid}:final`, extra: { reason } }];
+        if (reason === 'capacity' || reason === 'cps_limit') out.push({ type: 'channel.limit.reached', dedupeKey: `${sid}:limit`, extra: { limit: reason === 'capacity' ? 'capacity' : 'cps' } });
+        return out;
+      }
+      default:
+        return [];
+    }
+  }
+
+  async onCallEvent(session: CallSessionDoc, event: CallEventDoc, tx: Tx): Promise<void> {
+    const appId = session.app_id;
+    if (!appId) return;
+    const own: CallOwnership = { appId, tenantId: session.tenant_id ?? null, voiceAccountId: session.voice_account_id ?? null, metadata: session.app_metadata ?? null };
+    const mapped = this.map(session, event);
+    let fresh = false;
+    if (mapped.length > 0) {
+      const view = toPublicCallView(session) as unknown as Record<string, unknown>;
+      for (const m of mapped) {
+        const extra = { ...(m.extra ?? {}) };
+        if (m.type === 'call.merged') extra.mergedWith = await this.sameAppSession(appId, String(event.type === 'merged' ? event.data.from : event.data.target), tx);
+        if (m.type === 'recording.completed') {
+          const rec = await this.store.col<RecordingDoc>('recordings').findOne({ name: String(event.data.name ?? ''), session_id: session._id }, { session: tx });
+          extra.recordingId = rec?._id ?? null;
+          extra.durationSeconds = rec?.duration_s ?? null;
+        }
+        const published = await this.bus.publishInTx({ appId, tenantId: own.tenantId, type: m.type, data: { ...view, ...extra }, occurredAt: event.at, dedupeKey: m.dedupeKey, sessionId: session._id }, tx);
+        if (published) fresh = true;
+      }
+    }
+    // A merged-away session ends without an "ended" event; it is still one finished call for usage.
+    // Counted only when this event was newly published, so a replayed final event cannot count twice.
+    if (fresh && (event.type === 'ended' || event.type === 'refused' || event.type === 'merged_into')) await this.usage.recordCallFinal(own, session, tx);
+  }
+
+  afterCommit(session: CallSessionDoc): void {
+    if (session.app_id) this.bus.nudge(session.app_id);
+  }
+
+  /** The other session's id, only when it belongs to the same application (never leak another app's call id). */
+  private async sameAppSession(appId: string, id: string, tx: Tx): Promise<string | null> {
+    const row = await this.store.col<CallSessionDoc>('call_sessions').findOne({ _id: id, app_id: appId }, { session: tx, projection: { _id: 1 } });
+    return row ? row._id : null;
+  }
+}
