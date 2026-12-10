@@ -8,6 +8,8 @@ import { ROUTE_ID, REQUIRED_SCOPE } from '../../src/public-api/guard';
 import { ROUTES, WEBSOCKET_SPEC } from '../../src/public-api/contract';
 import { PublicController } from '../../src/public-api/public-app';
 import { V1Controller } from '../../src/public-api/v1.controller';
+import { V1AiController } from '../../src/public-api/v1-ai.controller'; // Phase 10
+import { V1IvrController } from '../../src/public-api/v1-ivr.controller'; // Phase 10
 import { buildOpenApi } from '../../src/public-api/openapi';
 import { generateDart, generateTypeScript } from '../../src/public-api/sdk-codegen';
 
@@ -17,10 +19,11 @@ const METHODS: Record<number, string> = { [RequestMethod.GET]: 'get', [RequestMe
 /** Every handler of the two public controllers with its path (below /v1), method and registry id. */
 function handlers() {
   const out: { id: string | undefined; method: string; path: string; scope: unknown }[] = [];
-  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, '']] as const) {
+  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, ''], [V1IvrController, ''], [V1AiController, '']] as const) {
     const proto = ctrl.prototype as unknown as Record<string, unknown>;
     for (const name of Object.getOwnPropertyNames(proto)) {
-      const fn = proto[name];
+      // Phase 10: read the descriptor, never invoke accessors (controllers have private getters over `ctx`).
+      const fn = Object.getOwnPropertyDescriptor(proto, name)?.value as unknown;
       if (typeof fn !== 'function' || name === 'constructor') continue;
       const path = Reflect.getMetadata(PATH_METADATA, fn as object);
       const method = Reflect.getMetadata(METHOD_METADATA, fn as object);

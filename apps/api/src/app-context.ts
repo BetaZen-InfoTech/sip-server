@@ -17,6 +17,9 @@ import type { DnsTransport, ResolverSpec } from './domains/dns-check';
 import { DomainService } from './domains/domain.service';
 import { createEventsModule, type EventsModule } from './events';
 import { JobService } from './jobs/job.service';
+import { createAiModule, type AiModuleImpl } from './ai/ai.module';
+import type { AiModuleOptions } from './ai/contracts';
+import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
 import { CallRuntime, type CallRuntimeOptions } from './telephony/call-runtime';
@@ -49,6 +52,10 @@ export interface AppContext {
   usage: UsageService;
   callRequests: CallRequestService;
   provisioning: ProvisioningApplier;
+  /** Phase 10: IVR flows, prompts, DID routes and the voice orchestrator. */
+  voice: VoiceModule;
+  /** Phase 10: AI providers, agents, call modes, transcripts and budgets. */
+  ai: AiModuleImpl;
   now: () => Date;
 }
 
@@ -100,6 +107,9 @@ export interface AppContextOptions {
   events?: EventsOptions;
   /** Tests: automatic apply timing. */
   provisioning?: { debounceMs?: number; retryMs?: number; maxRetries?: number };
+  /** Phase 10 tests: prompt directory, AI provider origins and media/jobs timing. */
+  voice?: { promptsDir?: string };
+  ai?: AiModuleOptions;
 }
 
 export async function createAppContext(config: AppConfig, opts: AppContextOptions = {}): Promise<AppContext> {
@@ -163,10 +173,15 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
     ...opts.provisioning,
   });
   tenancy.useProvisioning(provisioning);
-  runtime.attach({ sink: events.router, ownership: tenancy });
+  // Phase 10: voice control and the AI module (the orchestrator is built first because the AI modes call back into it).
+  const voice = createVoiceModule({ store, audit, now, promptsDir: opts.voice?.promptsDir ?? config.BETAZEN_PROMPTS_DIR, sip, runtime, log: warn });
+  const ai = createAiModule({ store, vault, audit, now, runtime, voiceHost: voice.host, prompts: voice.prompts, orchestrator: voice.orchestrator, bus: events.bus, options: opts.ai });
+  voice.useAi(ai);
+  callRequests.useAiOutbound(ai.outboundHook);
+  runtime.attach({ sink: events.router, ownership: tenancy, voice: voice.orchestrator });
   // Also runs when a successful apply is only discovered later (reconciliation), so voice accounts become active either way.
   sip.addApplyListener((job) => tenancy.onApplySucceeded(job));
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, voice, ai, now };
 }
 
 /** What a successful job changes in the recorded state. */

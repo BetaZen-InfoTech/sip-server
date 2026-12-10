@@ -20,7 +20,16 @@ export interface StubChannel {
   inStasis: boolean;
   appArgs: string[];
   muted: boolean;
+  /** Phase 10: an originated channel enters Stasis (StasisStart) when it is answered. */
+  startOnAnswer?: boolean;
 }
+export interface StubPlayback {
+  id: string;
+  channelId: string;
+  media: string;
+  state: 'queued' | 'playing' | 'done';
+}
+export type StubRoute = (req: { method: string; path: string; query: Record<string, string>; body: unknown }) => { status: number; body?: unknown } | null;
 export interface StubBridge {
   id: string;
   bridge_type: string;
@@ -56,6 +65,9 @@ export class AriStub {
   readonly live = new Map<string, StubRecording>();
   readonly stored = new Map<string, Buffer>();
   readonly requests: LoggedRequest[] = [];
+  /** Phase 10: playbacks started through POST /channels/{id}/play. */
+  readonly playbacks = new Map<string, StubPlayback>();
+  private readonly extraRoutes: StubRoute[] = [];
   sounds: string[] = ['custom/bz-recording-notice'];
   startupTime = new Date().toISOString();
   subscriptions: string[] = [];
@@ -114,6 +126,20 @@ export class AriStub {
 
   // ------------------------------------------------------------------ test hooks
 
+  /** Phase 10: extra routes (for example /channels/externalMedia); checked before the built-in ones. Return null to pass. */
+  addRoute(fn: StubRoute): void {
+    this.extraRoutes.push(fn);
+  }
+
+  /** Phase 10: a playback ends (Asterisk reports PlaybackFinished with its state). */
+  finishPlayback(id: string, state: 'done' | 'failed' = 'done'): void {
+    const p = this.playbacks.get(id);
+    if (!p) return;
+    p.state = 'done';
+    const c = this.channels.get(p.channelId);
+    this.emit('PlaybackFinished', { playback: { id, media_uri: p.media, state: state === 'failed' ? 'failed' : 'done', target_uri: `channel:${p.channelId}` }, ...(c ? { channel: this.chanJson(c) } : {}) });
+  }
+
   failNext(pathPattern: RegExp, status: number): void {
     this.failures.push({ pattern: pathPattern, status });
   }
@@ -153,6 +179,10 @@ export class AriStub {
     if (!c) throw new Error(`no channel ${id}`);
     c.state = 'Up';
     this.emit('ChannelStateChange', { channel: this.chanJson(c) });
+    if (c.startOnAnswer) {
+      c.startOnAnswer = false;
+      this.emit('StasisStart', { args: c.appArgs, channel: this.chanJson(c) });
+    }
   }
 
   busy(id: string): void {
@@ -248,6 +278,10 @@ export class AriStub {
     }
     const q = (k: string) => query[k];
     let m: RegExpExecArray | null;
+    for (const r of this.extraRoutes) {
+      const hit = r({ method, path, query, body });
+      if (hit) return json(res, hit.status, hit.body);
+    }
 
     if (method === 'GET' && path === '/asterisk/info') return json(res, 200, { system: { entity_id: 'stub' }, status: { startup_time: this.startupTime } });
     if (method === 'GET' && path === '/channels') return json(res, 200, [...this.channels.values()].map((c) => this.chanJson(c)));
@@ -278,6 +312,13 @@ export class AriStub {
         appArgs: [],
         muted: false,
       };
+      if (q('app')) {
+        // Phase 10: a channel originated into the Stasis application enters it when answered.
+        ch.inStasis = true;
+        ch.appArgs = (q('appArgs') ?? '').split(',');
+        ch.startOnAnswer = true;
+        ch.dialplan = { ...ch.dialplan, app_name: 'Stasis', app_data: `${q('app')},${ch.appArgs.join(',')}` };
+      }
       this.channels.set(id, ch);
       return json(res, 200, this.chanJson(ch));
     }
@@ -327,10 +368,24 @@ export class AriStub {
         return json(res, 204);
       }
       if (sub === 'dtmf' && method === 'POST') return json(res, 204);
+      if (sub === 'play' && method === 'POST') {
+        const pid = q('playbackId') ?? randomUUID();
+        this.playbacks.set(pid, { id: pid, channelId: id, media: q('media') ?? '', state: 'playing' });
+        this.emit('PlaybackStarted', { playback: { id: pid, media_uri: q('media'), state: 'playing', target_uri: `channel:${id}` }, channel: this.chanJson(c) });
+        return json(res, 201, { id: pid, media_uri: q('media'), state: 'playing', target_uri: `channel:${id}` });
+      }
       if (sub === 'mute') {
         c.muted = method === 'POST';
         return json(res, 204);
       }
+    }
+
+    // ---- playbacks (Phase 10)
+    if ((m = /^\/playbacks\/([^/]+)$/.exec(path)) && method === 'DELETE') {
+      const pid = decodeURIComponent(m[1]!);
+      if (!this.playbacks.has(pid) || this.playbacks.get(pid)!.state === 'done') return json(res, 404, { message: 'Playback not found' });
+      this.finishPlayback(pid, 'done');
+      return json(res, 204);
     }
 
     // ---- bridges

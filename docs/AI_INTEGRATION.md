@@ -1,0 +1,132 @@
+# AI, IVR and translation (Phase 10)
+
+Status vocabulary follows [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md). Nothing here is marked VERIFIED: that needs the live checks in section 10 on a server with real provider keys.
+
+This page describes what the owner can do from the panel, how it works, what is blocked until the owner supplies something, and how it is limited. Design decisions are ADR-29 to ADR-36 in [ARCHITECTURE.md](ARCHITECTURE.md); security rules are in [SECURITY.md](SECURITY.md) section 8d; collections are in [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) (migration `0008_ai_ivr`).
+
+## 1. What exists
+
+| Feature | Needs an AI provider key | Panel page |
+|---|---|---|
+| **IVR**: menus, key input, languages, opening hours, transfers, versioned and routed to a number | No (uploaded audio) | IVR |
+| IVR prompts generated from text | Yes (text to speech) | IVR, Prompts tab |
+| **AI voice agent**: answers calls, speaks the caller's language, hands over to a person | Yes | AI agents |
+| **Live translation** between the two parties of a call | Yes | Translation |
+| **Outbound AI calls** (an application asks the API to start a call handled by an agent) | Yes, and owner permission | Applications, AI tab |
+| **Transcripts and summaries** of AI calls and of recordings | Yes | AI sessions & usage |
+| Provider registry, key storage, tests, budgets and usage | n/a | AI providers, AI sessions & usage |
+
+The AI media engine runs inside the `betazen-api` process (ADR-29). There is no GPU, no separate AI server and no new public port.
+
+## 2. Owner setup, step by step
+
+1. **IVR only**: open IVR, create a flow, upload WAV prompts, publish, route a number. No key and no acknowledgment are needed.
+2. **AI**: open AI providers.
+   1. Add a provider. The form shows what each kind can do, the key help text and the provider console address.
+   2. Press Set key. The key is write-only, needs a fresh verification and is never shown again.
+   3. Press Test (free: it lists models) and, if you want proof that speech and the language model work, Deep test (may be billed).
+   4. Read and acknowledge the data-processing statement (needs a fresh verification). Until then no call audio is sent to a provider.
+   5. Run the audio engine self-test (needs Asterisk connected). It checks the loopback audio path, detects the byte order and records the delay.
+   6. Switch AI on.
+3. Create an AI agent or translator, publish it, then route a number to it (IVR page, Numbers tab, or an AI agent node in a flow), or start it from a live call.
+
+## 3. IVR
+
+- A flow is a graph of nodes: play, menu, collect digits, language choice, set language, condition, opening hours, transfer, AI agent, hang up. The panel edits it with forms and shows a read-only diagram.
+- The server validates the graph (dangling references, loops without a wait, unreachable nodes, missing prompts, unknown targets). Publishing is refused while there are errors.
+- A published version is immutable. A call keeps the version it started with. Rollback publishes an older version again.
+- Digits typed by the caller are kept only in memory for the call. They are never stored, logged, sent in events or given to an AI.
+- A caller can never choose a number to dial. A transfer target is fixed at publish time. An external number is allowed only for owner-created flows, only with the allowed prefixes (IVR limits), only with a caller ID that belongs to the trunk, and publishing needs a fresh verification.
+- Prompts are WAV uploads (PCM, at most 120 s and 6 MB) converted on the server to 16 kHz, or generated speech. Files are stored content-addressed in `/var/lib/betazen-prompts` (ADR-31).
+- A number that already rings an extension is intercepted without any SIP apply. A number without an extension needs one apply in controlled mode so Asterisk sends it to the call runtime. The Numbers tab shows the state: `endpoint`, `managed` (active), `apply_required`, `inactive_direct_mode`, `unrouted`.
+- Node types not built in this phase: speech input, API tool, queue, conference, voicemail, callback, WhatsApp/SMS. The validator rejects them with `node_type_not_supported`.
+
+## 4. AI voice agents
+
+- Two pipelines: a **realtime speech model** (lowest delay) or a **cascade** of speech to text, language model and text to speech, each stage with an optional fallback provider.
+- The agent is configured by the owner: instructions, knowledge text, greeting, languages, disclosure and message texts per language, turn taking, limits and handover target.
+- A fixed safety preamble that the owner cannot edit is added before the instructions. The agent can do only two things: hand over to a person and end the call. Business actions (tools that call Bizenly or WAapi) are Phase 11.
+- Every AI call starts with a spoken **AI disclosure**. It is generated at publish time from the disclosure text and cannot be turned off.
+- Handover: the agent (tool call), the owner, a budget limit, a time limit or a provider failure can hand the call to the configured target. If nobody answers, the agent plays its "unavailable" message and the call ends, or continues in the IVR at the failure node.
+- Limits per agent: longest call, number of turns, concurrent calls, daily caps for calls, audio minutes, tokens and speech characters. Global limits are in the AI settings.
+- Versions are immutable like IVR versions. Publishing generates the disclosure and message speech with the agent's text-to-speech provider, so publishing needs a working key.
+
+## 5. Translation
+
+- A translator has three stages (speech to text, translation, text to speech), the agent language, the other party's language (fixed, or detected from a list with a confidence threshold, then locked), a glossary for language-model translators and the volume of the original voice.
+- The two directions are separated by bridge topology (ADR-32): each party is in its own bridge, so synthesized speech can never reach the other party's recognizer. The other party's original voice is mixed in quietly (default -15 dB, lowered while the translation speaks).
+- Needs exactly two connected legs, none on hold, no conference. It is started from a live call (Calls page), from the API, or by an IVR transfer node with a translator.
+- The mixed recording is paused while translation runs; the bilingual transcript is the record. Separate translated audio tracks are not implemented.
+
+## 6. Providers
+
+Fixed hosts, HTTPS only (ADR-33). The wire format of each provider lives in one adapter file.
+
+| Kind | Functions | Used for |
+|---|---|---|
+| `openai` | realtime, speech to text, text to speech, language model, translation (language model) | agents, translation, prompts, transcription, summaries |
+| `deepgram` | speech to text (live and recorded), text to speech | agents, translation, transcription |
+| `elevenlabs` | text to speech | voices for agents, translation, prompts |
+| `google_gemini` | language model, translation (language model) | agents, translation, summaries |
+| `google_translate` | translation, language detection | translation |
+
+Not built: Gemini Live, Azure OpenAI, Google Cloud speech to text and text to speech.
+
+**Wire-format verification date.** Each adapter's request and event shapes are checked against the provider's current documentation on the day it is built, and the date is stored as `verifiedAt` in the provider catalog (`apps/api/src/ai/providers/catalog.ts`, shown in the panel's Add provider form). Record those dates here at integration: _pending, to be copied from the catalog by the integrator._ A provider change after that date touches only that provider's adapter file.
+
+**Keys.** SecretVault entry `ai-provider:<id>`, write-only through the API with step-up, never returned, never logged, only sent in headers to the fixed provider host. The audio engine worker gets a key in memory when a session starts.
+
+**Circuit breaker.** Three failures in 60 s open the breaker for 60 s; the stage then uses its fallback provider (or the realtime agent its cascade fallback), carrying the conversation as text.
+
+## 7. Budgets and cost
+
+- Counters are what providers report: audio milliseconds, tokens, speech characters, transcription milliseconds and translated characters (ADR-36), per day and per application, agent and provider.
+- Concurrency limits (global, per agent, per application) are held in memory for the single API process. Daily session caps are conditional database updates.
+- Money is shown only as an estimate from rates the owner enters on the provider. No provider prices are built in.
+
+## 8. Transcripts and summaries
+
+- Every transcript and summary is marked AI-generated. Summaries carry the label "AI-generated summary. It may contain errors."
+- Reading or deleting a transcript needs a fresh verification and is audited. Retention is set in the AI settings and never exceeds the recording retention.
+- Post-call transcription of a recording runs only when the owner enabled it (automatic or on demand), only for recordings whose consent requirement was met, and only after the acknowledgment.
+- Webhooks carry no transcript text. An application reads transcripts with the `transcripts:read` scope and only if its AI policy allows it.
+
+## 9. BLOCKED and not built
+
+**BLOCKED** (the adapter exists; the owner supplies the input in the panel):
+
+| Needed | For |
+|---|---|
+| API keys for OpenAI, Deepgram, ElevenLabs, Google (Gemini, Cloud Translation) | agents, translation, generated prompts, transcription, summaries. IVR with uploaded audio works without any key |
+| The owner's acknowledgment and legal review (cross-border processing, telemarketing and outbound AI consent, recording and transcript retention) | any call audio leaving the server |
+| Bizenly and WAapi API contracts | business tools for agents (Phase 11) |
+| Phase 9 push ringing | ringing an application's mobile devices from an IVR or a handover (merge with Phase 9) |
+
+**Not built**: the IVR node types in section 3, Gemini Live, Azure OpenAI, Google Cloud speech adapters, separate translated audio tracks in recordings, encryption of recordings and transcripts at rest (Phase 12), billing amounts beyond estimates (Phase 12).
+
+## 10. Live checks (not run yet)
+
+These need a deployed server. See [TESTING.md](TESTING.md) for the full list. In short:
+
+1. `s118_voice_media` output, the prompts symlink, and the `prompts_dir_writable` self-test.
+2. The audio engine self-test: byte order, delay, ports bound to 127.0.0.1 only.
+3. A 5 MB WAV upload through nginx and the preview.
+4. IVR on a number with an endpoint and on one without (apply, then `Stasis did`): greeting, DTMF from the trunk and from a SIP phone, retries, language menu, hours, transfer with ringback, failure path, caller hangup.
+5. IVR test call from the panel; API restart during an IVR call.
+6. With real keys: provider tests, an AI test call with 10 turns (record p50 and p95 delay), barge-in, handover, budget limit, fallback after revoking a key, translation between two phones, post-call transcription, webhooks.
+7. Capacity: parallel sessions, CPU and event-loop delay. **Record the measured limits here and set `ai.limits` from them:** _not measured yet._
+
+## 11. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Provider shows BLOCKED: no key | Set the key on AI providers, then press Test. |
+| `compliance_ack_required` | Acknowledge the statement on AI providers. |
+| `ai_disabled` | Switch AI on after the acknowledgment. |
+| `media_unavailable` (503) | Run the audio engine self-test. The worker may have restarted too often (degraded); check the API log. |
+| `ai_capacity` / `ai_budget_exceeded` (429) | Raise the concurrency or daily limit, or wait. Each session uses CPU on the single server: raise limits step by step. |
+| `mode_conflict` (409) | The call is in IVR, AI or translation mode; hold, transfer and merge are refused until it ends. Stop the mode first. |
+| Publish says `prompt_missing` | Add audio for the listed key and language on the Prompts tab. |
+| A route to a flow does nothing | The flow must be published; a number without an extension needs a SIP apply in controlled mode (see the state on the Numbers tab). |
+| Keys pressed on the phone are ignored | The trunk or phone must send RFC 4733 DTMF. |
+| Audio is silent or choppy | Run the self-test; compare the delay per turn in AI sessions to find a slow provider. |

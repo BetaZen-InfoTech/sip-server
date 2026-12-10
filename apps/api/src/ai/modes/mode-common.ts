@@ -1,0 +1,141 @@
+import type { Store } from '../../database/mongo';
+import type { AuditLog } from '../../security/audit-log';
+import type { PromptStore, VoiceCallEventType, VoiceHost } from '../../voice/contracts';
+import type { AgentService } from '../agent.service';
+import type { AiCapability } from '../contracts';
+import { AiError } from '../errors';
+import type { MediaHost } from '../media/media-host';
+import type { ProviderRef, SegmentMsg } from '../media/protocol';
+import type { AppAiPolicyService, AppAiPolicy } from '../policy.service';
+import type { ProviderService } from '../provider.service';
+import type { AiSettingsService } from '../settings.service';
+import type { TranscriptDoc, TranscriptService } from '../transcripts.service';
+import type { UsageService } from '../usage.service';
+
+/** The parts of CallRuntime the modes use after a call handle is gone (keeps tests able to supply a small fake). */
+export interface RuntimeEvents {
+  appendEvent(sessionId: string, type: VoiceCallEventType, data?: Record<string, string | number | boolean | null>): Promise<void>;
+}
+
+export interface ModeDeps {
+  store: Store;
+  audit: AuditLog;
+  now: () => Date;
+  settings: AiSettingsService;
+  providers: ProviderService;
+  agents: AgentService;
+  usage: UsageService;
+  policies: AppAiPolicyService;
+  transcripts: TranscriptService;
+  media: MediaHost;
+  voiceHost: VoiceHost;
+  prompts: PromptStore;
+  runtime: RuntimeEvents;
+  testing?: { origins?: Partial<Record<string, string>>; ca?: string };
+  log: (level: 'warn' | 'error', msg: string) => void;
+}
+
+/** Persists transcript segments in order without blocking the audio path. */
+export class SegmentSink {
+  private seq = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+  constructor(
+    private readonly transcripts: TranscriptService,
+    private readonly t: Pick<TranscriptDoc, '_id' | 'call_session_id' | 'expires_at'>,
+    private readonly log: ModeDeps['log'],
+  ) {}
+  push(m: SegmentMsg): void {
+    const n = this.seq++;
+    this.chain = this.chain.then(() => this.transcripts.append(this.t, n, m)).catch((e) => this.log('warn', `transcript segment lost: ${String(e).slice(0, 120)}`));
+  }
+  get count(): number {
+    return Math.min(this.seq, 2000);
+  }
+  async drain(): Promise<void> {
+    await this.chain;
+  }
+}
+
+/** Decrypts a provider's key into a ProviderRef after the typed checks of ProviderService.resolve. */
+export async function buildRef(d: ModeDeps, cap: AiCapability, providerId: string, appId: string | null, o: { model?: string; voice?: string } = {}): Promise<ProviderRef> {
+  const doc = await d.providers.resolve(cap, providerId, appId);
+  return { providerId, kind: doc.kind, apiKey: await d.providers.keyFor(providerId), model: o.model ?? doc.models[cap === 'realtime' ? 'realtime' : cap], voice: o.voice ?? doc.default_voice ?? undefined };
+}
+
+/** Application rules shared by agents and translators. Owner calls (no app) skip them. */
+export async function assertAppAllowed(d: ModeDeps, appId: string | null, agent: { id: string; appId: string | null }, origin: string): Promise<AppAiPolicy | null> {
+  if (!appId) return null;
+  const p = await d.policies.get(appId);
+  if (!p.enabled) throw new AiError('ai_disabled', 'AI is not enabled for this application');
+  if (agent.appId !== appId && !p.allowedAgentIds.includes(agent.id)) throw new AiError('target_not_allowed', 'this agent is not available to the application');
+  if (origin === 'outbound' && !p.outboundAiAllowed) throw new AiError('ai_budget_exceeded', 'outbound AI calls are not allowed for this application');
+  return p;
+}
+
+export interface DailyCaps { audioMinutes?: number; tokens?: number; ttsChars?: number; translateChars?: number }
+
+/** Remaining daily allowance for the worker, and a refusal when one is already used up. */
+export async function remainingDaily(d: ModeDeps, agentId: string, appId: string | null, agentCaps: DailyCaps | undefined, policy: AppAiPolicy | null): Promise<DailyCaps | undefined> {
+  const out: DailyCaps = {};
+  const apply = (key: keyof DailyCaps, cap: number | null | undefined, used: number) => {
+    if (cap === null || cap === undefined) return;
+    const left = cap - used;
+    if (left <= 0) throw new AiError('ai_budget_exceeded', 'the daily budget is used up');
+    out[key] = Math.min(out[key] ?? Infinity, left);
+  };
+  const agentToday = await d.usage.today(`agent:${agentId}`);
+  const audioUsedMin = (agentToday.audio_in_ms + agentToday.audio_out_ms) / 60_000;
+  apply('audioMinutes', agentCaps?.audioMinutes, audioUsedMin);
+  apply('tokens', agentCaps?.tokens, agentToday.input_tokens + agentToday.output_tokens);
+  apply('ttsChars', agentCaps?.ttsChars, agentToday.tts_chars);
+  apply('translateChars', agentCaps?.translateChars, agentToday.translate_chars);
+  if (appId && policy) {
+    const t = await d.usage.today(`app:${appId}`);
+    apply('audioMinutes', policy.maxAudioMinutesPerDay, (t.audio_in_ms + t.audio_out_ms) / 60_000);
+    apply('tokens', policy.maxTokensPerDay, t.input_tokens + t.output_tokens);
+    apply('ttsChars', policy.maxTtsCharsPerDay, t.tts_chars);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * Live daily-budget watch for a running session. Each worker only counts its own usage, so concurrent sessions would
+ * each spend the whole remaining allowance. The main thread sees every usage delta: it re-checks the shared totals
+ * (throttled) and tells the caller when the allowance is gone.
+ */
+export function makeBudgetWatch(d: ModeDeps, agentId: string, appId: string | null, agentCaps: DailyCaps | undefined, policy: AppAiPolicy | null, onExceeded: () => void, everyMs = 3000): () => void {
+  let last = 0;
+  let busy = false;
+  let fired = false;
+  return () => {
+    const now = Date.now();
+    if (busy || fired || now - last < everyMs) return;
+    last = now;
+    busy = true;
+    remainingDaily(d, agentId, appId, agentCaps, policy)
+      .catch((e: unknown) => {
+        if (e instanceof AiError && e.code === 'ai_budget_exceeded') {
+          fired = true;
+          onExceeded();
+        }
+      })
+      .finally(() => {
+        busy = false;
+      });
+  };
+}
+
+export const percentile = (xs: number[], p: number): number | null => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))]!;
+};
+export function latencySummary(xs: number[]): { p50: number | null; p95: number | null; max: number | null; count: number } {
+  return { p50: percentile(xs, 50), p95: percentile(xs, 95), max: xs.length ? Math.max(...xs) : null, count: xs.length };
+}
+
+/** Metrics stored on a session, in the shape of the panel's AiMetrics. */
+export function metricsOf(stats: { turns?: number; bargeIns?: number; latenciesMs?: number[]; rxPackets?: number; rxLost?: number; txFrames?: number; underruns?: number; lagMaxMs?: number } | null, lagFallback = 0): Record<string, unknown> {
+  const lat = latencySummary(stats?.latenciesMs ?? []);
+  return { turns: stats?.turns ?? 0, bargeIns: stats?.bargeIns ?? 0, latencyP50Ms: lat.p50, latencyP95Ms: lat.p95, latencyMaxMs: lat.max, rxPackets: stats?.rxPackets ?? 0, rxLost: stats?.rxLost ?? 0, txFrames: stats?.txFrames ?? 0, txUnderruns: stats?.underruns ?? 0, loopLagMaxMs: stats?.lagMaxMs ?? lagFallback, latencies: (stats?.latenciesMs ?? []).slice(0, 500) };
+}

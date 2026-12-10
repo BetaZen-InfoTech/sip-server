@@ -46,6 +46,7 @@ export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<
     store: db,
     keyring: parseKeyring(generateKeyringJson()),
     agentSocket: noAgent,
+    voice: { promptsDir: join(dir, 'prompts') }, // Phase 10
     callRuntime: { backoffInitialMs: 20, backoffMaxMs: 100, healthIntervalMs: 3_600_000, replacedBackoffMs: 300, orphanMinAgeMs: 0, ...opts.callRuntime },
     recordings: { statfs: async () => ({ bavail: 100_000_000, bsize: 4096, blocks: 200_000_000 }), ...opts.recordings },
   });

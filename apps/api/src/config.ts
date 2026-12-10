@@ -39,6 +39,8 @@ const schema = z.object({
   BETAZEN_CALL_RUNTIME: z.enum(['on', 'off']).optional(),
   /** cdr_custom output (see install.sh stage s117). */
   BETAZEN_CDR_FILE: z.string().default('/var/lib/betazen-cdr/betazen.csv'),
+  /** Phase 10: content-addressed IVR prompt files (.sln16), shared read-only with Asterisk (ADR-31). */
+  BETAZEN_PROMPTS_DIR: z.string().default('/var/lib/betazen-prompts'),
   /** Unix socket of the privileged agent (ADR-12). */
   BETAZEN_AGENT_SOCKET: z.string().default('/run/betazen-sip/agent.sock'),
   /** Cookies carry the Secure flag and the __Host- prefix unless explicitly disabled (local HTTP dev only). */

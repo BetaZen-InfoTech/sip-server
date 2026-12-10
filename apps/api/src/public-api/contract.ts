@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { SCOPES, type Scope } from '../apps/catalog';
 import { CallMetadata, CreateCallInput, HangupCallInput } from '../apps/call-requests.service';
+import { AI_ROUTES } from './routes-ai'; // Phase 10
+import { IVR_ROUTES } from './routes-ivr'; // Phase 10
 import { CreateVoiceAccountInput, UpdateVoiceAccountInput } from '../apps/tenancy.service';
 
 /**
@@ -40,6 +42,22 @@ export const ERROR_CODES = [
   'concurrency_limit',
   'quota_exceeded',
   'runtime_unavailable',
+  // Phase 10
+  'graph_invalid',
+  'draft_conflict',
+  'flow_not_published',
+  'prompt_missing',
+  'target_not_allowed',
+  'ai_disabled',
+  'ai_budget_exceeded',
+  'ai_capacity',
+  'mode_conflict',
+  'capability_not_supported',
+  'provider_key_missing',
+  'provider_not_allowed',
+  'compliance_ack_required',
+  'transcript_not_available',
+  'media_unavailable',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -495,8 +513,10 @@ export const ROUTES: readonly RouteSpec[] = [
     errors: COMMON,
     idempotent: false,
   },
+  // Phase 10
+  ...IVR_ROUTES,
+  ...AI_ROUTES,
 ];
-
 
 const BY_ID = new Map<string, RouteSpec>(ROUTES.map((r) => [r.operationId, r]));
 export function routeSpec(operationId: string): RouteSpec {

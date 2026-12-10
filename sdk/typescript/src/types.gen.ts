@@ -1,5 +1,88 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.5.3
+// API version 0.6.1
+
+/** A voice agent or translator owned by the application. Calls use the published version. */
+export interface AiAgent {
+  id: string;
+  kind: "voice_agent" | "translator";
+  name: string;
+  tenantId: string | null;
+  draftRev: number;
+  publishedVersion: number | null;
+  archived: boolean;
+  errorCount: number;
+  warningCount: number;
+  languages: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiAgentDetail {
+  id: string;
+  kind: "voice_agent" | "translator";
+  name: string;
+  tenantId: string | null;
+  draftRev: number;
+  publishedVersion: number | null;
+  archived: boolean;
+  errorCount: number;
+  warningCount: number;
+  languages: string[];
+  createdAt: string;
+  updatedAt: string;
+  config: Record<string, unknown>;
+  issues: AiIssue[];
+  versions: AiAgentVersion[];
+}
+
+export interface AiAgentVersion {
+  version: number;
+  createdAt: string;
+  note: string;
+  published: boolean;
+}
+
+export interface AiIssue {
+  severity: "error" | "warning";
+  code: string;
+  nodeId: string | null;
+  path: string;
+  message: string;
+}
+
+/** Machine-generated transcript. Every segment and the summary are marked as AI generated; they may contain errors. */
+export interface AiTranscript {
+  id: string;
+  callId: string;
+  source: "ai_agent" | "translation" | "post_call";
+  state: "live" | "complete" | "failed";
+  aiGenerated: true;
+  languages: string[];
+  createdAt: string;
+  completedAt: string | null;
+  segments: ({
+    seq: number;
+    speaker: "caller" | "agent" | "ai" | "mixed";
+    lang: string | null;
+    text: string;
+    translation: {
+      lang: string;
+      text: string;
+    } | null;
+    startMs: number;
+    endMs: number;
+    aiGenerated: boolean;
+    interrupted: boolean;
+  })[];
+  summary: {
+    id: string;
+    text: string;
+    language: string;
+    aiGenerated: true;
+    label: string;
+    createdAt: string;
+  } | null;
+}
 
 /** A call as the application sees it (also the `data` of call webhook events). */
 export interface Call {
@@ -40,16 +123,96 @@ export interface Did {
   usableAsCallerId: boolean;
 }
 
-export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable";
+/** The routing of one of the application's numbers. `apply_required`: the owner must apply the SIP configuration before the route takes effect. */
+export interface DidRoute {
+  did: string;
+  label: string;
+  trunk: string;
+  target: {
+    kind: "ivr";
+    flowId: string;
+    flowName: string;
+    publishedVersion: number | null;
+  } | {
+    kind: "ai_agent";
+    agentId: string;
+    agentName: string;
+    publishedVersion: number | null;
+  } | null;
+  effective: "endpoint" | "managed" | "apply_required" | "inactive_direct_mode" | "unrouted";
+}
+
+export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable";
 
 /** Every failure uses this envelope. */
 export interface ErrorEnvelope {
   error: {
-    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable";
+    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable";
     message: string;
     [key: string]: unknown;
   };
   requestId?: string;
+}
+
+/** An IVR flow owned by the application. Calls use the published version. */
+export interface IvrFlow {
+  id: string;
+  name: string;
+  description: string;
+  tenantId: string | null;
+  languages: string[];
+  defaultLanguage: string;
+  draftRev: number;
+  draftUpdatedAt: string;
+  publishedVersion: number | null;
+  publishedAt: string | null;
+  archived: boolean;
+  routedDids: string[];
+  errorCount: number;
+  warningCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IvrFlowDetail {
+  id: string;
+  name: string;
+  description: string;
+  tenantId: string | null;
+  languages: string[];
+  defaultLanguage: string;
+  draftRev: number;
+  draftUpdatedAt: string;
+  publishedVersion: number | null;
+  publishedAt: string | null;
+  archived: boolean;
+  routedDids: string[];
+  errorCount: number;
+  warningCount: number;
+  createdAt: string;
+  updatedAt: string;
+  graph: unknown;
+  issues: IvrIssue[];
+  versions: IvrVersion[];
+}
+
+export interface IvrIssue {
+  severity: "error" | "warning";
+  code: string;
+  nodeId: string | null;
+  path: string;
+  message: string;
+}
+
+export interface IvrVersion {
+  version: number;
+  createdAt: string;
+  createdBy: string;
+  note: string;
+  nodeCount: number;
+  languages: string[];
+  hasExternalTransfer: boolean;
+  published: boolean;
 }
 
 export interface Me {
@@ -162,10 +325,20 @@ export type ActiveCallsResponse = {
 
 export type ChannelsUsageResponse = ChannelsUsage;
 
+export type CreateAiAgentRequest = {
+  kind: "voice_agent" | "translator";
+  name: string;
+  tenantId?: string;
+};
+
+export type CreateAiAgentResponse = AiAgentDetail;
+
 export type CreateCallRequest = {
   voiceAccountId: string;
   destination: string;
-  mode?: "agent_first";
+  mode?: "agent_first" | "ai_agent";
+  aiAgentId?: string;
+  language?: string;
   metadata?: Record<string, string>;
 };
 
@@ -173,6 +346,21 @@ export type CreateCallResponse = {
   callId: string;
   status: "originating";
 };
+
+export type CreateIvrFlowRequest = {
+  name: string;
+  description?: string;
+  tenantId?: string;
+  languages: string[];
+  defaultLanguage: string;
+  prompts?: {
+    key: string;
+    lang: string;
+    text: string;
+  }[];
+};
+
+export type CreateIvrFlowResponse = IvrFlowDetail;
 
 export type CreateVoiceAccountRequest = {
   tenantId: string;
@@ -194,7 +382,13 @@ export type EnableVoiceAccountRequest = Record<string, unknown>;
 
 export type EnableVoiceAccountResponse = VoiceAccount;
 
+export type GetAiAgentResponse = AiAgentDetail;
+
 export type GetCallResponse = Call;
+
+export type GetCallTranscriptResponse = AiTranscript;
+
+export type GetIvrFlowResponse = IvrFlowDetail;
 
 export type GetTenantResponse = Tenant;
 
@@ -210,6 +404,14 @@ export type HangupCallResponse = {
 
 export type HealthResponse = {
   status: "ok";
+};
+
+export type ListAiAgentsQuery = {
+  kind?: "voice_agent" | "translator";
+};
+
+export type ListAiAgentsResponse = {
+  items: AiAgent[];
 };
 
 export type ListCallsQuery = {
@@ -228,6 +430,10 @@ export type ListCallsResponse = {
   nextCursor: string | null;
 };
 
+export type ListDidRoutesResponse = {
+  items: DidRoute[];
+};
+
 export type ListDidsQuery = {
   cursor?: string;
   limit?: number;
@@ -236,6 +442,18 @@ export type ListDidsQuery = {
 
 export type ListDidsResponse = {
   items: Did[];
+  nextCursor: string | null;
+};
+
+export type ListIvrFlowsQuery = {
+  cursor?: string;
+  limit?: number;
+  q?: string;
+  archived?: "true" | "false";
+};
+
+export type ListIvrFlowsResponse = {
+  items: IvrFlow[];
   nextCursor: string | null;
 };
 
@@ -274,9 +492,77 @@ export type MeResponse = Me;
 
 export type OpenapiResponse = Record<string, unknown>;
 
+export type PublishAiAgentRequest = {
+  draftRev: number;
+  note?: string;
+};
+
+export type PublishAiAgentResponse = AiAgentVersion;
+
+export type PublishIvrFlowRequest = {
+  draftRev: number;
+  note?: string;
+  ttsProviderId?: string;
+};
+
+export type PublishIvrFlowResponse = IvrVersion;
+
+export type RollbackIvrFlowRequest = {
+  version: number;
+};
+
+export type RollbackIvrFlowResponse = IvrFlow;
+
 export type RotateVoiceAccountRequest = Record<string, unknown>;
 
 export type RotateVoiceAccountResponse = VoiceAccountCreated;
+
+export type SetDidRouteRequest = {
+  did: string;
+  target: {
+    kind: "ivr";
+    flowId: string;
+  } | {
+    kind: "ai_agent";
+    agentId: string;
+  };
+};
+
+export type SetDidRouteResponse = DidRoute;
+
+export type StartCallAiRequest = {
+  agentId: string;
+  agentLeg?: "leave" | "stay";
+  language?: string;
+};
+
+export type StartCallAiResponse = {
+  ok: true;
+};
+
+export type StartCallTranslationRequest = {
+  translatorId: string;
+  agentLegId: string;
+  partyLegId?: string;
+};
+
+export type StartCallTranslationResponse = {
+  ok: true;
+};
+
+export type StopCallAiRequest = {
+  handoverTo?: Record<string, unknown> | null;
+};
+
+export type StopCallAiResponse = {
+  ok: true;
+};
+
+export type StopCallTranslationRequest = Record<string, unknown>;
+
+export type StopCallTranslationResponse = {
+  ok: true;
+};
 
 export type TokenRequest = {
   grant_type: "client_credentials";
@@ -290,6 +576,31 @@ export type TokenResponse = {
   token_type: "Bearer";
   expires_in: number;
   scope: string;
+};
+
+export type UpdateAiAgentDraftRequest = {
+  config: Record<string, unknown>;
+  draftRev: number;
+};
+
+export type UpdateAiAgentDraftResponse = {
+  draftRev: number;
+  issues: AiIssue[];
+};
+
+export type UpdateIvrFlowDraftRequest = {
+  graph?: unknown;
+  draftRev: number;
+  prompts?: {
+    key: string;
+    lang: string;
+    text: string;
+  }[];
+};
+
+export type UpdateIvrFlowDraftResponse = {
+  draftRev: number;
+  issues: IvrIssue[];
 };
 
 export type UpdateVoiceAccountRequest = {
@@ -315,24 +626,42 @@ export type UsageResponse = {
 export const OPERATIONS = {
   activeCalls: { method: "get", path: "/v1/calls/active", scope: "calls:read", idempotent: false, status: 200 },
   channelsUsage: { method: "get", path: "/v1/channels/usage", scope: "usage:read", idempotent: false, status: 200 },
+  createAiAgent: { method: "post", path: "/v1/ai/agents", scope: "ai:manage", idempotent: true, status: 200 },
   createCall: { method: "post", path: "/v1/calls", scope: "calls:write", idempotent: true, status: 202 },
+  createIvrFlow: { method: "post", path: "/v1/ivr/flows", scope: "ivr:manage", idempotent: true, status: 200 },
   createVoiceAccount: { method: "post", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: true, status: 201 },
   disableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/disable", scope: "sip:endpoints", idempotent: true, status: 200 },
   enableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/enable", scope: "sip:endpoints", idempotent: true, status: 200 },
+  getAiAgent: { method: "get", path: "/v1/ai/agents/{id}", scope: "ai:manage", idempotent: false, status: 200 },
   getCall: { method: "get", path: "/v1/calls/{id}", scope: "calls:read", idempotent: false, status: 200 },
+  getCallTranscript: { method: "get", path: "/v1/calls/{id}/transcript", scope: "transcripts:read", idempotent: false, status: 200 },
+  getIvrFlow: { method: "get", path: "/v1/ivr/flows/{id}", scope: "ivr:manage", idempotent: false, status: 200 },
   getTenant: { method: "get", path: "/v1/tenants/{id}", scope: "tenants:read", idempotent: false, status: 200 },
   getVoiceAccount: { method: "get", path: "/v1/voice-accounts/{id}", scope: "sip:endpoints", idempotent: false, status: 200 },
   hangupCall: { method: "post", path: "/v1/calls/{id}/hangup", scope: "calls:control", idempotent: true, status: 200 },
   health: { method: "get", path: "/v1/health", scope: null, idempotent: false, status: 200 },
+  listAiAgents: { method: "get", path: "/v1/ai/agents", scope: "ai:manage", idempotent: false, status: 200 },
   listCalls: { method: "get", path: "/v1/calls", scope: "calls:read", idempotent: false, status: 200 },
+  listDidRoutes: { method: "get", path: "/v1/did-routes", scope: "numbers:read", idempotent: false, status: 200 },
   listDids: { method: "get", path: "/v1/dids", scope: "numbers:read", idempotent: false, status: 200 },
+  listIvrFlows: { method: "get", path: "/v1/ivr/flows", scope: "ivr:manage", idempotent: false, status: 200 },
   listTenants: { method: "get", path: "/v1/tenants", scope: "tenants:read", idempotent: false, status: 200 },
   listVoiceAccounts: { method: "get", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: false, status: 200 },
   listWebhooks: { method: "get", path: "/v1/webhooks", scope: "webhooks:manage", idempotent: false, status: 200 },
   me: { method: "get", path: "/v1/me", scope: null, idempotent: false, status: 200 },
   openapi: { method: "get", path: "/v1/openapi.json", scope: null, idempotent: false, status: 200 },
+  publishAiAgent: { method: "post", path: "/v1/ai/agents/{id}/publish", scope: "ai:manage", idempotent: true, status: 200 },
+  publishIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/publish", scope: "ivr:manage", idempotent: true, status: 200 },
+  rollbackIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/rollback", scope: "ivr:manage", idempotent: true, status: 200 },
   rotateVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/rotate", scope: "sip:endpoints", idempotent: true, status: 200 },
+  setDidRoute: { method: "post", path: "/v1/did-routes", scope: "numbers:route", idempotent: true, status: 200 },
+  startCallAi: { method: "post", path: "/v1/calls/{id}/ai/start", scope: "ai:control", idempotent: true, status: 200 },
+  startCallTranslation: { method: "post", path: "/v1/calls/{id}/translation/start", scope: "ai:control", idempotent: true, status: 200 },
+  stopCallAi: { method: "post", path: "/v1/calls/{id}/ai/stop", scope: "ai:control", idempotent: true, status: 200 },
+  stopCallTranslation: { method: "post", path: "/v1/calls/{id}/translation/stop", scope: "ai:control", idempotent: true, status: 200 },
   token: { method: "post", path: "/v1/auth/token", scope: null, idempotent: false, status: 200 },
+  updateAiAgentDraft: { method: "patch", path: "/v1/ai/agents/{id}/draft", scope: "ai:manage", idempotent: false, status: 200 },
+  updateIvrFlowDraft: { method: "patch", path: "/v1/ivr/flows/{id}/draft", scope: "ivr:manage", idempotent: false, status: 200 },
   updateVoiceAccount: { method: "patch", path: "/v1/voice-accounts/{id}", scope: "sip:endpoints", idempotent: false, status: 200 },
   usage: { method: "get", path: "/v1/usage", scope: "usage:read", idempotent: false, status: 200 },
 } as const;

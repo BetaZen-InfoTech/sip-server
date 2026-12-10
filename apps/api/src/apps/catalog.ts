@@ -17,6 +17,12 @@ export const SCOPES = {
   'usage:read': 'Read channel usage and quotas',
   'tenants:read': 'List the application\'s tenants',
   'events:read': 'Receive events over the WebSocket stream',
+  // Phase 10
+  'ivr:manage': 'Manage the application\'s IVR flows',
+  'ai:manage': 'Manage the application\'s AI agents and translators',
+  'ai:control': 'Start and stop AI and translation on the application\'s calls',
+  'transcripts:read': 'Read transcripts and AI summaries of the application\'s calls',
+  'numbers:route': 'Route the application\'s DIDs to its IVR flows or AI agents',
 } as const;
 export type Scope = keyof typeof SCOPES;
 export const SCOPE_NAMES = Object.keys(SCOPES) as [Scope, ...Scope[]];

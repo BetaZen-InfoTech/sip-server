@@ -37,12 +37,16 @@ async function main() {
     BETAZEN_CALL_RUNTIME: 'off',
   });
   // Fast webhook retries so the Deliveries test sees a dead letter in seconds (Phase 8 events module).
-  const ctx = await createAppContext(config, { events: { backoffBaseMs: 200, backoffCapMs: 400, maxAttempts: 2, pollMs: 200 } });
+  // Phase 10: IVR prompt audio goes to a throw-away folder (never the production /var/lib/betazen-prompts).
+  const promptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'betazen-e2e-prompts-'));
+  const ctx = await createAppContext(config, { events: { backoffBaseMs: 200, backoffCapMs: 400, maxAttempts: 2, pollMs: 200 }, voice: { promptsDir } });
   await migrate(ctx.store);
   // The background services the API process starts in main.ts; guarded so the harness also runs against older builds.
   ctx.events?.worker?.start();
   ctx.usage?.start?.();
   ctx.callRequests?.startSweeper?.();
+  ctx.voice?.start?.();
+  ctx.ai?.start?.();
   const admin = await createAdminApp(ctx, { logger: ['error', 'warn'] });
 
   const web = express();

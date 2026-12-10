@@ -1,29 +1,47 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.5.3
+// API version 0.6.1
 // ignore_for_file: unnecessary_cast, unnecessary_null_comparison
 
 /// Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key.
 const Map<String, Map<String, Object?>> operations = {
   "activeCalls": {'method': "get", 'path': "/v1/calls/active", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "channelsUsage": {'method': "get", 'path': "/v1/channels/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "createAiAgent": {'method': "post", 'path': "/v1/ai/agents", 'scope': "ai:manage", 'idempotent': true, 'status': 200},
   "createCall": {'method': "post", 'path': "/v1/calls", 'scope': "calls:write", 'idempotent': true, 'status': 202},
+  "createIvrFlow": {'method': "post", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "createVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': true, 'status': 201},
   "disableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/disable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "enableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/enable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
+  "getAiAgent": {'method': "get", 'path': "/v1/ai/agents/{id}", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "getCall": {'method': "get", 'path': "/v1/calls/{id}", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "getCallTranscript": {'method': "get", 'path': "/v1/calls/{id}/transcript", 'scope': "transcripts:read", 'idempotent': false, 'status': 200},
+  "getIvrFlow": {'method': "get", 'path': "/v1/ivr/flows/{id}", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "getTenant": {'method': "get", 'path': "/v1/tenants/{id}", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "getVoiceAccount": {'method': "get", 'path': "/v1/voice-accounts/{id}", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "hangupCall": {'method': "post", 'path': "/v1/calls/{id}/hangup", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "health": {'method': "get", 'path': "/v1/health", 'scope': null, 'idempotent': false, 'status': 200},
+  "listAiAgents": {'method': "get", 'path': "/v1/ai/agents", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "listCalls": {'method': "get", 'path': "/v1/calls", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "listDidRoutes": {'method': "get", 'path': "/v1/did-routes", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "listDids": {'method': "get", 'path': "/v1/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "listIvrFlows": {'method': "get", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "listTenants": {'method': "get", 'path': "/v1/tenants", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "listVoiceAccounts": {'method': "get", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "listWebhooks": {'method': "get", 'path': "/v1/webhooks", 'scope': "webhooks:manage", 'idempotent': false, 'status': 200},
   "me": {'method': "get", 'path': "/v1/me", 'scope': null, 'idempotent': false, 'status': 200},
   "openapi": {'method': "get", 'path': "/v1/openapi.json", 'scope': null, 'idempotent': false, 'status': 200},
+  "publishAiAgent": {'method': "post", 'path': "/v1/ai/agents/{id}/publish", 'scope': "ai:manage", 'idempotent': true, 'status': 200},
+  "publishIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/publish", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
+  "rollbackIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/rollback", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "rotateVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/rotate", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
+  "setDidRoute": {'method': "post", 'path': "/v1/did-routes", 'scope': "numbers:route", 'idempotent': true, 'status': 200},
+  "startCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/start", 'scope': "ai:control", 'idempotent': true, 'status': 200},
+  "startCallTranslation": {'method': "post", 'path': "/v1/calls/{id}/translation/start", 'scope': "ai:control", 'idempotent': true, 'status': 200},
+  "stopCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
+  "stopCallTranslation": {'method': "post", 'path': "/v1/calls/{id}/translation/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
   "token": {'method': "post", 'path': "/v1/auth/token", 'scope': null, 'idempotent': false, 'status': 200},
+  "updateAiAgentDraft": {'method': "patch", 'path': "/v1/ai/agents/{id}/draft", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
+  "updateIvrFlowDraft": {'method': "patch", 'path': "/v1/ivr/flows/{id}/draft", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "updateVoiceAccount": {'method': "patch", 'path': "/v1/voice-accounts/{id}", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "usage": {'method': "get", 'path': "/v1/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
 };
@@ -41,6 +59,356 @@ class ActiveCallsResponse {
 
   Map<String, dynamic> toJson() => {
         "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+/// A voice agent or translator owned by the application. Calls use the published version.
+class AiAgent {
+  final String id;
+  final String kind;
+  final String name;
+  final String? tenantId;
+  final int draftRev;
+  final int? publishedVersion;
+  final bool archived;
+  final int errorCount;
+  final int warningCount;
+  final List<String> languages;
+  final String createdAt;
+  final String updatedAt;
+
+  const AiAgent({
+    required this.id,
+    required this.kind,
+    required this.name,
+    this.tenantId,
+    required this.draftRev,
+    this.publishedVersion,
+    required this.archived,
+    required this.errorCount,
+    required this.warningCount,
+    required this.languages,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory AiAgent.fromJson(Map<String, dynamic> json) => AiAgent(
+        id: json["id"] as String,
+        kind: json["kind"] as String,
+        name: json["name"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        draftRev: (json["draftRev"] as num).toInt(),
+        publishedVersion: json["publishedVersion"] == null ? null : (json["publishedVersion"] as num).toInt(),
+        archived: json["archived"] as bool,
+        errorCount: (json["errorCount"] as num).toInt(),
+        warningCount: (json["warningCount"] as num).toInt(),
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "kind": kind,
+        "name": name,
+        if (tenantId != null) "tenantId": tenantId!,
+        "draftRev": draftRev,
+        if (publishedVersion != null) "publishedVersion": publishedVersion!,
+        "archived": archived,
+        "errorCount": errorCount,
+        "warningCount": warningCount,
+        "languages": languages.map((e) => e).toList(),
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+      };
+}
+
+class AiAgentDetail {
+  final String id;
+  final String kind;
+  final String name;
+  final String? tenantId;
+  final int draftRev;
+  final int? publishedVersion;
+  final bool archived;
+  final int errorCount;
+  final int warningCount;
+  final List<String> languages;
+  final String createdAt;
+  final String updatedAt;
+  final Map<String, dynamic> config;
+  final List<AiIssue> issues;
+  final List<AiAgentVersion> versions;
+
+  const AiAgentDetail({
+    required this.id,
+    required this.kind,
+    required this.name,
+    this.tenantId,
+    required this.draftRev,
+    this.publishedVersion,
+    required this.archived,
+    required this.errorCount,
+    required this.warningCount,
+    required this.languages,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.config,
+    required this.issues,
+    required this.versions,
+  });
+
+  factory AiAgentDetail.fromJson(Map<String, dynamic> json) => AiAgentDetail(
+        id: json["id"] as String,
+        kind: json["kind"] as String,
+        name: json["name"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        draftRev: (json["draftRev"] as num).toInt(),
+        publishedVersion: json["publishedVersion"] == null ? null : (json["publishedVersion"] as num).toInt(),
+        archived: json["archived"] as bool,
+        errorCount: (json["errorCount"] as num).toInt(),
+        warningCount: (json["warningCount"] as num).toInt(),
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+        config: json["config"] as Map<String, dynamic>,
+        issues: (json["issues"] as List<dynamic>).map((e) => AiIssue.fromJson(e as Map<String, dynamic>)).toList(),
+        versions: (json["versions"] as List<dynamic>).map((e) => AiAgentVersion.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "kind": kind,
+        "name": name,
+        if (tenantId != null) "tenantId": tenantId!,
+        "draftRev": draftRev,
+        if (publishedVersion != null) "publishedVersion": publishedVersion!,
+        "archived": archived,
+        "errorCount": errorCount,
+        "warningCount": warningCount,
+        "languages": languages.map((e) => e).toList(),
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+        "config": config,
+        "issues": issues.map((e) => e.toJson()).toList(),
+        "versions": versions.map((e) => e.toJson()).toList(),
+      };
+}
+
+class AiAgentVersion {
+  final int version;
+  final String createdAt;
+  final String note;
+  final bool published;
+
+  const AiAgentVersion({
+    required this.version,
+    required this.createdAt,
+    required this.note,
+    required this.published,
+  });
+
+  factory AiAgentVersion.fromJson(Map<String, dynamic> json) => AiAgentVersion(
+        version: (json["version"] as num).toInt(),
+        createdAt: json["createdAt"] as String,
+        note: json["note"] as String,
+        published: json["published"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "version": version,
+        "createdAt": createdAt,
+        "note": note,
+        "published": published,
+      };
+}
+
+class AiIssue {
+  final String severity;
+  final String code;
+  final String? nodeId;
+  final String path;
+  final String message;
+
+  const AiIssue({
+    required this.severity,
+    required this.code,
+    this.nodeId,
+    required this.path,
+    required this.message,
+  });
+
+  factory AiIssue.fromJson(Map<String, dynamic> json) => AiIssue(
+        severity: json["severity"] as String,
+        code: json["code"] as String,
+        nodeId: json["nodeId"] == null ? null : json["nodeId"] as String,
+        path: json["path"] as String,
+        message: json["message"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "severity": severity,
+        "code": code,
+        if (nodeId != null) "nodeId": nodeId!,
+        "path": path,
+        "message": message,
+      };
+}
+
+/// Machine-generated transcript. Every segment and the summary are marked as AI generated; they may contain errors.
+class AiTranscript {
+  final String id;
+  final String callId;
+  final String source;
+  final String state;
+  final bool aiGenerated;
+  final List<String> languages;
+  final String createdAt;
+  final String? completedAt;
+  final List<AiTranscriptSegmentsItem> segments;
+  final AiTranscriptSummary? summary;
+
+  const AiTranscript({
+    required this.id,
+    required this.callId,
+    required this.source,
+    required this.state,
+    required this.aiGenerated,
+    required this.languages,
+    required this.createdAt,
+    this.completedAt,
+    required this.segments,
+    this.summary,
+  });
+
+  factory AiTranscript.fromJson(Map<String, dynamic> json) => AiTranscript(
+        id: json["id"] as String,
+        callId: json["callId"] as String,
+        source: json["source"] as String,
+        state: json["state"] as String,
+        aiGenerated: json["aiGenerated"] as bool,
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        createdAt: json["createdAt"] as String,
+        completedAt: json["completedAt"] == null ? null : json["completedAt"] as String,
+        segments: (json["segments"] as List<dynamic>).map((e) => AiTranscriptSegmentsItem.fromJson(e as Map<String, dynamic>)).toList(),
+        summary: json["summary"] == null ? null : AiTranscriptSummary.fromJson(json["summary"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "callId": callId,
+        "source": source,
+        "state": state,
+        "aiGenerated": aiGenerated,
+        "languages": languages.map((e) => e).toList(),
+        "createdAt": createdAt,
+        if (completedAt != null) "completedAt": completedAt!,
+        "segments": segments.map((e) => e.toJson()).toList(),
+        if (summary != null) "summary": summary!.toJson(),
+      };
+}
+
+class AiTranscriptSegmentsItem {
+  final int seq;
+  final String speaker;
+  final String? lang;
+  final String text;
+  final AiTranscriptSegmentsItemTranslation? translation;
+  final int startMs;
+  final int endMs;
+  final bool aiGenerated;
+  final bool interrupted;
+
+  const AiTranscriptSegmentsItem({
+    required this.seq,
+    required this.speaker,
+    this.lang,
+    required this.text,
+    this.translation,
+    required this.startMs,
+    required this.endMs,
+    required this.aiGenerated,
+    required this.interrupted,
+  });
+
+  factory AiTranscriptSegmentsItem.fromJson(Map<String, dynamic> json) => AiTranscriptSegmentsItem(
+        seq: (json["seq"] as num).toInt(),
+        speaker: json["speaker"] as String,
+        lang: json["lang"] == null ? null : json["lang"] as String,
+        text: json["text"] as String,
+        translation: json["translation"] == null ? null : AiTranscriptSegmentsItemTranslation.fromJson(json["translation"] as Map<String, dynamic>),
+        startMs: (json["startMs"] as num).toInt(),
+        endMs: (json["endMs"] as num).toInt(),
+        aiGenerated: json["aiGenerated"] as bool,
+        interrupted: json["interrupted"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "seq": seq,
+        "speaker": speaker,
+        if (lang != null) "lang": lang!,
+        "text": text,
+        if (translation != null) "translation": translation!.toJson(),
+        "startMs": startMs,
+        "endMs": endMs,
+        "aiGenerated": aiGenerated,
+        "interrupted": interrupted,
+      };
+}
+
+class AiTranscriptSegmentsItemTranslation {
+  final String lang;
+  final String text;
+
+  const AiTranscriptSegmentsItemTranslation({
+    required this.lang,
+    required this.text,
+  });
+
+  factory AiTranscriptSegmentsItemTranslation.fromJson(Map<String, dynamic> json) => AiTranscriptSegmentsItemTranslation(
+        lang: json["lang"] as String,
+        text: json["text"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "lang": lang,
+        "text": text,
+      };
+}
+
+class AiTranscriptSummary {
+  final String id;
+  final String text;
+  final String language;
+  final bool aiGenerated;
+  final String label;
+  final String createdAt;
+
+  const AiTranscriptSummary({
+    required this.id,
+    required this.text,
+    required this.language,
+    required this.aiGenerated,
+    required this.label,
+    required this.createdAt,
+  });
+
+  factory AiTranscriptSummary.fromJson(Map<String, dynamic> json) => AiTranscriptSummary(
+        id: json["id"] as String,
+        text: json["text"] as String,
+        language: json["language"] as String,
+        aiGenerated: json["aiGenerated"] as bool,
+        label: json["label"] as String,
+        createdAt: json["createdAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "text": text,
+        "language": language,
+        "aiGenerated": aiGenerated,
+        "label": label,
+        "createdAt": createdAt,
       };
 }
 
@@ -169,16 +537,44 @@ class ChannelsUsageVoiceAccounts {
       };
 }
 
+class CreateAiAgentRequest {
+  final String kind;
+  final String name;
+  final String? tenantId;
+
+  const CreateAiAgentRequest({
+    required this.kind,
+    required this.name,
+    this.tenantId,
+  });
+
+  factory CreateAiAgentRequest.fromJson(Map<String, dynamic> json) => CreateAiAgentRequest(
+        kind: json["kind"] as String,
+        name: json["name"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "kind": kind,
+        "name": name,
+        if (tenantId != null) "tenantId": tenantId!,
+      };
+}
+
 class CreateCallRequest {
   final String voiceAccountId;
   final String destination;
   final String? mode;
+  final String? aiAgentId;
+  final String? language;
   final Map<String, String>? metadata;
 
   const CreateCallRequest({
     required this.voiceAccountId,
     required this.destination,
     this.mode,
+    this.aiAgentId,
+    this.language,
     this.metadata,
   });
 
@@ -186,6 +582,8 @@ class CreateCallRequest {
         voiceAccountId: json["voiceAccountId"] as String,
         destination: json["destination"] as String,
         mode: json["mode"] == null ? null : json["mode"] as String,
+        aiAgentId: json["aiAgentId"] == null ? null : json["aiAgentId"] as String,
+        language: json["language"] == null ? null : json["language"] as String,
         metadata: json["metadata"] == null ? null : (json["metadata"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
       );
 
@@ -193,6 +591,8 @@ class CreateCallRequest {
         "voiceAccountId": voiceAccountId,
         "destination": destination,
         if (mode != null) "mode": mode!,
+        if (aiAgentId != null) "aiAgentId": aiAgentId!,
+        if (language != null) "language": language!,
         if (metadata != null) "metadata": metadata!.map((k, v) => MapEntry(k, v)),
       };
 }
@@ -214,6 +614,66 @@ class CreateCallResponse {
   Map<String, dynamic> toJson() => {
         "callId": callId,
         "status": status,
+      };
+}
+
+class CreateIvrFlowRequest {
+  final String name;
+  final String? description;
+  final String? tenantId;
+  final List<String> languages;
+  final String defaultLanguage;
+  final List<CreateIvrFlowRequestPromptsItem>? prompts;
+
+  const CreateIvrFlowRequest({
+    required this.name,
+    this.description,
+    this.tenantId,
+    required this.languages,
+    required this.defaultLanguage,
+    this.prompts,
+  });
+
+  factory CreateIvrFlowRequest.fromJson(Map<String, dynamic> json) => CreateIvrFlowRequest(
+        name: json["name"] as String,
+        description: json["description"] == null ? null : json["description"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        defaultLanguage: json["defaultLanguage"] as String,
+        prompts: json["prompts"] == null ? null : (json["prompts"] as List<dynamic>).map((e) => CreateIvrFlowRequestPromptsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "name": name,
+        if (description != null) "description": description!,
+        if (tenantId != null) "tenantId": tenantId!,
+        "languages": languages.map((e) => e).toList(),
+        "defaultLanguage": defaultLanguage,
+        if (prompts != null) "prompts": prompts!.map((e) => e.toJson()).toList(),
+      };
+}
+
+class CreateIvrFlowRequestPromptsItem {
+  final String key;
+  final String lang;
+  final String text;
+
+  const CreateIvrFlowRequestPromptsItem({
+    required this.key,
+    required this.lang,
+    required this.text,
+  });
+
+  factory CreateIvrFlowRequestPromptsItem.fromJson(Map<String, dynamic> json) => CreateIvrFlowRequestPromptsItem(
+        key: json["key"] as String,
+        lang: json["lang"] as String,
+        text: json["text"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "key": key,
+        "lang": lang,
+        "text": text,
       };
 }
 
@@ -287,6 +747,39 @@ class Did {
         "label": label,
         if (inboundVoiceAccountId != null) "inboundVoiceAccountId": inboundVoiceAccountId!,
         "usableAsCallerId": usableAsCallerId,
+      };
+}
+
+/// The routing of one of the application's numbers. `apply_required`: the owner must apply the SIP configuration before the route takes effect.
+class DidRoute {
+  final String did;
+  final String label;
+  final String trunk;
+  final dynamic target;
+  final String effective;
+
+  const DidRoute({
+    required this.did,
+    required this.label,
+    required this.trunk,
+    this.target,
+    required this.effective,
+  });
+
+  factory DidRoute.fromJson(Map<String, dynamic> json) => DidRoute(
+        did: json["did"] as String,
+        label: json["label"] as String,
+        trunk: json["trunk"] as String,
+        target: json["target"],
+        effective: json["effective"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "did": did,
+        "label": label,
+        "trunk": trunk,
+        "target": target,
+        "effective": effective,
       };
 }
 
@@ -379,6 +872,263 @@ class HealthResponse {
       };
 }
 
+/// An IVR flow owned by the application. Calls use the published version.
+class IvrFlow {
+  final String id;
+  final String name;
+  final String description;
+  final String? tenantId;
+  final List<String> languages;
+  final String defaultLanguage;
+  final int draftRev;
+  final String draftUpdatedAt;
+  final int? publishedVersion;
+  final String? publishedAt;
+  final bool archived;
+  final List<String> routedDids;
+  final int errorCount;
+  final int warningCount;
+  final String createdAt;
+  final String updatedAt;
+
+  const IvrFlow({
+    required this.id,
+    required this.name,
+    required this.description,
+    this.tenantId,
+    required this.languages,
+    required this.defaultLanguage,
+    required this.draftRev,
+    required this.draftUpdatedAt,
+    this.publishedVersion,
+    this.publishedAt,
+    required this.archived,
+    required this.routedDids,
+    required this.errorCount,
+    required this.warningCount,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory IvrFlow.fromJson(Map<String, dynamic> json) => IvrFlow(
+        id: json["id"] as String,
+        name: json["name"] as String,
+        description: json["description"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        defaultLanguage: json["defaultLanguage"] as String,
+        draftRev: (json["draftRev"] as num).toInt(),
+        draftUpdatedAt: json["draftUpdatedAt"] as String,
+        publishedVersion: json["publishedVersion"] == null ? null : (json["publishedVersion"] as num).toInt(),
+        publishedAt: json["publishedAt"] == null ? null : json["publishedAt"] as String,
+        archived: json["archived"] as bool,
+        routedDids: (json["routedDids"] as List<dynamic>).map((e) => e as String).toList(),
+        errorCount: (json["errorCount"] as num).toInt(),
+        warningCount: (json["warningCount"] as num).toInt(),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "name": name,
+        "description": description,
+        if (tenantId != null) "tenantId": tenantId!,
+        "languages": languages.map((e) => e).toList(),
+        "defaultLanguage": defaultLanguage,
+        "draftRev": draftRev,
+        "draftUpdatedAt": draftUpdatedAt,
+        if (publishedVersion != null) "publishedVersion": publishedVersion!,
+        if (publishedAt != null) "publishedAt": publishedAt!,
+        "archived": archived,
+        "routedDids": routedDids.map((e) => e).toList(),
+        "errorCount": errorCount,
+        "warningCount": warningCount,
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+      };
+}
+
+class IvrFlowDetail {
+  final String id;
+  final String name;
+  final String description;
+  final String? tenantId;
+  final List<String> languages;
+  final String defaultLanguage;
+  final int draftRev;
+  final String draftUpdatedAt;
+  final int? publishedVersion;
+  final String? publishedAt;
+  final bool archived;
+  final List<String> routedDids;
+  final int errorCount;
+  final int warningCount;
+  final String createdAt;
+  final String updatedAt;
+  final dynamic graph;
+  final List<IvrIssue> issues;
+  final List<IvrVersion> versions;
+
+  const IvrFlowDetail({
+    required this.id,
+    required this.name,
+    required this.description,
+    this.tenantId,
+    required this.languages,
+    required this.defaultLanguage,
+    required this.draftRev,
+    required this.draftUpdatedAt,
+    this.publishedVersion,
+    this.publishedAt,
+    required this.archived,
+    required this.routedDids,
+    required this.errorCount,
+    required this.warningCount,
+    required this.createdAt,
+    required this.updatedAt,
+    this.graph,
+    required this.issues,
+    required this.versions,
+  });
+
+  factory IvrFlowDetail.fromJson(Map<String, dynamic> json) => IvrFlowDetail(
+        id: json["id"] as String,
+        name: json["name"] as String,
+        description: json["description"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        defaultLanguage: json["defaultLanguage"] as String,
+        draftRev: (json["draftRev"] as num).toInt(),
+        draftUpdatedAt: json["draftUpdatedAt"] as String,
+        publishedVersion: json["publishedVersion"] == null ? null : (json["publishedVersion"] as num).toInt(),
+        publishedAt: json["publishedAt"] == null ? null : json["publishedAt"] as String,
+        archived: json["archived"] as bool,
+        routedDids: (json["routedDids"] as List<dynamic>).map((e) => e as String).toList(),
+        errorCount: (json["errorCount"] as num).toInt(),
+        warningCount: (json["warningCount"] as num).toInt(),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+        graph: json["graph"],
+        issues: (json["issues"] as List<dynamic>).map((e) => IvrIssue.fromJson(e as Map<String, dynamic>)).toList(),
+        versions: (json["versions"] as List<dynamic>).map((e) => IvrVersion.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "name": name,
+        "description": description,
+        if (tenantId != null) "tenantId": tenantId!,
+        "languages": languages.map((e) => e).toList(),
+        "defaultLanguage": defaultLanguage,
+        "draftRev": draftRev,
+        "draftUpdatedAt": draftUpdatedAt,
+        if (publishedVersion != null) "publishedVersion": publishedVersion!,
+        if (publishedAt != null) "publishedAt": publishedAt!,
+        "archived": archived,
+        "routedDids": routedDids.map((e) => e).toList(),
+        "errorCount": errorCount,
+        "warningCount": warningCount,
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+        "graph": graph,
+        "issues": issues.map((e) => e.toJson()).toList(),
+        "versions": versions.map((e) => e.toJson()).toList(),
+      };
+}
+
+class IvrIssue {
+  final String severity;
+  final String code;
+  final String? nodeId;
+  final String path;
+  final String message;
+
+  const IvrIssue({
+    required this.severity,
+    required this.code,
+    this.nodeId,
+    required this.path,
+    required this.message,
+  });
+
+  factory IvrIssue.fromJson(Map<String, dynamic> json) => IvrIssue(
+        severity: json["severity"] as String,
+        code: json["code"] as String,
+        nodeId: json["nodeId"] == null ? null : json["nodeId"] as String,
+        path: json["path"] as String,
+        message: json["message"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "severity": severity,
+        "code": code,
+        if (nodeId != null) "nodeId": nodeId!,
+        "path": path,
+        "message": message,
+      };
+}
+
+class IvrVersion {
+  final int version;
+  final String createdAt;
+  final String createdBy;
+  final String note;
+  final int nodeCount;
+  final List<String> languages;
+  final bool hasExternalTransfer;
+  final bool published;
+
+  const IvrVersion({
+    required this.version,
+    required this.createdAt,
+    required this.createdBy,
+    required this.note,
+    required this.nodeCount,
+    required this.languages,
+    required this.hasExternalTransfer,
+    required this.published,
+  });
+
+  factory IvrVersion.fromJson(Map<String, dynamic> json) => IvrVersion(
+        version: (json["version"] as num).toInt(),
+        createdAt: json["createdAt"] as String,
+        createdBy: json["createdBy"] as String,
+        note: json["note"] as String,
+        nodeCount: (json["nodeCount"] as num).toInt(),
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+        hasExternalTransfer: json["hasExternalTransfer"] as bool,
+        published: json["published"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "version": version,
+        "createdAt": createdAt,
+        "createdBy": createdBy,
+        "note": note,
+        "nodeCount": nodeCount,
+        "languages": languages.map((e) => e).toList(),
+        "hasExternalTransfer": hasExternalTransfer,
+        "published": published,
+      };
+}
+
+class ListAiAgentsResponse {
+  final List<AiAgent> items;
+
+  const ListAiAgentsResponse({
+    required this.items,
+  });
+
+  factory ListAiAgentsResponse.fromJson(Map<String, dynamic> json) => ListAiAgentsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => AiAgent.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
 class ListCallsResponse {
   final List<Call> items;
   final String? nextCursor;
@@ -399,6 +1149,22 @@ class ListCallsResponse {
       };
 }
 
+class ListDidRoutesResponse {
+  final List<DidRoute> items;
+
+  const ListDidRoutesResponse({
+    required this.items,
+  });
+
+  factory ListDidRoutesResponse.fromJson(Map<String, dynamic> json) => ListDidRoutesResponse(
+        items: (json["items"] as List<dynamic>).map((e) => DidRoute.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
 class ListDidsResponse {
   final List<Did> items;
   final String? nextCursor;
@@ -410,6 +1176,26 @@ class ListDidsResponse {
 
   factory ListDidsResponse.fromJson(Map<String, dynamic> json) => ListDidsResponse(
         items: (json["items"] as List<dynamic>).map((e) => Did.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class ListIvrFlowsResponse {
+  final List<IvrFlow> items;
+  final String? nextCursor;
+
+  const ListIvrFlowsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory ListIvrFlowsResponse.fromJson(Map<String, dynamic> json) => ListIvrFlowsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => IvrFlow.fromJson(e as Map<String, dynamic>)).toList(),
         nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
       );
 
@@ -595,6 +1381,214 @@ class MeLimits {
       };
 }
 
+class PublishAiAgentRequest {
+  final int draftRev;
+  final String? note;
+
+  const PublishAiAgentRequest({
+    required this.draftRev,
+    this.note,
+  });
+
+  factory PublishAiAgentRequest.fromJson(Map<String, dynamic> json) => PublishAiAgentRequest(
+        draftRev: (json["draftRev"] as num).toInt(),
+        note: json["note"] == null ? null : json["note"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "draftRev": draftRev,
+        if (note != null) "note": note!,
+      };
+}
+
+class PublishIvrFlowRequest {
+  final int draftRev;
+  final String? note;
+  final String? ttsProviderId;
+
+  const PublishIvrFlowRequest({
+    required this.draftRev,
+    this.note,
+    this.ttsProviderId,
+  });
+
+  factory PublishIvrFlowRequest.fromJson(Map<String, dynamic> json) => PublishIvrFlowRequest(
+        draftRev: (json["draftRev"] as num).toInt(),
+        note: json["note"] == null ? null : json["note"] as String,
+        ttsProviderId: json["ttsProviderId"] == null ? null : json["ttsProviderId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "draftRev": draftRev,
+        if (note != null) "note": note!,
+        if (ttsProviderId != null) "ttsProviderId": ttsProviderId!,
+      };
+}
+
+class RollbackIvrFlowRequest {
+  final int version;
+
+  const RollbackIvrFlowRequest({
+    required this.version,
+  });
+
+  factory RollbackIvrFlowRequest.fromJson(Map<String, dynamic> json) => RollbackIvrFlowRequest(
+        version: (json["version"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "version": version,
+      };
+}
+
+class SetDidRouteRequest {
+  final String did;
+  final dynamic target;
+
+  const SetDidRouteRequest({
+    required this.did,
+    this.target,
+  });
+
+  factory SetDidRouteRequest.fromJson(Map<String, dynamic> json) => SetDidRouteRequest(
+        did: json["did"] as String,
+        target: json["target"],
+      );
+
+  Map<String, dynamic> toJson() => {
+        "did": did,
+        "target": target,
+      };
+}
+
+class StartCallAiRequest {
+  final String agentId;
+  final String? agentLeg;
+  final String? language;
+
+  const StartCallAiRequest({
+    required this.agentId,
+    this.agentLeg,
+    this.language,
+  });
+
+  factory StartCallAiRequest.fromJson(Map<String, dynamic> json) => StartCallAiRequest(
+        agentId: json["agentId"] as String,
+        agentLeg: json["agentLeg"] == null ? null : json["agentLeg"] as String,
+        language: json["language"] == null ? null : json["language"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "agentId": agentId,
+        if (agentLeg != null) "agentLeg": agentLeg!,
+        if (language != null) "language": language!,
+      };
+}
+
+class StartCallAiResponse {
+  final bool ok;
+
+  const StartCallAiResponse({
+    required this.ok,
+  });
+
+  factory StartCallAiResponse.fromJson(Map<String, dynamic> json) => StartCallAiResponse(
+        ok: json["ok"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+      };
+}
+
+class StartCallTranslationRequest {
+  final String translatorId;
+  final String agentLegId;
+  final String? partyLegId;
+
+  const StartCallTranslationRequest({
+    required this.translatorId,
+    required this.agentLegId,
+    this.partyLegId,
+  });
+
+  factory StartCallTranslationRequest.fromJson(Map<String, dynamic> json) => StartCallTranslationRequest(
+        translatorId: json["translatorId"] as String,
+        agentLegId: json["agentLegId"] as String,
+        partyLegId: json["partyLegId"] == null ? null : json["partyLegId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "translatorId": translatorId,
+        "agentLegId": agentLegId,
+        if (partyLegId != null) "partyLegId": partyLegId!,
+      };
+}
+
+class StartCallTranslationResponse {
+  final bool ok;
+
+  const StartCallTranslationResponse({
+    required this.ok,
+  });
+
+  factory StartCallTranslationResponse.fromJson(Map<String, dynamic> json) => StartCallTranslationResponse(
+        ok: json["ok"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+      };
+}
+
+class StopCallAiRequest {
+  final Map<String, dynamic>? handoverTo;
+
+  const StopCallAiRequest({
+    this.handoverTo,
+  });
+
+  factory StopCallAiRequest.fromJson(Map<String, dynamic> json) => StopCallAiRequest(
+        handoverTo: json["handoverTo"] == null ? null : json["handoverTo"] as Map<String, dynamic>,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (handoverTo != null) "handoverTo": handoverTo!,
+      };
+}
+
+class StopCallAiResponse {
+  final bool ok;
+
+  const StopCallAiResponse({
+    required this.ok,
+  });
+
+  factory StopCallAiResponse.fromJson(Map<String, dynamic> json) => StopCallAiResponse(
+        ok: json["ok"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+      };
+}
+
+class StopCallTranslationResponse {
+  final bool ok;
+
+  const StopCallTranslationResponse({
+    required this.ok,
+  });
+
+  factory StopCallTranslationResponse.fromJson(Map<String, dynamic> json) => StopCallTranslationResponse(
+        ok: json["ok"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+      };
+}
+
 /// A business unit of the application. `usable` is false when it is disabled or its externalRef left the application mapping.
 class Tenant {
   final String id;
@@ -685,6 +1679,114 @@ class TokenResponse {
         "token_type": tokenType,
         "expires_in": expiresIn,
         "scope": scope,
+      };
+}
+
+class UpdateAiAgentDraftRequest {
+  final Map<String, dynamic> config;
+  final int draftRev;
+
+  const UpdateAiAgentDraftRequest({
+    required this.config,
+    required this.draftRev,
+  });
+
+  factory UpdateAiAgentDraftRequest.fromJson(Map<String, dynamic> json) => UpdateAiAgentDraftRequest(
+        config: json["config"] as Map<String, dynamic>,
+        draftRev: (json["draftRev"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "config": config,
+        "draftRev": draftRev,
+      };
+}
+
+class UpdateAiAgentDraftResponse {
+  final int draftRev;
+  final List<AiIssue> issues;
+
+  const UpdateAiAgentDraftResponse({
+    required this.draftRev,
+    required this.issues,
+  });
+
+  factory UpdateAiAgentDraftResponse.fromJson(Map<String, dynamic> json) => UpdateAiAgentDraftResponse(
+        draftRev: (json["draftRev"] as num).toInt(),
+        issues: (json["issues"] as List<dynamic>).map((e) => AiIssue.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "draftRev": draftRev,
+        "issues": issues.map((e) => e.toJson()).toList(),
+      };
+}
+
+class UpdateIvrFlowDraftRequest {
+  final dynamic graph;
+  final int draftRev;
+  final List<UpdateIvrFlowDraftRequestPromptsItem>? prompts;
+
+  const UpdateIvrFlowDraftRequest({
+    this.graph,
+    required this.draftRev,
+    this.prompts,
+  });
+
+  factory UpdateIvrFlowDraftRequest.fromJson(Map<String, dynamic> json) => UpdateIvrFlowDraftRequest(
+        graph: json["graph"],
+        draftRev: (json["draftRev"] as num).toInt(),
+        prompts: json["prompts"] == null ? null : (json["prompts"] as List<dynamic>).map((e) => UpdateIvrFlowDraftRequestPromptsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "graph": graph,
+        "draftRev": draftRev,
+        if (prompts != null) "prompts": prompts!.map((e) => e.toJson()).toList(),
+      };
+}
+
+class UpdateIvrFlowDraftRequestPromptsItem {
+  final String key;
+  final String lang;
+  final String text;
+
+  const UpdateIvrFlowDraftRequestPromptsItem({
+    required this.key,
+    required this.lang,
+    required this.text,
+  });
+
+  factory UpdateIvrFlowDraftRequestPromptsItem.fromJson(Map<String, dynamic> json) => UpdateIvrFlowDraftRequestPromptsItem(
+        key: json["key"] as String,
+        lang: json["lang"] as String,
+        text: json["text"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "key": key,
+        "lang": lang,
+        "text": text,
+      };
+}
+
+class UpdateIvrFlowDraftResponse {
+  final int draftRev;
+  final List<IvrIssue> issues;
+
+  const UpdateIvrFlowDraftResponse({
+    required this.draftRev,
+    required this.issues,
+  });
+
+  factory UpdateIvrFlowDraftResponse.fromJson(Map<String, dynamic> json) => UpdateIvrFlowDraftResponse(
+        draftRev: (json["draftRev"] as num).toInt(),
+        issues: (json["issues"] as List<dynamic>).map((e) => IvrIssue.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "draftRev": draftRev,
+        "issues": issues.map((e) => e.toJson()).toList(),
       };
 }
 

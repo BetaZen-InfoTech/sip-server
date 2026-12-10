@@ -24,7 +24,7 @@ describe('migrator (DB-01)', () => {
     expect(second.alreadyApplied).toContain('0001_security_foundation');
     await expect(assertSchemaCurrent(store)).resolves.toBeUndefined();
     // Seeds are present once.
-    expect(await store.col('server_settings').countDocuments()).toBe(8);
+    expect(await store.col('server_settings').countDocuments()).toBe(14); // 8 + 6 Phase 10 settings
   });
 
   it('0005_calls: seeds settings once, never overwrites the owner, rejects bad documents', async () => {
@@ -155,6 +155,11 @@ describe('least-privilege service role (INS-04, SEC-12)', () => {
         await expect(svc.col('call_events').updateOne({ _id: 'e1' as never }, { $set: { type: 'x' } })).rejects.toMatchObject({ codeName: 'Unauthorized' });
         await expect(svc.col('call_events').deleteOne({ _id: 'e1' as never })).rejects.toMatchObject({ codeName: 'Unauthorized' });
         await svc.col('recordings').countDocuments();
+        // Phase 10: flow versions are insert-only for the service (a published version never changes).
+        const ver = { _id: '11111111-1111-4111-8111-1111111111aa', flow_id: '11111111-1111-4111-8111-1111111111bb', version: 1, graph: {}, prompts: {}, graph_sha256: 'a'.repeat(64), has_external_transfer: false, node_count: 1, created_at: new Date(), created_by: 'o', note: '' };
+        await svc.col('ivr_versions').insertOne(ver as never);
+        await expect(svc.col('ivr_versions').updateOne({ _id: ver._id as never }, { $set: { note: 'x' } })).rejects.toMatchObject({ codeName: 'Unauthorized' });
+        await expect(svc.col('ivr_versions').deleteOne({ _id: ver._id as never })).rejects.toMatchObject({ codeName: 'Unauthorized' });
         // The event outbox is insert and delete only for the service: a stored event is never edited.
         await svc.col('event_outbox').insertOne({ _id: 'evt_11111111-1111-4111-8111-111111111111', app_id: 'a', sequence: 1, type: 'x', body: '{}', synthetic: false, occurred_at: new Date(), created_at: new Date() } as never);
         await expect(svc.col('event_outbox').updateOne({ _id: 'evt_11111111-1111-4111-8111-111111111111' as never }, { $set: { type: 'y' } })).rejects.toMatchObject({ codeName: 'Unauthorized' });

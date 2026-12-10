@@ -27,6 +27,11 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   call_events: ['find', 'insert'],
   // Published events are immutable; `remove` is only used when an application is deleted.
   event_outbox: ['find', 'insert', 'remove'],
+  // Phase 10: published IVR flow and AI agent versions are immutable (flows and agents are archived, never deleted).
+  ivr_versions: ['find', 'insert'],
+  ai_agent_versions: ['find', 'insert'],
+  // Transcript segments are append-only; `remove` is only used by the owner's explicit transcript deletion.
+  transcript_segments: ['find', 'insert', 'remove'],
 };
 
 interface Privilege {

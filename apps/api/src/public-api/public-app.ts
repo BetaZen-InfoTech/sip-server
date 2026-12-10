@@ -12,6 +12,8 @@ import { APP_CONTEXT } from '../http/tokens';
 import { AppTokenGuard, APP_LIMITER, PUBLIC_OPTIONS, RequireScope, Route, type PublicOptions, type PublicRequest } from './guard';
 import { buildOpenApi } from './openapi';
 import { V1Controller } from './v1.controller';
+import { V1AiController } from './v1-ai.controller'; // Phase 10
+import { V1IvrController } from './v1-ivr.controller'; // Phase 10
 
 export { AppTokenGuard, RequireScope };
 export type { PublicRequest };
@@ -131,7 +133,7 @@ class PublicModule {
   static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController, V1Controller],
+      controllers: [PublicController, V1Controller, V1IvrController, V1AiController],
       providers: [
         { provide: APP_CONTEXT, useValue: ctx },
         { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },
@@ -160,6 +162,7 @@ export async function createPublicApp(
   server.use(securityHeadersMiddleware);
   server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? 1200, 60_000).middleware('v1'));
   server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? 30, 60_000).middleware('token'));
+  server.use([`/${PUBLIC_PREFIX}/ivr`, `/${PUBLIC_PREFIX}/ai`], express.json({ limit: '256kb', strict: true, type: 'application/json' })); // Phase 10
   server.use(express.json({ limit: '64kb', strict: true, type: 'application/json' }));
   server.use(`/${PUBLIC_PREFIX}/auth/token`, express.urlencoded({ extended: false, limit: '4kb', type: 'application/x-www-form-urlencoded' }));
   server.use(errorHandler(filter));

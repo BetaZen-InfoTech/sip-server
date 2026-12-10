@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { chmod, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { AppContext } from '../app-context';
 import { SETTING_ACTIVE_DOMAINS } from '../http/operations.controller';
 import { setupStatus } from './setup-status';
@@ -48,6 +51,15 @@ export async function selfTest(ctx: AppContext): Promise<SelfTestResult[]> {
       const c = await ctx.cdr.status();
       await ctx.cdr.list({ limit: 1 });
       return c.configured ? undefined : 'cdr file not present yet';
+    }],
+    // Phase 10: the API must be able to write IVR and AI prompt audio.
+    ['prompts_dir_writable', async () => {
+      const dir = ctx.config.BETAZEN_PROMPTS_DIR;
+      if (!existsSync(dir)) return `missing: ${dir} (the installer creates it)`;
+      const probe = join(dir, `.selftest-${process.pid}`);
+      await writeFile(probe, 'x', { mode: 0o640 });
+      await chmod(probe, 0o640);
+      await unlink(probe);
     }],
     ['ssh settings', async () => void sshHardening()],
     ['ip certificate', async () => {

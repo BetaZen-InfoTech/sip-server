@@ -84,6 +84,34 @@ Adds the TTL indexes listed above (`auth_challenges`, `otp_challenges`, `console
 
 The migration also inserts the setting `apps.auto_apply` (`{ enabled: false }`) with `$setOnInsert`, so an existing value is never overwritten.
 
+## 0008 IVR, AI and translation (Phase 10, migration `0008_ai_ivr`)
+
+Ids are UUID strings and timestamps are BSON dates. Validators list the required fields and enums; they do not set `additionalProperties: false`. Settings are inserted with `$setOnInsert`, so an owner's values are never overwritten. Because versions are insert-only, flows and agents are archived, never deleted.
+
+| Collection | Purpose and key fields | Indexes / TTL |
+|---|---|---|
+| `ivr_flows` | `name`, `app_id`, `tenant_id`, `languages`, `default_language`, `draft`, `draft_rev`, `published_version`, `archived_at` | unique `app_id, name`; `archived_at, updated_at` |
+| `ivr_versions` | Immutable published graph: `flow_id`, `version`, `graph`, `prompts` (key, language, sha256), `graph_sha256`, `has_external_transfer`, `node_count`, `note`. **Service role: find, insert only** | unique `flow_id, version` |
+| `voice_prompts` | `owner_kind` (ivr_flow, ai_agent), `owner_id`, `key`, `lang`, `text`, `source` (upload, tts), `sha256`, `duration_ms`, `tts` | unique `owner_kind, owner_id, key, lang`; `sha256` |
+| `did_routes` | `_id` = E.164 number, `target` (ivr flow or ai agent), `app_id`, `updated_by` | `target.flow_id`; `target.agent_id`; `app_id` |
+| `ivr_runs` | `_id` = call session id, `flow_id`, `version` (0 = draft test), `outcome`, `path` (node ids only), `steps` | `flow_id, started_at`; TTL 180 days on `started_at` |
+| `ai_providers` | `name`, `kind`, `enabled`, `secret_id` (vault reference, never the key), `capabilities`, `models`, `status`, `allowed_app_ids`, `rates`, `last_test` | unique `name` |
+| `ai_agents` | `kind` (voice_agent, translator), `name`, `app_id`, `tenant_id`, `draft`, `draft_rev`, `published_version`, `archived_at` | unique `app_id, kind, name` |
+| `ai_agent_versions` | Immutable: `agent_id`, `version`, `config`, `prompts`, `provider_ids`. **Service role: find, insert only** | unique `agent_id, version`; `provider_ids` |
+| `ai_sessions`, `translation_sessions` | One per AI or translation use of a call: `call_session_id`, `agent_id`, `version`, `state`, `pipeline`, `metrics`, `usage`, `handover`, `languages` | `call_session_id`; `agent_id, started_at`; `app_id, started_at`; `state`; TTL 365 days on `started_at` |
+| `transcripts` | `call_session_id`, `source`, `state`, `ai_generated` (always true), `languages`, `expires_at` | `call_session_id`; `app_id, created_at`; TTL on `expires_at` |
+| `transcript_segments` | `transcript_id`, `seq`, `speaker`, `text`, `kind`, `ai_generated`, timing, `translation`. Service role: find, insert, remove | unique `transcript_id, seq`; TTL on `expires_at` |
+| `summaries` | `transcript_id`, `text`, `language`, `ai_generated` (always true), `label`, `provider_id`, `model` | unique `transcript_id`; TTL on `expires_at` |
+| `ai_usage_daily` | `_id` = `<day>\|<scope>` (owner, app, agent, provider, and a detail row), counters in provider units: sessions, audio in/out ms, tokens, speech characters, transcription ms, translated characters. Not expired (billing input) | `day`; `app_id, day`; `agent_id, day`; `provider_id, day` |
+| `ai_jobs` | Post-call work: `kind` (transcribe_recording, summarize), `state`, `attempts`, lease fields, `last_error` | `state, next_attempt_at`; `state, lease_until`; `call_session_id`; TTL 30 days on `created_at` |
+| `app_ai_policies` | `_id` = application id: `enabled`, `allowed_provider_ids`, `allowed_agent_ids`, `outbound_ai_allowed`, `max_concurrent`, daily caps, `transcripts_access` | none |
+
+Partial indexes on `call_sessions`: `mode, state` (where `mode` is a string) and `aux_channels` (where it is an array). New optional fields on `call_sessions`: `controller`, `mode`, `mode_ref`, `aux_channels`, `aux_bridges`.
+
+Settings inserted if missing: `ivr.limits`, `ai.enabled` (false), `ai.limits`, `ai.compliance` (not acknowledged), `ai.media`, `ai.transcription` (off).
+
+Retention: `ivr_runs` 180 days; `ai_sessions` and `translation_sessions` 365 days; `ai_jobs` 30 days; transcripts, segments and summaries by the owner's transcript retention (never longer than the recording retention); `ai_usage_daily` kept.
+
 ## Retention summary
 
 | Data | Kept |

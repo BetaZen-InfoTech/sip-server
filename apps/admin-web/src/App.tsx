@@ -3,17 +3,22 @@ import { api, onAuthLost, type AuthState } from './api';
 import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
 import { ApiReference } from './pages/ApiReference';
+import { AiAgents } from './pages/AiAgents';
+import { AiProviders } from './pages/AiProviders';
+import { AiSessions } from './pages/AiSessions';
 import { Applications } from './pages/Applications';
 import { Audit } from './pages/Audit';
 import { Calls } from './pages/Calls';
 import { Domains } from './pages/Domains';
 import { Guides } from './pages/Guides';
+import { Ivr } from './pages/Ivr';
 import { Jobs } from './pages/Jobs';
 import { Overview } from './pages/Overview';
 import { Security } from './pages/Security';
 import { Sessions } from './pages/Sessions';
 import { Setup } from './pages/Setup';
 import { Sip } from './pages/Sip';
+import { Translation } from './pages/Translation';
 import { StepUpProvider } from './StepUp';
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
@@ -23,6 +28,11 @@ const PAGES = [
   { id: 'domains', label: 'Domains & SSL' },
   { id: 'sip', label: 'SIP' },
   { id: 'calls', label: 'Calls' },
+  { id: 'ivr', label: 'IVR' },
+  { id: 'ai-providers', label: 'AI providers' },
+  { id: 'ai-agents', label: 'AI agents' },
+  { id: 'translation', label: 'Translation' },
+  { id: 'ai-sessions', label: 'AI sessions & usage' },
   { id: 'applications', label: 'Applications' },
   { id: 'api', label: 'API reference' },
   { id: 'guides', label: 'Integration guides' },
@@ -181,6 +191,11 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'domains' && <Domains />}
           {page === 'sip' && <Sip />}
           {page === 'calls' && <Calls />}
+          {page === 'ivr' && <Ivr />}
+          {page === 'ai-providers' && <AiProviders />}
+          {page === 'ai-agents' && <AiAgents />}
+          {page === 'translation' && <Translation />}
+          {page === 'ai-sessions' && <AiSessions />}
           {page === 'applications' && <Applications />}
           {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}

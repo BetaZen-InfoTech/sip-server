@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type AppCatalog, type AppKind, type Application, type ApplicationDetail, type Delivery, type WebhookEndpoint } from '../api';
 import { useStepUp } from '../StepUp';
 import { Badge, CodeBlock, ErrorNote, Field, PageHeader, SecretOnce, Spinner, SubmitButton, Tabs, formatTime } from '../ui';
+import { AiPolicyTab } from './applications/AiPolicyTab';
 import { Deliveries } from './applications/Deliveries';
 import { Numbers } from './applications/Numbers';
 import { Policy } from './applications/Policy';
@@ -26,13 +27,14 @@ const STATUS_TONE: Record<Application['status'], 'green' | 'amber' | 'red' | 'gr
   error: 'red',
 };
 
-type AppTab = 'overview' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'webhooks' | 'deliveries' | 'usage';
+type AppTab = 'overview' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'ai' | 'webhooks' | 'deliveries' | 'usage';
 const APP_TABS: { id: AppTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'tenants', label: 'Tenants' },
   { id: 'voice', label: 'Voice accounts' },
   { id: 'numbers', label: 'Numbers' },
   { id: 'policy', label: 'Policy & quotas' },
+  { id: 'ai', label: 'AI' },
   { id: 'webhooks', label: 'Webhooks' },
   { id: 'deliveries', label: 'Deliveries' },
   { id: 'usage', label: 'Usage' },
@@ -473,6 +475,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
       {tab === 'voice' && <VoiceAccounts app={app} />}
       {tab === 'numbers' && <Numbers app={app} />}
       {tab === 'policy' && <Policy app={app} />}
+      {tab === 'ai' && <AiPolicyTab app={app} />}
       {tab === 'webhooks' && <Webhooks appId={id} hooks={app.webhooks} events={catalog.events} onChanged={() => void load()} onSecret={setSecret} />}
       {tab === 'deliveries' && <Deliveries app={app} />}
       {tab === 'usage' && <Usage app={app} />}
