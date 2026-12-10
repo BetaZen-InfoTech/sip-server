@@ -2,6 +2,28 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.5.3] - 2026-12-10
+
+Found by the Phase 7 live test on the dev server (real Asterisk 22.12, ARI and MongoDB).
+
+### Fixed
+- **No CDR rows were written.**
+  - Asterisk had declined to start `cdr_custom` at boot, because its configuration file did not exist yet. The installer then wrote the configuration but only tried `module reload`, which cannot start a declined module.
+  - The installer's module check also counted a listed module as loaded even when it was "Not Running", so both the stage and the health check reported OK.
+  - The installer now:
+    - starts `cdr_custom` with `module load` after writing its configuration;
+    - counts only running modules;
+    - warns when the CDR backend still does not run.
+
+### Verified live
+- An internal call through the runtime:
+  - Stasis, bridge, 400 RTP packets each way, normal completion.
+  - The call survives an API restart in the middle with media flowing; the runtime reconnects.
+- Outbound refusals:
+  - an outbound call the database does not allow is refused (403), stored and audited;
+  - with the runtime stopped, outbound is refused with 503 (fail closed).
+- With the runtime stopped, internal calls fall back to a direct Dial.
+
 ## [0.5.2] - 2026-12-10
 
 Phase 7: call control, recording and CDR. Built by three builders, reviewed by two verifiers and a security reviewer; 33 findings, of which the real ones were fixed before release (open items are listed at the end).

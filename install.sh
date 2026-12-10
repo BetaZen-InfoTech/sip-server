@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.5.2"
+INSTALLER_VERSION="0.5.3"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -1289,7 +1289,8 @@ CDR_BEGIN='; --- BEGIN cdr mapping (managed by BetaZen SIP Controller)'
 CDR_END='; --- END cdr mapping'
 RUNTIME_MODULES="res_stasis_recording res_stasis_snoop res_stasis_playback res_ari_recordings res_ari_bridges res_ari_channels cdr_custom res_musiconhold"
 
-ast_module_loaded() { asterisk -rx "module show like $1" 2>/dev/null | grep -q "^$1\.so "; }
+# A module that declined to load is still listed, as "Not Running": only a running module counts.
+ast_module_loaded() { asterisk -rx "module show like $1" 2>/dev/null | grep "^$1\.so " | grep -qv "Not Running"; }
 
 s117_call_runtime() {
   local mod changed=0 tmp
@@ -1300,9 +1301,11 @@ s117_call_runtime() {
     asterisk -rx "core show version" >/dev/null 2>&1 || die "Asterisk is not running; cannot prepare the call runtime. Start it (systemctl start asterisk) and run the installer again: it resumes safely"
   fi
 
-  # 1. Required modules: built, and loaded (loaded on demand when autoload skipped one).
+  # 1. Required modules: built, and loaded (loaded on demand when autoload skipped one). cdr_custom
+  #    declines to start without its configuration, so it is started in step 3, after cdr_custom.conf exists.
   for mod in $RUNTIME_MODULES; do
     [ -f "/usr/lib/asterisk/modules/$mod.so" ] || die "required Asterisk module $mod.so is missing (rebuild Asterisk with the default menuselect)"
+    [ "$mod" = cdr_custom ] && continue
     ast_module_loaded "$mod" || asterisk -rx "module load $mod.so" >/dev/null 2>&1 || true
     ast_module_loaded "$mod" || die "Asterisk module $mod is not loaded; see 'asterisk -rx \"module load $mod.so\"'"
   done
@@ -1374,10 +1377,15 @@ EOT
       chown root:asterisk "$tmp"; chmod 0640 "$tmp"; mv -f "$tmp" "$cdrc"; changed=1
     fi
   fi
-  if [ "$changed" = 1 ]; then
-    asterisk -rx "module reload cdr_custom.so" >/dev/null 2>&1 || asterisk -rx "module load cdr_custom.so" >/dev/null 2>&1 || true
+  # A module that declined at Asterisk start (no configuration then) is started with "module load", not reload.
+  if ast_module_loaded cdr_custom; then
+    [ "$changed" = 1 ] && { asterisk -rx "module reload cdr_custom.so" >/dev/null 2>&1 || true; }
+  else
+    asterisk -rx "module load cdr_custom.so" >/dev/null 2>&1 || true
   fi
   asterisk -rx "module reload cdr" >/dev/null 2>&1 || true
+  if ast_module_loaded cdr_custom; then ok "CDR file backend (cdr_custom) running"
+  else warn "Asterisk module cdr_custom is not running: calls will have no CDR rows; see /var/log/asterisk/messages.log"; fi
 
   # 4. CDR rotation: monthly, no compression, no copytruncate (cdr_custom reopens the file for every record).
   cat > /etc/logrotate.d/betazen-cdr <<'EOT'
