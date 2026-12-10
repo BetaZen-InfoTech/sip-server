@@ -24,7 +24,7 @@ describe('migrator (DB-01)', () => {
     expect(second.alreadyApplied).toContain('0001_security_foundation');
     await expect(assertSchemaCurrent(store)).resolves.toBeUndefined();
     // Seeds are present once.
-    expect(await store.col('server_settings').countDocuments()).toBe(8);
+    expect(await store.col('server_settings').countDocuments()).toBe(9);
   });
 
   it('0005_calls: seeds settings once, never overwrites the owner, rejects bad documents', async () => {
@@ -38,6 +38,24 @@ describe('migrator (DB-01)', () => {
     const a = { _id: '11111111-1111-4111-8111-111111111111', state: 'active', direction: 'internal', a_channel_id: 'x', legs: [], created_at: new Date(), version: 1 };
     await store.col('call_sessions').insertOne(a as never);
     await expect(store.col('call_sessions').insertOne({ ...a, _id: '22222222-2222-4222-8222-222222222222' } as never)).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it('0007_webrtc_ring: seeds the rtc settings once (never over the owner), enforces token and installation uniqueness, runs twice', async () => {
+    await migrate(store);
+    expect(await store.col('server_settings').findOne({ _id: 'rtc.settings' as never })).toMatchObject({ value: { enabled: true, credentialTtlSeconds: 14400, forceRelay: false } });
+    await store.col('server_settings').updateOne({ _id: 'rtc.settings' as never }, { $set: { value: { enabled: false, credentialTtlSeconds: 900, forceRelay: true } } });
+    await store.db.collection('schema_migrations').deleteOne({ _id: '0007_webrtc_ring' as never });
+    expect((await migrate(store)).applied).toEqual(['0007_webrtc_ring']);
+    expect((await store.col('server_settings').findOne({ _id: 'rtc.settings' as never }))?.value).toEqual({ enabled: false, credentialTtlSeconds: 900, forceRelay: true });
+    const now = new Date();
+    const ring = { _id: '66666666-6666-4666-8666-666666666666', app_id: 'a', target_voice_account_id: 'v', state: 'ringing', end_cause: null, policy: {}, offered_at: now, expires_at: now, join: { token_hash: 'h1' }, version: 1, created_at: now, updated_at: now };
+    await store.col('ring_sessions').insertOne(ring as never);
+    await expect(store.col('ring_sessions').insertOne({ ...ring, _id: '77777777-7777-4777-8777-777777777777' } as never)).rejects.toMatchObject({ code: 11000 });
+    await expect(store.col('ring_sessions').insertOne({ ...ring, _id: '88888888-8888-4888-8888-888888888888', join: null, state: 'bogus' } as never)).rejects.toThrow(/validation/i);
+    const dev = { _id: '99999999-9999-4999-8999-999999999999', app_id: 'a', tenant_id: 't', voice_account_id: 'v', installation_id: 'install-0001', platform: 'android', push_kind: 'none', state: 'active', push_failures: 0, last_seen_at: now, created_at: now, updated_at: now };
+    await store.col('devices').insertOne(dev as never);
+    await expect(store.col('devices').insertOne({ ...dev, _id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } as never)).rejects.toMatchObject({ code: 11000 });
+    await expect(store.col('devices').insertOne({ ...dev, _id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', installation_id: 'x' } as never)).rejects.toThrow(/validation/i);
   });
 
   it('0006_app_integration: seeds the auto-apply setting once, keeps existing applications and enforces tenant uniqueness', async () => {

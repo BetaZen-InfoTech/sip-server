@@ -15,6 +15,7 @@ import { Sessions } from './pages/Sessions';
 import { Setup } from './pages/Setup';
 import { Sip } from './pages/Sip';
 import { StepUpProvider } from './StepUp';
+import { WebRtc } from './pages/WebRtc';
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
 const PAGES = [
@@ -24,6 +25,7 @@ const PAGES = [
   { id: 'sip', label: 'SIP' },
   { id: 'calls', label: 'Calls' },
   { id: 'applications', label: 'Applications' },
+  { id: 'webrtc', label: 'WebRTC & Devices' },
   { id: 'api', label: 'API reference' },
   { id: 'guides', label: 'Integration guides' },
   { id: 'jobs', label: 'Jobs' },
@@ -182,6 +184,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'sip' && <Sip />}
           {page === 'calls' && <Calls />}
           {page === 'applications' && <Applications />}
+          {page === 'webrtc' && <WebRtc />}
           {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}
           {page === 'jobs' && <Jobs />}

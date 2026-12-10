@@ -13,6 +13,12 @@ const remote = !!process.env.E2E_BASE_URL;
 const webkitRun = process.argv.some((a) => /webkit|mobile-safari/.test(a)) || !process.argv.some((a) => /--project/.test(a));
 const cookieSecure = process.env.E2E_COOKIE_SECURE ?? (webkitRun ? 'false' : 'true');
 
+/** Chromium only: a synthetic microphone so the WebRTC softphone test needs no prompt and no hardware (Firefox and WebKit have no equivalent here). */
+const fakeMicrophone = {
+  permissions: ['microphone'],
+  launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
+};
+
 export default defineConfig({
   testDir: '.',
   testMatch: '*.spec.ts',
@@ -28,10 +34,10 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'], ...fakeMicrophone } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
-    { name: 'mobile-chrome', use: { ...devices['Pixel 7'] } },
+    { name: 'mobile-chrome', use: { ...devices['Pixel 7'], ...fakeMicrophone } },
     { name: 'mobile-safari', use: { ...devices['iPhone 14'] } },
   ],
   webServer: remote

@@ -11,6 +11,8 @@ const GUIDES = [
   { id: 'bizenly', title: 'Bizenly' },
   { id: 'waapi', title: 'WAapi' },
   { id: 'meta', title: 'WhatsApp Business Calling (Meta)' },
+  { id: 'webrtc', title: 'WebRTC calling' },
+  { id: 'mobile', title: 'Mobile incoming calls' },
 ] as const;
 type GuideId = (typeof GUIDES)[number]['id'];
 
@@ -267,6 +269,72 @@ export function Guides() {
                 Status of this server: the hostname, DNS check and certificate for <code>sip-meta</code> are ready now. The SIP TLS listener, SRTP/Opus media and the
                 WhatsApp call routing arrive with the Meta calling phase. Register the application (kind <em>WhatsApp Business Calling</em>) now; enable SIP on Meta's
                 side only once this server shows WhatsApp calling as available in the Setup Center, otherwise calls to the number will fail.
+              </Note>
+            </>
+          )}
+
+          {id === 'webrtc' && (
+            <>
+              <H>What you get</H>
+              <p className="text-sm text-slate-700">
+                A browser or app connects over secure WebSocket (<code>wss://…/rtc/ws</code> on the normal HTTPS port) and sends audio through the TURN relay on this server. Install status, relay ports and
+                live connectivity checks are on <a className="underline" href="#/webrtc">WebRTC &amp; Devices</a>.
+              </p>
+              <H>Browser test</H>
+              <Steps>
+                <li>SIP page: create an endpoint with <strong>WebRTC (browser/app)</strong> ticked and apply the configuration.</li>
+                <li>WebRTC &amp; Devices, Status: press <em>Run checks</em>. All four checks must be ok.</li>
+                <li>Softphone (test): choose the endpoint, enter its password, Connect &amp; register, then call 600 (echo test). Bytes received must grow.</li>
+                <li>Tick <em>Force TURN relay</em> and call again: the path must show <code>relay</code>.</li>
+              </Steps>
+              <H>Get connection details for an application's voice account</H>
+              <CodeBlock
+                title="shell"
+                code={'curl -s -X POST ' + api + '/webrtc/session \\\n  -H "Authorization: Bearer $BZ_TOKEN" -H "Content-Type: application/json" \\\n  -d \'{"voiceAccountId":"<uuid>"}\'\n# returns sip.wssUrl, sip.domain, sip.username, iceServers[] (time-limited TURN credentials), iceTransportPolicy'}
+              />
+              <CodeBlock
+                title="TypeScript (SIP.js in the browser)"
+                code={'const s = await (await fetch("/your-backend/webrtc-session")).json(); // your backend calls POST /v1/webrtc/session\nconst ua = new UserAgent({\n  uri: UserAgent.makeURI("sip:" + s.sip.username + "@" + s.sip.domain)!,\n  transportOptions: { server: s.sip.wssUrl },\n  authorizationUsername: s.sip.username,\n  authorizationPassword: sipPassword, // the voice account credential your backend stored\n  sessionDescriptionHandlerFactoryOptions: {\n    peerConnectionConfiguration: { iceServers: s.iceServers, iceTransportPolicy: s.iceTransportPolicy },\n  },\n});\nawait ua.start();'}
+              />
+              <Note tone="warn">
+                The SIP password is never returned by the session call. Mobile apps refuse the self-signed certificate of the server IP, so a trusted domain certificate (Domains &amp; SSL) is required for
+                them. Servers whose public IPv4 is not on a network interface (1:1 NAT) are not supported in this release.
+              </Note>
+              <H>If something fails</H>
+              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                <li>Registration refused (401/403): wrong password, endpoint not applied yet, or endpoint disabled.</li>
+                <li>WSS failed: the nginx WSS probe on the Status tab shows why; with the IP address the browser must have accepted the self-signed certificate first.</li>
+                <li>ICE failed or no audio: check the TURN probes, and that UDP/TCP 3478 reach this server from the client network.</li>
+                <li>Microphone blocked: allow it for this site in the browser's address bar.</li>
+              </ul>
+            </>
+          )}
+
+          {id === 'mobile' && (
+            <>
+              <H>The call lifecycle</H>
+              <Steps>
+                <li>A call reaches a voice account whose incoming mode is <strong>claim</strong>. The caller keeps ringing and a webhook <code>call.ringing</code> with a <code>ring</code> object is sent.</li>
+                <li>Your backend pushes to the employee's devices (Android FCM high priority, iOS PushKit VoIP).</li>
+                <li>The employee accepts: your backend calls <code>POST /v1/calls/{'{id}'}/answer</code>. Exactly one device wins; the others get <code>409 already_answered</code>.</li>
+                <li>The winner receives a one-time join token and TURN credentials, and places a SIP call to <code>bzjoin</code> over WSS with the header <code>X-BZ-Join</code>.</li>
+                <li>Events: call.incoming, call.ringing, call.claimed, call.ring_cancelled, call.answered, call.completed. Dedupe pushes on <code>callId</code> and webhooks on <code>eventId</code>.</li>
+              </Steps>
+              <H>Backend sketch (Node.js)</H>
+              <CodeBlock
+                title="webhook handler"
+                code={'app.post("/bz-webhook", async (req, res) => {\n  // 1. verify the signature (see "Verifying webhooks"), 2. dedupe on eventId\n  const ev = req.body;\n  if (ev.event === "call.ringing" && ev.data.ring) await pushToDevices(ev.data); // your FCM/APNs sender\n  if (ev.event === "call.ring_cancelled") await cancelPush(ev.data.call.id);\n  res.sendStatus(204);\n});\n\n// the employee accepted on a device:\nconst media = await bz.post("/calls/" + callId + "/answer", { voiceAccountId, deviceId });\n// send media (join.token, sip, iceServers) to that device over your own authenticated channel only'}
+              />
+              <H>Rules that matter</H>
+              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                <li>Never put the BetaZen client secret in a mobile app. Devices talk to your backend; your backend talks to BetaZen.</li>
+                <li>Android: data-only FCM message with high priority; show a full-screen incoming-call notification or a self-managed ConnectionService. Force-stopped apps get no push.</li>
+                <li>iOS: report the call to CallKit inside the PushKit callback before it returns, or iOS may stop delivering VoIP pushes. A VoIP push cannot cancel a call; use your own channel.</li>
+                <li>Missed pushes are normal: if nobody answers within the ring timeout the call falls back or ends as missed.</li>
+              </ul>
+              <Note>
+                A Flutter sample app and full instructions are in the repository (examples/flutter_calling and docs/MOBILE_CALLING_INTEGRATION.md). Live push delivery needs your own Firebase
+                project and Apple developer keys; until you add them, direct push stays unavailable and your backend sends the push.
               </Note>
             </>
           )}

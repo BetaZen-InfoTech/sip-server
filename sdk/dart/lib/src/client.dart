@@ -169,6 +169,27 @@ class BetaZenClient {
   Future<HangupCallResponse> hangupCall(String id, {String? reason, String? idempotencyKey}) async =>
       HangupCallResponse.fromJson(_obj(await request('POST', 'calls/${_id(id)}/hangup', body: {if (reason != null) 'reason': reason}, idempotencyKey: idempotencyKey)));
 
+  // Incoming-call pull-to-join: the answer carries a single-use join token and is never replayed.
+  Future<MediaSession> answerCall(String id, AnswerCallRequest input) async =>
+      MediaSession.fromJson(_obj(await request('POST', 'calls/${_id(id)}/answer', body: input.toJson())));
+  Future<RejectCallResponse> rejectCall(String id, {String? reason}) async =>
+      RejectCallResponse.fromJson(_obj(await request('POST', 'calls/${_id(id)}/reject', body: {if (reason != null) 'reason': reason})));
+  Future<MediaSession> rejoinCall(String id, RejoinCallRequest input) async =>
+      MediaSession.fromJson(_obj(await request('POST', 'calls/${_id(id)}/rejoin', body: input.toJson())));
+  Future<RingSession> getCallRing(String id) async => RingSession.fromJson(_obj(await request('GET', 'calls/${_id(id)}/ring')));
+  Future<WebrtcSession> createWebrtcSession(CreateWebrtcSessionRequest input) async =>
+      WebrtcSession.fromJson(_obj(await request('POST', 'webrtc/session', body: input.toJson())));
+
+  Future<RegisterDeviceResponse> registerDevice(RegisterDeviceRequest input, {String? idempotencyKey}) async =>
+      RegisterDeviceResponse.fromJson(_obj(await request('POST', 'devices/register', body: input.toJson(), idempotencyKey: idempotencyKey)));
+  Future<ListDevicesResponse> listDevices({int? limit, String? cursor, String? voiceAccountId, String? state}) async =>
+      ListDevicesResponse.fromJson(_obj(await request('GET', 'devices', query: {'limit': limit, 'cursor': cursor, 'voiceAccountId': voiceAccountId, 'state': state})));
+  Future<Device> getDevice(String id) async => Device.fromJson(_obj(await request('GET', 'devices/${_id(id)}')));
+  Future<Device> updateDeviceToken(String id, UpdateDeviceTokenRequest input) async =>
+      Device.fromJson(_obj(await request('POST', 'devices/${_id(id)}/token', body: input.toJson())));
+  Future<Device> revokeDevice(String id, {String? idempotencyKey}) async =>
+      Device.fromJson(_obj(await request('POST', 'devices/${_id(id)}/revoke', body: {}, idempotencyKey: idempotencyKey)));
+
   Future<UsageResponse> usage({String? from, String? to}) async =>
       UsageResponse.fromJson(_obj(await request('GET', 'usage', query: {'from': from, 'to': to})));
   Future<ChannelsUsage> channelsUsage() async => ChannelsUsage.fromJson(_obj(await request('GET', 'channels/usage')));

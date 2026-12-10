@@ -89,6 +89,9 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `call.created` | emitted | An outbound or internal call is created |
 | `call.ringing` | emitted | The call starts ringing |
 | `call.answered` | emitted | The call is answered |
+| `call.claimed` | emitted (0.7.0) | A device claimed a ringing call (`claim`: voiceAccountId, deviceId, joinExpiresAt; never the token) |
+| `call.ring_cancelled` | emitted (0.7.0) | Ringing stopped: `ring.reason` is `answered_elsewhere`, `caller_hangup`, `timeout`, `rejected` or `join_timeout`; `ring.fallback` is `sip` when the SIP phone is rung next |
+| `call.reconnecting`, `call.reconnected` | emitted (0.7.0) | The answering device lost its connection (`reconnect.deadline`), then rejoined |
 | `call.held`, `call.resumed` | emitted | A leg is put on hold or resumed (`legId` in `data`) |
 | `call.transferred` | emitted | A transfer completes |
 | `call.merged` | emitted | Two calls are merged (`mergedWith` only when both are yours) |
@@ -105,7 +108,11 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 
 `data` for call events is the app-safe call view: `id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata`. It never contains trunk names, SIP Call-IDs, channel or bridge ids, or another application's data. Events go only to the application that owns the call (inbound calls through a number allocated to it, calls from or to its voice accounts, and calls it originated). Each runtime event is published at most once (a deduplication key per call and event).
 
-A call handed over by the incoming-call flow continues in later phases: push notification and the native call screen (Phase 9). In 0.6.0 the flow ends at the webhook.
+### Incoming calls for devices (release 0.7.0)
+
+For a voice account in `claim` mode, `call.ringing` carries `data.ring = { mode: "claim", expiresAt, targetVoiceAccountId, answerPath }`. That is your signal to notify the employee's devices. `call.ringing` without `ring` keeps the 0.6 meaning (the callee's SIP phone is ringing).
+
+Order for a normal claimed call: `call.incoming` then `call.ringing` then `call.claimed` then `call.ring_cancelled` (`answered_elsewhere`, so other devices stop) then `call.answered` then later `call.completed`. A caller who hangs up while ringing gives `call.ring_cancelled` (`caller_hangup`) and `call.missed`. Final events carry `ring: { state, endCause }` when a ring session existed. Dedupe on `eventId`; on devices, dedupe pushes on `callId`. Envelope v1 and signature v1 are unchanged. Webhook endpoints created before 0.7.0 receive the four new events only after you subscribe them. Guide: [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md).
 
 ## Realtime stream
 

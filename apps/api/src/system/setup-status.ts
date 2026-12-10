@@ -1,5 +1,5 @@
 import type { AppContext } from '../app-context';
-import { ariStatus, managedServices, serviceStates, sshHardening, tlsCertInfo } from './system-info';
+import { ariStatus, managedServices, serviceStates, servedCertInfo, sshHardening, tlsCertInfo } from './system-info';
 
 /**
  * Setup Center checklist (UI-04). Every item is derived from evidence the API can observe right
@@ -48,7 +48,19 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     action: emailOtp ? undefined : 'Provide SMTP details (host, port, user, sender) so email OTP can replace the console token.',
   });
 
-  const tls = tlsCertInfo(ctx.config.BETAZEN_TLS_CERT_FILE, ctx.now());
+  // The certificate that is actually served. With an active domain, Let's Encrypt replaces the installer's self-signed
+  // file for the hostname, so the file would keep reporting "self-signed" although browsers see a trusted certificate.
+  const activeDomains = await ctx.store.col<{ _id: string; value: { adminHost?: string; staging?: boolean } }>('server_settings').findOne({ _id: 'domains.active' });
+  const activeHost = activeDomains?.value?.adminHost;
+  let tls = tlsCertInfo(ctx.config.BETAZEN_TLS_CERT_FILE, ctx.now());
+  let tlsSource = 'installer certificate file';
+  if (activeHost) {
+    const served = await servedCertInfo(activeHost, ctx.now());
+    if (served.present && !served.error) {
+      tls = served;
+      tlsSource = `served for ${activeHost}`;
+    }
+  }
   items.push({
     id: 'tls.certificate',
     group: 'security',
@@ -58,7 +70,7 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
       ? 'no certificate file found'
       : tls.error
         ? tls.error
-        : `${tls.selfSigned ? 'self-signed' : `issued by ${tls.issuer}`}, expires in ${tls.daysLeft} days`,
+        : `${tls.selfSigned ? 'self-signed' : `issued by ${tls.issuer}`}, expires in ${tls.daysLeft} days (${tlsSource})`,
     action: tls.selfSigned ? 'Point a domain at this server; a trusted certificate is issued once DNS is verified.' : undefined,
   });
 
@@ -146,6 +158,31 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     status: live.length ? 'done' : apps.length ? 'warning' : 'action_required',
     evidence: apps.length ? apps.map((a) => `${a.name} (${a.kind}): ${a.status}`).join(', ') : 'no applications registered',
     action: live.length ? undefined : 'Open Applications, register your app, create a credential, test the webhook and activate it.',
+  });
+
+  // WebRTC (WSS signalling + TURN): done only when installed, enabled and every real probe passed.
+  const rtc = await ctx.rtc.status();
+  const probes = [rtc.probes.stun, rtc.probes.turnAllocate, rtc.probes.asteriskWs, rtc.probes.nginxWss];
+  const probed = rtc.probes.at !== null;
+  const failedProbes = probes.filter((p) => p.ok === false).length;
+  const allOk = probed && probes.every((p) => p.ok === true);
+  items.push({
+    id: 'telephony.webrtc',
+    group: 'telephony',
+    title: 'WebRTC calling (WSS + TURN)',
+    status: rtc.natUnsupported ? 'not_available' : !rtc.installed ? 'action_required' : !rtc.enabled ? 'warning' : allOk ? 'done' : 'warning',
+    evidence: rtc.natUnsupported
+      ? 'not supported on this server: its public IPv4 address is not on a network interface (1:1 NAT)'
+      : !rtc.installed
+        ? 'WebRTC is not installed (re-run the installer)'
+        : !rtc.enabled
+          ? 'installed but disabled'
+          : !probed
+            ? `installed; checks have not been run (${rtc.asterisk.webrtcEndpoints} WebRTC endpoint(s))`
+            : allOk
+              ? `all 4 checks passed (${rtc.probes.at}); ${rtc.asterisk.webrtcEndpoints} WebRTC endpoint(s)`
+              : `${failedProbes} of 4 checks failed (${rtc.probes.at})`,
+    action: rtc.natUnsupported ? undefined : !rtc.installed ? 'Re-run the installer: it installs coturn and the WSS route.' : !rtc.enabled ? 'Enable WebRTC under WebRTC & Devices.' : allOk ? undefined : 'Open WebRTC & Devices and run the checks.',
   });
 
   // Later phases: reported honestly as not yet available in this release.

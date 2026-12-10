@@ -2,6 +2,19 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.7.0] - Unreleased (Phase 9, not yet deployed or live-tested)
+
+### Added
+- **WebRTC media.** coturn (time-limited credentials, relaying to private/loopback ranges refused), an nginx WSS proxy to Asterisk, a PJSIP WSS transport and WebRTC endpoints, and a join extension. Installer stages s118 and s145; helper commands `turn-apply` and `turn-status`.
+- **Incoming-call ring sessions.** One claim wins (`already_answered` for the others), reject, rejoin after a drop, timeout to missed call, optional SIP fallback. Migration `0007_webrtc_ring` adds `ring_sessions`, `devices` and the `rtc.settings` seed.
+- **Device registry and push.** Devices per voice account; FCM and APNs credential management in the vault. Real delivery stays BLOCKED until FCM/APNs credentials exist.
+- **New /v1 routes:** `webrtc/session`, `devices/*`, `calls/:id/answer|reject|rejoin|ring`; scopes `webrtc:session` and `devices:write`; events `call.claimed`, `call.ring_cancelled`, `call.reconnecting`, `call.reconnected`. SDKs regenerated.
+- **Admin panel:** "WebRTC & Devices" page (status and probes, devices, ring sessions, browser softphone), incoming-call policy, push tab.
+- **Flutter sample** `examples/flutter_calling` (analyze and unit tests only; APK and iOS builds not done).
+
+### Not verified
+- coturn, nginx WSS and Asterisk `webrtc=yes` on a real server; the hangup-cause based reconnect decision on real Asterisk; real push delivery.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

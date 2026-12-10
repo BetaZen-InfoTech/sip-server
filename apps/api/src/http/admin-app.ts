@@ -11,6 +11,8 @@ import { AuthController } from './auth.controller';
 import { DomainsController } from './domains.controller';
 import { EventsController } from './events.controller';
 import { OperationsController } from './operations.controller';
+import { RingAdminController } from './ring.controller';
+import { RtcAdminController, PushAdminController } from './rtc.controller';
 import { SipController } from './sip.controller';
 import { TenancyController } from './tenancy.controller';
 import {
@@ -32,7 +34,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, RtcAdminController, PushAdminController, RingAdminController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }

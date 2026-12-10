@@ -38,10 +38,24 @@ const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex
  */
 export function redactResponse(body: unknown): { body: unknown; redacted: boolean } {
   if (body && typeof body === 'object') {
-    const sip = (body as { sip?: { password?: unknown } }).sip;
+    let out = body as Record<string, unknown>;
+    let redacted = false;
+    const sip = out.sip as { password?: unknown } | undefined;
     if (sip && typeof sip === 'object' && typeof sip.password === 'string') {
-      return { body: { ...(body as object), sip: { ...sip, password: null } }, redacted: true };
+      out = { ...out, sip: { ...sip, password: null } };
+      redacted = true;
     }
+    // Defense in depth (Phase 9): the routes that return a join token or TURN credentials are not idempotent, but if one ever is, those never reach the database.
+    const join = out.join as { token?: unknown } | undefined;
+    if (join && typeof join === 'object' && typeof join.token === 'string') {
+      out = { ...out, join: { ...join, token: null } };
+      redacted = true;
+    }
+    if (Array.isArray(out.iceServers)) {
+      out = { ...out, iceServers: (out.iceServers as Array<Record<string, unknown>>).map((s) => (s && typeof s === 'object' && 'credential' in s ? { ...s, credential: null, username: null } : s)) };
+      redacted = true;
+    }
+    if (redacted) return { body: out, redacted: true };
   }
   return { body, redacted: false };
 }

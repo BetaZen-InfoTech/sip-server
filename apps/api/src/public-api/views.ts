@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import { PolicyError } from '../apps/policy.service';
 import { TenancyError } from '../apps/tenancy.service';
 import { UsageError } from '../apps/usage.service';
+import { RtcError } from '../rtc/contracts';
 import { ApiError } from '../http/http-support';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -16,6 +17,7 @@ export function uuidParam(id: string): string {
 export function toApiError(err: unknown): never {
   if (err instanceof TenancyError) throw new ApiError(err.status, err.code, err.message, err.extra);
   if (err instanceof PolicyError) throw new ApiError(err.code === 'not_found' ? 404 : 422, err.code === 'not_found' ? 'not_found' : 'validation_failed', err.message, err.fields.length ? { fields: err.fields } : {});
+  if (err instanceof RtcError) throw new ApiError(err.status, err.code, err.message, err.extra);
   if (err instanceof UsageError) throw new ApiError(422, 'validation_failed', err.message);
   throw err;
 }

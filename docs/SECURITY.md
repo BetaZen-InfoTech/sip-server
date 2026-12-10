@@ -171,6 +171,19 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
 - **Owner changes** (tenants, voice accounts, policy, number allocation, auto-apply, secret rotation) need a fresh verification (step-up) except disabling, releasing, ending an overlap and replaying; all are audited with actor `owner`, `application` or `system`.
 - **Known limits.** Request, webhook and stream counters can lose up to 10 s on a crash (call counters are exact). Recordings are still not encrypted at rest (Phase 12). Answer/reject, WebRTC and push (Phase 9) are not implemented, so nothing in this section covers them.
 
+## 8d. WebRTC, TURN, devices and push (Phase 9, release 0.7.0)
+
+Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md](TESTING.md); the live checks listed there have not been run, so nothing here is VERIFIED.
+
+- **TURN is not an open relay (ADR-30).** coturn listens only on the server's public IPv4, denies every peer address (`denied-peer-ip` for all of IPv4 and IPv6, then explicit private, loopback, link-local, CGNAT and multicast ranges) and allows only this server's own public IPv4. An nftables output rule (`meta skuid turnserver`) lets relayed traffic reach only Asterisk's RTP ports; everything else from relay ports is dropped. The relay port range is not opened in ufw. Quotas: 4 allocations per credential, bandwidth cap, 1 hour maximum allocation. coturn is never started without those egress rules (systemd `Requires`).
+- **Time-limited TURN credentials.** `username = <expiry>:<tag>`, `credential = base64(HMAC-SHA1(secret, username))`. The shared secret is in `runtime.env` (root:betazen-api 0640, ADR-31) and rotates with `install.sh --rotate-turn-secret`.
+- **ARI stays private.** nginx proxies exactly `/rtc/ws` to Asterisk's WebSocket path; the ARI path is never proxied. Port 8088 stays on 127.0.0.1.
+- **Join token.** 32 random bytes, stored as SHA-256, single use, bound to the claimed voice account and call, valid for the join timeout. Ten failed joins per account in five minutes cause an immediate refusal (audited once per window). The idempotency store never keeps join tokens or TURN credentials.
+- **Claim integrity.** Every state change is one conditional update, so a claim racing a timeout, a cancel or another claim has exactly one winner. Foreign voice accounts, devices of other applications and revoked devices cannot claim.
+- **Devices and push.** Push tokens are stored in the SecretVault with an HMAC fingerprint for uniqueness; only the last 6 characters are shown. Revocation deletes the token at once. Push payloads carry ids only. FCM service-account JSON and the APNs `.p8` key are stored in the vault per application, set, replaced and removed only with step-up, and are never returned.
+- **Microphone in the panel.** The panel's `Permissions-Policy` allows the microphone for its own origin only; CSP `connect-src` allows `wss://` to its own host. The softphone password is never stored and is cleared on disconnect.
+- **Known limits.** Behind WSS, Asterisk sees 127.0.0.1 for every client (ADR-29). Direct push is untested against the real FCM and APNs services. Recordings are still not encrypted at rest.
+
 ## 9. Tests
 
 | Area | Test file |

@@ -130,6 +130,8 @@ async function signIn(page: Page, secret: string, second: { recoveryCode?: strin
 
 /** Opens a page from the navigation; on phones the sidebar is behind the menu button. */
 async function openPage(page: Page, name: string) {
+  // After a reload the shell may not be rendered yet; deciding on the menu button before then skips opening it.
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
   const menu = page.getByRole('button', { name: 'Menu' });
   if (await menu.isVisible()) await menu.click();
   await page.getByRole('navigation').first().getByRole('link', { name, exact: true }).click();
@@ -613,6 +615,175 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('Applications: incoming-call policy validates and saves; voice account WebRTC and claim mode show as badges; push form rejects bad keys', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const canAge = !REMOTE || !!process.env.E2E_AGE_MFA_CMD;
+    if (canAge) await ageMfa();
+    let expectDialog = canAge;
+    const stepUp = async () => {
+      await stepUpIfAsked(page, secret, expectDialog);
+      expectDialog = false;
+    };
+
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Policy & quotas' }).click();
+    await expect(page.getByTestId('ring-policy')).toBeVisible();
+    // Client-side validation of the ring fields: nothing is sent.
+    await page.getByLabel('Ring timeout (seconds)').fill('5');
+    await page.getByLabel('Join timeout (seconds)').fill('abc');
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await expect(page.getByText('Whole number of seconds from 10 to 120.')).toBeVisible();
+    await expect(page.getByText('Whole number of seconds from 5 to 60.')).toBeVisible();
+    await page.getByLabel('Ring timeout (seconds)').fill('40');
+    await page.getByLabel('Join timeout (seconds)').fill('25');
+    await page.getByLabel('Reconnect window (seconds)').fill('45');
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await stepUp();
+    await expect(page.getByTestId('policy-saved')).toBeVisible();
+    await page.reload();
+    await openApp(page, 'Bizenly e2e');
+    await page.getByRole('tab', { name: 'Policy & quotas' }).click();
+    await expect(page.getByLabel('Ring timeout (seconds)')).toHaveValue('40');
+    await expect(page.getByLabel('Reconnect window (seconds)')).toHaveValue('45');
+    // Direct push without stored credentials is flagged before saving.
+    await page.getByLabel('Direct push from this server').check();
+    await expect(page.getByTestId('direct-push-warning')).toBeVisible();
+    await page.getByLabel('Direct push from this server').uncheck();
+
+    // Voice account: WebRTC and claim mode through the edit form.
+    await page.getByRole('tab', { name: 'Voice accounts' }).click();
+    await expect(page.getByTestId('voice-account-table')).toBeVisible();
+    await page.getByTestId('voice-account-table').getByRole('button', { name: 'Edit' }).first().click();
+    const form = page.getByTestId('voice-account-edit');
+    await form.getByLabel('WebRTC (browser or mobile app').check();
+    await form.getByLabel('Incoming call mode').selectOption('claim');
+    await form.getByRole('button', { name: 'Save changes' }).click();
+    await stepUp();
+    await expect(page.getByTestId('voice-account-table')).toContainText('WebRTC');
+    await expect(page.getByTestId('voice-account-table')).toContainText('incoming: claim');
+    // No webhook subscribes to call.ringing and direct push is off, so the panel warns the account would ring nowhere.
+    await expect(page.getByTestId('voice-account-table')).toContainText('no ring notification route');
+
+    // Push tab: nothing is stored here; invalid keys are refused in the browser.
+    await page.getByRole('tab', { name: 'Push' }).click();
+    await expect(page.getByTestId('app-push')).toBeVisible();
+    await expect(page.getByTestId('push-test-empty')).toBeVisible();
+    await page.getByLabel('Service-account JSON').fill('this is not json');
+    await page.getByRole('button', { name: 'Save Firebase key' }).click();
+    await expect(page.getByText('This is not valid JSON.')).toBeVisible();
+    await page.getByLabel('Service-account JSON').fill('{"type":"service_account","project_id":"p","client_email":"a@b.c","private_key":"nope"}');
+    await page.getByRole('button', { name: 'Save Firebase key' }).click();
+    await expect(page.getByText('The JSON has no private_key.')).toBeVisible();
+    await page.getByLabel('APNs key ID').fill('short');
+    await page.getByRole('button', { name: 'Save APNs key' }).click();
+    await expect(page.getByText('Exactly 10 capital letters or digits.').first()).toBeVisible();
+    await expect(page.getByText('Paste the .p8 key including the BEGIN/END PRIVATE KEY lines.')).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on the Push tab').toBeLessThanOrEqual(1);
+    expect(problems).toEqual([]);
+  });
+
+  test('WebRTC & Devices: honest status, settings validation, apply needs confirmation and step-up, empty lists, unavailable softphone', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'changes settings; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const canAge = !REMOTE || !!process.env.E2E_AGE_MFA_CMD;
+    if (canAge) await ageMfa();
+
+    await openPage(page, 'WebRTC & Devices');
+    await expect(page.getByRole('heading', { name: 'WebRTC & Devices', level: 1 })).toBeVisible();
+    await expect(page.getByTestId('rtc-status')).toBeVisible();
+    // The local harness has no TURN relay installed: the page must say so instead of showing fake success.
+    if (!REMOTE) {
+      await expect(page.getByTestId('rtc-not-installed')).toBeVisible();
+      await expect(page.getByTestId('rtc-status')).toContainText('not installed');
+    }
+
+    // Settings: the credential lifetime is validated before anything is sent.
+    await page.getByLabel('Credential lifetime (seconds)').fill('10');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByText('Whole number of seconds from 900 to 86400.')).toBeVisible();
+    await page.getByLabel('Credential lifetime (seconds)').fill('7200');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByTestId('rtc-settings-saved')).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel('Credential lifetime (seconds)')).toHaveValue('7200');
+
+    // Apply: range validation, then a declined confirmation sends nothing, then the confirmed request asks for step-up.
+    await page.getByLabel('Relay port range start').fill('12000');
+    await page.getByLabel('Relay port range end').fill('12200');
+    await page.getByRole('button', { name: 'Apply TURN settings' }).click();
+    await expect(page.getByText('The relay range must not overlap the RTP range 10000-20000.')).toBeVisible();
+    await page.getByLabel('Relay port range start').fill('49152');
+    await page.getByLabel('Relay port range end').fill('49999');
+    let applyRequests = 0;
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/admin/v1/rtc/apply') applyRequests++;
+    });
+    page.once('dialog', (d) => void d.dismiss());
+    await page.getByRole('button', { name: 'Apply TURN settings' }).click();
+    await page.waitForTimeout(500);
+    expect(applyRequests).toBe(0);
+    if (canAge) {
+      page.once('dialog', (d) => void d.accept());
+      await page.getByRole('button', { name: 'Apply TURN settings' }).click();
+      await stepUpIfAsked(page, secret, true);
+      // Where nothing is installed the server answers with a clear error instead of a job; either way the outcome is visible.
+      await expect(page.getByTestId('rtc-apply-started').or(page.getByTestId('rtc-apply').getByRole('alert'))).toBeVisible();
+    }
+
+    // Probes list names every check even before the first run.
+    await expect(page.getByTestId('probe-stun')).toBeVisible();
+    await expect(page.getByTestId('probe-nginxWss')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Devices' }).click();
+    await expect(page.getByTestId('rtc-devices')).toBeVisible();
+    await expect(page.getByTestId('devices-empty').or(page.getByTestId('device-table'))).toBeVisible();
+    await page.getByRole('tab', { name: 'Ring sessions' }).click();
+    await expect(page.getByTestId('rtc-ring')).toBeVisible();
+    await expect(page.getByTestId('ring-empty').or(page.getByTestId('ring-table'))).toBeVisible();
+    await page.getByRole('tab', { name: 'Softphone (test)' }).click();
+    if (!REMOTE) await expect(page.getByTestId('softphone-unavailable')).toContainText('not installed');
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, 'horizontal overflow on WebRTC & Devices').toBeLessThanOrEqual(1);
+    // Applying TURN settings where nothing is installed is answered with an honest 503; that is the outcome asserted above.
+    expect(problems.filter((p) => !/^HTTP 503 POST \/admin\/v1\/rtc\/apply$/.test(p) && !/status of 503/.test(p))).toEqual([]);
+  });
+
+  test('WebRTC & Devices: browser softphone registers, echo call carries audio, forced relay uses a relay path', async ({ page, browserName }) => {
+    test.skip(!process.env.E2E_RTC_ENDPOINT_ID || !process.env.E2E_RTC_PASSWORD, 'needs a server with WebRTC installed: set E2E_BASE_URL, E2E_RTC_ENDPOINT_ID and E2E_RTC_PASSWORD');
+    test.skip(browserName !== 'chromium', 'Firefox and WebKit cannot supply a synthetic microphone in Playwright; verified by hand on those browsers');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'WebRTC & Devices');
+    await page.getByRole('tab', { name: 'Softphone (test)' }).click();
+    const connect = async (relay: boolean) => {
+      await page.getByLabel('WebRTC endpoint').selectOption(process.env.E2E_RTC_ENDPOINT_ID!);
+      await page.getByLabel('Endpoint password').fill(process.env.E2E_RTC_PASSWORD!);
+      if (relay) await page.getByLabel('Force TURN relay').check();
+      await page.getByRole('button', { name: 'Connect & register' }).click();
+      await expect(page.getByTestId('rtc-softphone').getByText('registered', { exact: true })).toBeVisible({ timeout: 20_000 });
+      await page.getByRole('button', { name: 'Call echo test (600)' }).click();
+      await expect(page.getByTestId('softphone-stats')).toBeVisible({ timeout: 20_000 });
+      // Audio flows both ways: the received counter leaves zero.
+      await expect(page.getByTestId('softphone-stats').locator('div', { hasText: /^Received/ }).first()).not.toHaveText(/^Received0 B$/, { timeout: 20_000 });
+    };
+    await connect(false);
+    await page.getByRole('button', { name: 'Hang up' }).click();
+    await page.getByRole('button', { name: 'Disconnect' }).click();
+    await connect(true);
+    await expect(page.getByTestId('softphone-stats')).toContainText('relay');
+    await page.getByRole('button', { name: 'Hang up' }).click();
+    await page.getByRole('button', { name: 'Disconnect' }).click();
+    expect(problems).toEqual([]);
+  });
+
   test('Applications: webhook secret rotation with overlap, then ending the overlap', async ({ page }) => {
     test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
     const problems = watchConsole(page);
@@ -796,7 +967,7 @@ test.describe.serial('owner admin panel', () => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Applications', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

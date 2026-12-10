@@ -11,6 +11,8 @@ import { ApiError, ApiExceptionFilter, RateLimiter, requestIdMiddleware, securit
 import { APP_CONTEXT } from '../http/tokens';
 import { AppTokenGuard, APP_LIMITER, PUBLIC_OPTIONS, RequireScope, Route, type PublicOptions, type PublicRequest } from './guard';
 import { buildOpenApi } from './openapi';
+import { RingPublicController } from './ring.controller';
+import { RtcPublicController } from './rtc.controller';
 import { V1Controller } from './v1.controller';
 
 export { AppTokenGuard, RequireScope };
@@ -104,6 +106,7 @@ export class PublicController {
         requestsPerMinute: p.requestsPerMinute,
         allowOutbound: p.allowOutbound,
         allowedPrefixes: p.allowedPrefixes,
+        ring: p.ring,
       },
     };
   }
@@ -131,7 +134,7 @@ class PublicModule {
   static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController, V1Controller],
+      controllers: [PublicController, V1Controller, RtcPublicController, RingPublicController],
       providers: [
         { provide: APP_CONTEXT, useValue: ctx },
         { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },

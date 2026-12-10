@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type ApplicationDetail, type AppPolicy, type ExtensionRangeRow, type ProvisioningSettings, type UsageReport } from '../../api';
+import { api, type ApplicationDetail, type AppPolicy, type ExtensionRangeRow, type ProvisioningSettings, type PushStatusView, type UsageReport } from '../../api';
 import { useStepUp } from '../../StepUp';
 import { Badge, ErrorNote, Field, Loading, LoadFailed, SubmitButton } from '../../ui';
 import { useAction, useResource } from './hooks';
@@ -15,6 +15,14 @@ interface Form {
   allowedPrefixes: string;
   rangeFrom: string;
   rangeTo: string;
+  ringEnabled: boolean;
+  ringTimeout: string;
+  joinTimeout: string;
+  reconnect: string;
+  fallback: 'none' | 'sip';
+  directPush: boolean;
+  pushTargets: 'voice_account' | 'tenant';
+  maxDevices: string;
 }
 
 function toForm(p: AppPolicy): Form {
@@ -27,6 +35,14 @@ function toForm(p: AppPolicy): Form {
     allowedPrefixes: p.allowedPrefixes.join(', '),
     rangeFrom: p.extensionRange ? String(p.extensionRange.from) : '',
     rangeTo: p.extensionRange ? String(p.extensionRange.to) : '',
+    ringEnabled: p.ring?.enabled ?? true,
+    ringTimeout: String(p.ring?.ringTimeoutSec ?? 30),
+    joinTimeout: String(p.ring?.joinTimeoutSec ?? 20),
+    reconnect: String(p.ring?.reconnectSec ?? 30),
+    fallback: p.ring?.fallback ?? 'none',
+    directPush: p.ring?.directPush ?? false,
+    pushTargets: p.ring?.pushTargets ?? 'voice_account',
+    maxDevices: String(p.ring?.maxDevicesPerVoiceAccount ?? 5),
   };
 }
 
@@ -49,6 +65,10 @@ export function validatePolicy(f: Form): Record<string, string> {
     else if (Number(f.rangeFrom) > Number(f.rangeTo)) e.range = 'The first extension must not be above the last.';
     else if (Number(f.rangeTo) - Number(f.rangeFrom) + 1 > 10000) e.range = 'A range holds at most 10000 extensions.';
   }
+  if (!intIn(f.ringTimeout, 10, 120)) e.ringTimeout = 'Whole number of seconds from 10 to 120.';
+  if (!intIn(f.joinTimeout, 5, 60)) e.joinTimeout = 'Whole number of seconds from 5 to 60.';
+  if (!intIn(f.reconnect, 0, 120)) e.reconnect = 'Whole number of seconds from 0 to 120 (0 = no reconnection).';
+  if (!intIn(f.maxDevices, 1, 20)) e.maxDevices = 'Whole number from 1 to 20.';
   return e;
 }
 
@@ -57,6 +77,8 @@ export function Policy({ app }: { app: ApplicationDetail }) {
   const policy = useResource(async () => (await api<{ policy: AppPolicy }>('GET', `/applications/${app.id}/policy`)).policy, [app.id]);
   const ranges = useResource(async () => (await api<{ ranges?: ExtensionRangeRow[] } | ExtensionRangeRow[]>('GET', '/policies/extension-ranges')) as unknown, [app.id]);
   const usage = useResource(() => api<UsageReport>('GET', `/applications/${app.id}/usage`), [app.id]);
+  const push = useResource(() => api<PushStatusView>('GET', `/applications/${app.id}/push`), [app.id]);
+  const pushCreds = !!(push.data?.fcm?.configured || push.data?.apns?.configured);
   const { busy, error: actionError, run } = useAction();
   const [form, setForm] = useState<Form | null>(null);
   const [touched, setTouched] = useState(false);
@@ -103,6 +125,16 @@ export function Policy({ app }: { app: ApplicationDetail }) {
           allowOutbound: form!.allowOutbound,
           allowedPrefixes: form!.allowedPrefixes.split(',').map((s) => s.trim()).filter(Boolean),
           extensionRange: form!.rangeFrom ? { from: Number(form!.rangeFrom), to: Number(form!.rangeTo) } : null,
+          ring: {
+            enabled: form!.ringEnabled,
+            ringTimeoutSec: Number(form!.ringTimeout),
+            joinTimeoutSec: Number(form!.joinTimeout),
+            reconnectSec: Number(form!.reconnect),
+            fallback: form!.fallback,
+            directPush: form!.directPush,
+            pushTargets: form!.pushTargets,
+            maxDevicesPerVoiceAccount: Number(form!.maxDevices),
+          },
         }),
       );
       setSaved(true);
@@ -112,6 +144,7 @@ export function Policy({ app }: { app: ApplicationDetail }) {
   }
 
   const live = usage.data?.live;
+  const noPush = form.directPush && !pushCreds;
   const show = (k: keyof Form | 'range') => (touched && errors[k] ? <span className="text-xs text-rose-700">{errors[k]}</span> : null);
 
   return (
@@ -171,6 +204,55 @@ export function Policy({ app }: { app: ApplicationDetail }) {
               {others.length > 0 && ` Taken: ${others.map((r) => `${r.appName ?? 'other app'} ${r.from}-${r.to}`).join(', ')}.`}
               {ranges.error != null && ' (Could not load the other ranges; the server still checks the overlap.)'}
             </p>
+          </fieldset>
+          <fieldset className="mb-4 rounded-lg border border-slate-200 p-4" data-testid="ring-policy">
+            <legend className="px-1 text-sm font-medium">Incoming calls (ring and answer)</legend>
+            <p className="mb-3 text-xs text-slate-500">
+              Applies to voice accounts whose incoming mode is "claim": the caller keeps ringing while the application notifies its devices; the first device to answer gets the call.
+            </p>
+            <label className="mb-3 flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={form.ringEnabled} onChange={(e) => set({ ringEnabled: e.target.checked })} />
+              Enable ring sessions for this application
+            </label>
+            <div className="grid grid-cols-1 gap-x-4 md:grid-cols-2">
+              <Field label="Ring timeout (seconds)" hint="10 to 120. How long devices may ring.">
+                <input className="input" inputMode="numeric" value={form.ringTimeout} onChange={(e) => set({ ringTimeout: e.target.value })} />
+                {show('ringTimeout')}
+              </Field>
+              <Field label="Join timeout (seconds)" hint="5 to 60. Time from accept until the device must have connected.">
+                <input className="input" inputMode="numeric" value={form.joinTimeout} onChange={(e) => set({ joinTimeout: e.target.value })} />
+                {show('joinTimeout')}
+              </Field>
+              <Field label="Reconnect window (seconds)" hint="0 to 120. How long a call waits for a dropped device to rejoin; 0 ends the call at once.">
+                <input className="input" inputMode="numeric" value={form.reconnect} onChange={(e) => set({ reconnect: e.target.value })} />
+                {show('reconnect')}
+              </Field>
+              <Field label="Maximum devices per voice account" hint="1 to 20.">
+                <input className="input" inputMode="numeric" value={form.maxDevices} onChange={(e) => set({ maxDevices: e.target.value })} />
+                {show('maxDevices')}
+              </Field>
+              <Field label="When nobody answers">
+                <select className="input" value={form.fallback} onChange={(e) => set({ fallback: e.target.value as 'none' | 'sip' })}>
+                  <option value="none">End the call as missed</option>
+                  <option value="sip">Ring the voice account's SIP phone</option>
+                </select>
+              </Field>
+              <Field label="Direct push goes to">
+                <select className="input" value={form.pushTargets} onChange={(e) => set({ pushTargets: e.target.value as 'voice_account' | 'tenant' })}>
+                  <option value="voice_account">Devices of the called voice account</option>
+                  <option value="tenant">Devices of every voice account in the tenant</option>
+                </select>
+              </Field>
+            </div>
+            <label className="mb-2 flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={form.directPush} onChange={(e) => set({ directPush: e.target.checked })} />
+              Direct push from this server (needs push credentials)
+            </label>
+            {noPush && (
+              <p className="text-xs text-amber-800" data-testid="direct-push-warning">
+                No push credentials are stored for this application, so the server will refuse to save this. Add them on the Push tab first.
+              </p>
+            )}
           </fieldset>
           <SubmitButton busy={busy} className="btn btn-primary">
             Save policy

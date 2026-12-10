@@ -76,6 +76,27 @@ describe('privileged agent (ADR-12)', () => {
       expect(() => helperSteps('asterisk.apply', params({ sha256: { pjsip: 'abc', dialplan: sha(files.dialplan) } }), files)).toThrow();
     });
 
+    it('rtc operations map to fixed turn-apply / turn-status argv and validate the relay range', () => {
+      expect(helperSteps('rtc.apply', { enabled: true, relayMin: 49152, relayMax: 49999 })).toEqual([{ argv: ['turn-apply', 'enabled', '49152', '49999'] }]);
+      expect(helperSteps('rtc.apply', { enabled: false, relayMin: 30000, relayMax: 30099 })).toEqual([{ argv: ['turn-apply', 'disabled', '30000', '30099'] }]);
+      expect(helperSteps('rtc.status', {})).toEqual([{ argv: ['turn-status'] }]);
+      for (const bad of [
+        { enabled: true, relayMin: 10000, relayMax: 10200 }, // RTP range
+        { enabled: true, relayMin: 5000, relayMax: 5200 }, // covers SIP 5060
+        { enabled: true, relayMin: 8000, relayMax: 8100 }, // covers ARI 8088
+        { enabled: true, relayMin: 500, relayMax: 700 },
+        { enabled: true, relayMin: 40000, relayMax: 40050 },
+        { enabled: true, relayMin: 40000.5, relayMax: 41000 },
+        { enabled: 'yes', relayMin: 49152, relayMax: 49999 },
+        { enabled: true, relayMin: 49152, relayMax: 49999, extra: 1 },
+        { enabled: true, relayMin: 49152 },
+      ]) {
+        expect(() => helperSteps('rtc.apply', bad)).toThrow();
+      }
+      expect(() => helperSteps('rtc.status', { x: 1 })).toThrow();
+      expect(() => helperSteps('rtc.apply', { enabled: true, relayMin: 49152, relayMax: 49999 }, { pjsip: 'x' })).not.toThrow(); // a payload is simply ignored here; job.start refuses it
+    });
+
     it('other operations never need a payload; asterisk.status takes no parameters', () => {
       expect(helperSteps('tls.status', {})).toEqual([{ argv: ['tls-status'] }]);
       expect(helperSteps('asterisk.status', {})).toEqual([{ argv: ['asterisk-status'] }]);

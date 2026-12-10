@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { DomainService } from '../domains/domain.service';
 import { isDuplicateKey, type Store, type Tx } from '../database/mongo';
 import type { JobDoc } from '../jobs/job.service';
+import type { PushSender, RtcProvider } from '../rtc/contracts';
+import type { DeviceService } from '../rtc/device.service';
 import type { AuditLog } from '../security/audit-log';
 import { CODECS, e164 } from '../telephony/sip-model';
 import { SipError, type ConfigVersionDoc, type DidDoc, type EndpointDoc, type SipService } from '../telephony/sip.service';
@@ -61,6 +63,8 @@ export interface VoiceAccountDoc {
   external_ref: string | null;
   display_name: string;
   desired_enabled: boolean;
+  /** Phase 9: how an incoming call reaches this account. `sip` (default) rings its SIP contacts; `claim` offers the call to the application's devices. */
+  incoming_mode?: 'sip' | 'claim';
   /** Who last disabled the account: an application may not undo an owner's disable. */
   disabled_by?: 'owner' | 'application' | null;
   state: VoiceAccountState;
@@ -107,6 +111,9 @@ export const CreateVoiceAccountInput = z
     allowedPrefixes: z.array(prefix).max(20).optional(),
     codecs: z.array(z.enum(CODECS)).min(1).max(4).optional(),
     maxContacts: z.number().int().min(1).max(3).optional(),
+    /** Browser/app endpoint (WebRTC over WSS). */
+    webrtc: z.boolean().optional(),
+    incomingMode: z.enum(['sip', 'claim']).optional(),
   })
   .strict();
 export type CreateVoiceAccountInput = z.infer<typeof CreateVoiceAccountInput>;
@@ -115,6 +122,8 @@ export const UpdateVoiceAccountInput = z
   .object({
     displayName: z.string().trim().regex(DISPLAY_RE, 'letters, digits, spaces and . , ( ) @ & \' + - only (max 40)').optional(),
     externalRef: ExternalRef.nullable().optional(),
+    webrtc: z.boolean().optional(),
+    incomingMode: z.enum(['sip', 'claim']).optional(),
   })
   .strict();
 
@@ -130,7 +139,7 @@ export function tenantView(t: TenantDoc, usability: TenantUsability) {
   return { id: t._id, name: t.name, externalRef: t.external_ref, agencyId: t.agency_id, status: t.status, usable: usability === 'ok' };
 }
 
-export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'username' | 'extension' | 'outbound_did' | 'allowed_prefixes' | 'outbound_trunk_id'>) {
+export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'username' | 'extension' | 'outbound_did' | 'allowed_prefixes' | 'outbound_trunk_id'> & { webrtc?: boolean }) {
   return {
     id: v._id,
     tenantId: v.tenant_id,
@@ -140,6 +149,8 @@ export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'user
     credentialsPending: v.credentials_pending,
     enabled: v.desired_enabled,
     sip: { username: ep.username, extension: ep.extension },
+    webrtc: ep.webrtc === true,
+    incomingMode: v.incoming_mode ?? ('sip' as 'sip' | 'claim'),
     outbound: ep.outbound_trunk_id && ep.outbound_did ? { callerId: ep.outbound_did, allowedPrefixes: ep.allowed_prefixes } : null,
     createdBy: v.created_by,
     createdAt: iso(v.created_at)!,
@@ -187,6 +198,17 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
 
   useProvisioning(p: { touch(): void }) {
     this.provisioning = p;
+  }
+
+  private rtc: RtcProvider | null = null;
+  private devices: Pick<DeviceService, 'revokeForVoiceAccount' | 'removeAllForApp'> | null = null;
+  private push: Pick<PushSender, 'removeForApp'> | null = null;
+
+  /** Phase 9 collaborators (set once while the application context is built). */
+  useRtc(h: { rtc?: RtcProvider; devices?: Pick<DeviceService, 'revokeForVoiceAccount' | 'removeAllForApp'>; push?: Pick<PushSender, 'removeForApp'> }) {
+    if (h.rtc) this.rtc = h.rtc;
+    if (h.devices) this.devices = h.devices;
+    if (h.push) this.push = h.push;
   }
 
   private tenants() {
@@ -354,7 +376,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   // ------------------------------------------------------------------------ voice accounts
 
   /** Connection details shown with a new account: the enabled `sip` host, or the server's public IPv4. */
-  async connectionDetails(): Promise<{ domain: string | null; port: number; transports: string[] }> {
+  async connectionDetails(webrtc = false): Promise<{ domain: string | null; port: number; transports: string[]; wssUrl: string | null }> {
     const host = await this.store.col<{ role: string; fqdn: string; enabled: boolean }>('domain_hosts').findOne({ role: 'sip', enabled: true });
     let domain: string | null = host?.fqdn ?? null;
     if (!domain && this.domains) {
@@ -364,7 +386,15 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
         domain = null;
       }
     }
-    return { domain, port: 5060, transports: ['udp', 'tcp'] };
+    let wssUrl: string | null = null;
+    if (webrtc && this.rtc) {
+      try {
+        wssUrl = (await this.rtc.enabled()) ? ((await this.rtc.wss())?.url ?? null) : null;
+      } catch {
+        wssUrl = null;
+      }
+    }
+    return { domain, port: 5060, transports: webrtc && wssUrl ? ['udp', 'tcp', 'wss'] : ['udp', 'tcp'], wssUrl };
   }
 
   private async view(v: VoiceAccountDoc) {
@@ -483,6 +513,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
             displayName: input.displayName,
             codecs: input.codecs ?? ['alaw', 'ulaw'],
             maxContacts: input.maxContacts ?? 1,
+            ...(input.webrtc ? { webrtc: true } : {}),
             enabled: true,
             outboundTrunkId,
             outboundDid,
@@ -508,6 +539,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       external_ref: input.externalRef ?? null,
       display_name: input.displayName,
       desired_enabled: true,
+      ...(input.incomingMode ? { incoming_mode: input.incomingMode } : {}),
       state: 'pending_apply',
       credentials_pending: false,
       changed_at: now,
@@ -527,10 +559,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       throw err;
     }
     this.provisioning?.touch();
-    const conn = await this.connectionDetails();
+    const conn = await this.connectionDetails(input.webrtc === true);
     return {
       voiceAccount: voiceAccountView(doc, created.doc),
-      sip: { username: created.doc.username, password: created.password, domain: conn.domain, port: conn.port, transports: conn.transports },
+      sip: { username: created.doc.username, password: created.password, domain: conn.domain, port: conn.port, transports: conn.transports, wssUrl: conn.wssUrl },
       notice: VOICE_ACCOUNT_NOTICE,
     };
   }
@@ -541,6 +573,22 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     if (actor.type === 'application') await this.usableTenant(app, cur.tenant_id);
     const set: Partial<VoiceAccountDoc> = { updated_at: this.now() };
     if (input.externalRef !== undefined) set.external_ref = input.externalRef;
+    if (input.incomingMode !== undefined) set.incoming_mode = input.incomingMode;
+    let epChanged = false;
+    if (input.webrtc !== undefined) {
+      const ep = await this.endpoints().findOne({ _id: cur.endpoint_id });
+      if ((ep?.webrtc === true) !== input.webrtc) {
+        // A transport change is only live after the next apply (the voice account is pending until then).
+        try {
+          await this.sip.updateEndpoint(cur.endpoint_id, { webrtc: input.webrtc }, actor.id, meta, actor.type);
+        } catch (err) {
+          fromSip(err);
+        }
+        set.state = 'pending_apply';
+        set.changed_at = this.now();
+        epChanged = true;
+      }
+    }
     if (input.displayName !== undefined && input.displayName !== cur.display_name) {
       // The name is only presented by Asterisk after the next apply; calls keep working meanwhile, so the state is not changed.
       try {
@@ -558,7 +606,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       throw err;
     }
     await this.log(actor, meta, 'voice_account.updated', 'voice_account', id, { appId: app._id, fields: Object.keys(input) });
-    if (set.display_name) this.provisioning?.touch();
+    if (set.display_name || epChanged) this.provisioning?.touch();
     return this.view({ ...cur, ...set } as VoiceAccountDoc);
   }
 
@@ -585,10 +633,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     this.provisioning?.touch();
     const next = { ...cur, credentials_pending: true, state: 'pending_apply', changed_at: now, updated_at: now } as VoiceAccountDoc;
     const ep = await this.endpoints().findOne({ _id: cur.endpoint_id });
-    const conn = await this.connectionDetails();
+    const conn = await this.connectionDetails(ep?.webrtc === true);
     return {
       voiceAccount: await this.view(next),
-      sip: { username: ep?.username ?? '', password, domain: conn.domain, port: conn.port, transports: conn.transports },
+      sip: { username: ep?.username ?? '', password, domain: conn.domain, port: conn.port, transports: conn.transports, wssUrl: conn.wssUrl },
       notice: ROTATE_NOTICE,
     };
   }
@@ -621,6 +669,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     } catch (err) {
       if (!(err instanceof SipError && err.code === 'not_found')) fromSip(err);
     }
+    await this.devices?.revokeForVoiceAccount(app._id, id);
     await this.accounts().deleteOne({ _id: id, app_id: app._id });
     await this.log(actor, meta, 'voice_account.deleted', 'voice_account', id, { appId: app._id });
     this.provisioning?.touch();
@@ -752,6 +801,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   }
 
   /** Fails closed: a missing or disabled application, a disabled tenant, or a tenant that left the mapping stops the account's calls. */
+  async isAccountUsable(account: VoiceAccountDoc): Promise<boolean> {
+    return this.accountUsable(account);
+  }
+
   private async accountUsable(account: VoiceAccountDoc): Promise<boolean> {
     const app = await this.store.col<ApplicationDoc>('applications').findOne({ _id: account.app_id });
     if (!app || app.status === 'disabled' || app.status === 'error') return false;
@@ -818,6 +871,9 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     await this.store.col('app_policies').deleteMany({ _id: appId as never }, { session: tx });
     await this.store.col('idempotency_keys').deleteMany({ app_id: appId }, { session: tx });
     await this.store.col('call_requests').deleteMany({ app_id: appId }, { session: tx });
+    await this.devices?.removeAllForApp(appId, tx);
+    await this.store.col('ring_sessions').deleteMany({ app_id: appId }, { session: tx });
+    await this.push?.removeForApp(appId, tx);
     this.policies.invalidate(appId);
   }
 }

@@ -15,8 +15,8 @@ verification (step-up). The server suggests one hostname per service:
 | sip-api | `sip-api.<domain>` | Application API `/v1` | 443 |
 | sip | `sip.<domain>` | SIP over TLS for trunks and devices | 5061 |
 | sip-meta | `sip-meta.<domain>` | WhatsApp Business Calling (Meta SIP) | 5061, RTP |
-| rtc | `rtc.<domain>` | WebRTC (WSS) | 443 |
-| turn | `turn.<domain>` | TURN/STUN | 3478, 5349 |
+| rtc | `rtc.<domain>` | Reserved name for WebRTC. In release 0.7.0 WebRTC signalling is served at `https://sip-api.<domain>/rtc/ws` | 443 |
+| turn | `turn.<domain>` | TURN/STUN. The `turn` name enables TURN over TLS (5349); without it UDP/TCP 3478 still work | 3478, 5349 |
 | sip-events | `sip-events.<domain>` | Inbound provider callbacks | 443 |
 | sip-media | `sip-media.<domain>` | Recording downloads | 443 |
 
@@ -26,6 +26,8 @@ that followed the old default move to the new one. Names you customised stay as 
 
 The public IPv4 is detected from the server's interfaces. A server behind 1:1 NAT asks OpenDNS
 (`myip.opendns.com`) instead. You can override the detected address.
+
+**WebRTC and TURN (0.7.0).** Mobile apps refuse the self-signed certificate of the server IP, so they need the `sip-api` hostname with a trusted certificate. The installer includes `turn.<domain>` in the same certificate when its DNS record (DNS only, no proxy) points here; the certificate is copied to coturn and renewed by a deploy hook. Without that record TURN over TLS stays off and the WebRTC page says so.
 
 ## 2. Create the records
 

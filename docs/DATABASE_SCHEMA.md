@@ -84,6 +84,15 @@ Adds the TTL indexes listed above (`auth_challenges`, `otp_challenges`, `console
 
 The migration also inserts the setting `apps.auto_apply` (`{ enabled: false }`) with `$setOnInsert`, so an existing value is never overwritten.
 
+## 0007 WebRTC ring sessions and devices (Phase 9)
+
+| Collection | Purpose and key fields | Indexes / TTL |
+|---|---|---|
+| `ring_sessions` | `_id` = call session id: `app_id`, `tenant_id`, `target_voice_account_id`, `from`, `did`, `state` (ringing, claimed, connected, reconnecting, completed, missed, cancelled, fallback, failed), `end_cause`, `policy` snapshot, `offered_at`, `expires_at`, `claim`, `join` (`token_hash` only, `expires_at`, `used`), `connected_at`, `reconnect_deadline`, `reconnects`, `push` counters, `version` | `app_id, created_at`; `state, expires_at`; unique partial `join.token_hash`; TTL 30 days on `created_at` |
+| `devices` | `app_id`, `tenant_id`, `voice_account_id`, `installation_id`, `platform`, `push_kind`, `push_env`, `push_topic`, `push_secret_id` (vault reference, never the token), `push_fingerprint` (HMAC), `push_suffix`, push result fields, `state` (active, revoked), `last_seen_at` | unique `app_id, installation_id`; `app_id, voice_account_id, state`; unique partial `app_id, push_fingerprint` for active devices; TTL 30 days after `revoked_at` for revoked devices |
+
+The migration also inserts the setting `rtc.settings` (`{ enabled: true, credentialTtlSeconds: 14400, forceRelay: false }`) with `$setOnInsert`, so an owner's value is never overwritten. `voice_accounts.incoming_mode` and the endpoint field `webrtc` are optional; an absent value means `sip` and `false`.
+
 ## Retention summary
 
 | Data | Kept |

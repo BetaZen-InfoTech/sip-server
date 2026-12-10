@@ -43,6 +43,26 @@ Security issues inherited: none in code. The prototype script's behavior is reco
    apps/ai-media (Python FastAPI, 127.0.0.1:8000)
 ```
 
+### WebRTC and the incoming-call path (release 0.7.0, ADR-29 to ADR-34)
+
+```text
+ browser / mobile app
+   | wss://<sip-api host or server IP>/rtc/ws        (TLS by nginx, existing certificate)
+   v
+ nginx :443  location = /rtc/ws  ->  http://127.0.0.1:8088/ws   (Asterisk WebSocket transport; /ari is never proxied)
+
+ media (DTLS-SRTP, ICE):
+   client --UDP/TCP 3478 or TLS 5349--> coturn (listens on the public IPv4 only)
+        relay ports (NOT open in ufw), peers limited to this server's public IPv4;
+        nftables: relay source ports may only send to udp 10000-20000 (Asterisk RTP)
+        --> Asterisk RTP (ICE host candidate = the public IPv4 only)
+
+ incoming call (voice account in "claim" mode):
+   caller --> Stasis (CallRuntime) --> ring session --> webhook call.ringing --> application backend --> push
+   device accepts --> backend POST /v1/calls/{id}/answer --> MediaSession (join token + TURN credentials)
+   device INVITE sip:bzjoin@<domain> over WSS, header X-BZ-Join --> bridged into the ORIGINAL call session
+```
+
 ### Why two HTTP listeners in one API process
 
 The admin API and the public application API are separate Nest application roots, each with its own
@@ -82,6 +102,12 @@ proxies only `sip-admin` to `:3001`, and that vhost is restricted to the managem
 | ADR-26 | **A voice account is a SIP endpoint owned by an application.** `voice_accounts` links a tenant to a `sip_endpoints` row that has `app_id`. Asterisk changes still go through the owner's apply job: an account is `pending_apply` until an applied revision contains it. Auto-apply is an owner opt-in (default off, 30 s debounce). Ownership is stamped on the call session when it is created (`app_id`, `tenant_id`, `voice_account_id`) and every `/v1` query filters by it; an originate pre-assigns the session id (`bz-o-<uuid>`) so `POST /v1/calls` returns the final `callId`. | Applications never get infrastructure power, nothing is reported as working before Asterisk has it, and tenant isolation is one indexed equality check that cannot come from a request body. |
 | ADR-27 | **WebSocket `/v1/events` on the public listener** with the `ws` library (moved to runtime dependencies; already in the lockfile, no dependencies of its own). Auth before the upgrade (`Authorization: Bearer` or subprotocol `bz.bearer.<token>`), a resume cursor on `sequence`, reads from the database (never from memory), backpressure and close codes 4400/4401/4409/4429, token re-check every 30 s. nginx forwards the upgrade at `/v1/events`. | Node has no WebSocket server; RFC 6455 by hand is riskier. |
 | ADR-28 | **OpenAPI 3.1 is generated from the zod schemas the controllers parse with**, through one route registry that also supplies the enforced scope. The TypeScript and Dart SDK types are generated from that document, and a drift test fails when they are stale. The document is served at `/v1/openapi.json` and to the panel at `/admin/v1/api-docs/openapi.json`. | The contract cannot diverge from the implementation. |
+| ADR-29 | **WebSocket signalling through nginx 443**: `location = /rtc/ws` proxies to Asterisk's loopback HTTP server `/ws` (PJSIP `transport-ws`). No port 8089. ARI on the same loopback port is never proxied. Asterisk sees 127.0.0.1 as the client address for WSS, so fail2ban cannot ban by IP there; nginx `limit_req`/`limit_conn` and strong random voice-account passwords bound abuse. | One public TLS port, one certificate, no new exposed service. |
+| ADR-30 | **Media: ICE host candidate = the public IPv4 only; the RTP range stays closed to the internet.** coturn on the same host relays only to the server's own public IPv4, and nftables (`meta skuid turnserver`) limits relay traffic to Asterisk's RTP ports. coturn refuses every private, loopback, link-local, CGNAT and multicast peer (`denied-peer-ip`). The relay port range is never opened in ufw. TURN REST credentials (HMAC-SHA1, `use-auth-secret`), default lifetime 4 h because coturn re-validates on Refresh. Servers whose public IPv4 is not on an interface (1:1 NAT) are unsupported in 0.7 and keep WebRTC off. | TURN cannot become an open relay or a path to internal services. |
+| ADR-31 | **The TURN shared secret lives in `runtime.env`** (root:betazen-api 0640), like the ARI password, not in the SecretVault: coturn, a root-started system service, needs it in plaintext in its own configuration. Rotation: `install.sh --rotate-turn-secret`. | The secret has to be readable by a process that cannot open the vault. |
+| ADR-32 | **Incoming calls use a pull-to-join claim.** One call session; ring row `_id` = callId; an atomic claim; a one-time `X-BZ-Join` token (SHA-256 at rest) presented in an INVITE to `bzjoin` that is authenticated as the claimed voice account. No SIP-level fan-out, works for WebRTC and SIP softphones, selected per voice account (`incomingMode: claim`). | One original session for CDR, recording and events; exactly one winner; push delivery is never assumed (timeouts and fallback). |
+| ADR-33 | **Push: the application backend pushes by default** (`call.ringing` with `ring`). Optional direct FCM HTTP v1 / APNs VoIP with owner-provided per-application credentials in the vault; payloads carry ids only; no VoIP push for cancellation. | Applications own their employee routing and push credentials; the optional path needs credentials only the owner has (BLOCKED live). |
+| ADR-34 | **The panel softphone uses SIP.js** (MIT, no runtime dependencies), loaded on demand, pinned to 0.21.2. CSP `connect-src 'self' wss://$host`; `Permissions-Policy microphone=(self)`. | Mature parser and dialog layer, supports extra headers; other pages do not ship it. |
 
 ## 5. Security boundaries (summary)
 

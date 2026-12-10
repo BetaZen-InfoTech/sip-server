@@ -323,6 +323,8 @@ export interface SipEndpoint {
   secretRotatedAt: string | null;
   /** Phase 8: set when the endpoint belongs to an application (a voice account). */
   appId?: string | null;
+  /** Phase 9: the endpoint accepts WebRTC (WSS, DTLS-SRTP, ICE). */
+  webrtc?: boolean;
 }
 
 export interface SipTrunk {
@@ -564,6 +566,9 @@ export interface VoiceAccount {
   credentialsPending: boolean;
   enabled: boolean;
   sip: { username: string; extension: string };
+  /** Phase 9 */
+  webrtc?: boolean;
+  incomingMode?: 'sip' | 'claim';
   outbound: { callerId: string | null; allowedPrefixes: string[] } | null;
   createdBy?: 'owner' | 'application';
   createdAt: string;
@@ -572,7 +577,7 @@ export interface VoiceAccount {
 
 export interface VoiceAccountCreated {
   voiceAccount: VoiceAccount;
-  sip: { username: string; password: string; domain: string; port: number; transports: string[] };
+  sip: { username: string; password: string; domain: string; port: number; transports: string[]; wssUrl?: string | null };
   notice: string;
 }
 
@@ -602,6 +607,8 @@ export interface AppPolicy {
   allowedPrefixes: string[];
   extensionRange: { from: number; to: number } | null;
   updatedAt?: string | null;
+  /** Phase 9: incoming-call (ring/claim) policy. */
+  ring?: RingPolicy;
 }
 
 export interface ExtensionRangeRow {
@@ -745,4 +752,113 @@ export function listOf<T>(r: unknown, ...keys: string[]): T[] {
     for (const v of Object.values(o)) if (Array.isArray(v)) return v as T[];
   }
   return [];
+}
+
+// ------------------------------------------------------------------ Phase 9: WebRTC, devices, ring sessions, push
+
+export type ProbeResult = { ok: boolean | null; detail: string; ms: number | null };
+
+export interface RtcSettings {
+  enabled: boolean;
+  credentialTtlSeconds: number;
+  forceRelay: boolean;
+}
+
+export interface RtcStatusView {
+  installed: boolean;
+  enabled: boolean;
+  natUnsupported: boolean;
+  publicIpv4: string | null;
+  turn: {
+    host: string | null;
+    tlsHost: string | null;
+    ports: { udp: number; tcp: number; tls: number | null };
+    relayRange: { min: number; max: number } | null;
+    applied: { enabled: boolean; relayMin: number; relayMax: number; at: string; jobId: string } | null;
+  };
+  wss: { url: string | null; certificateTrusted: boolean };
+  probes: { at: string | null; stun: ProbeResult; turnAllocate: ProbeResult; asteriskWs: ProbeResult; nginxWss: ProbeResult };
+  asterisk: { webrtcEndpoints: number; wsTransportRendered: boolean };
+  settings: RtcSettings;
+}
+
+export interface IceServer {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface RtcIceGrant {
+  iceServers: IceServer[];
+  iceTransportPolicy: 'all' | 'relay';
+  expiresAt: string;
+  ttlSeconds: number;
+  sip: { wssUrl: string; domain: string; username: string; extension: string; certificateTrusted: boolean };
+}
+
+export interface DeviceView {
+  id: string;
+  applicationId: string;
+  tenantId: string;
+  voiceAccountId: string;
+  installationId: string;
+  platform: 'android' | 'ios' | 'web';
+  label: string | null;
+  appVersion: string | null;
+  push: { kind: 'fcm' | 'apns_voip' | 'none'; environment: 'sandbox' | 'production' | null; tokenSuffix: string | null; lastPushAt: string | null; lastPushError: string | null };
+  state: 'active' | 'revoked';
+  revokedAt: string | null;
+  revokedBy: 'application' | 'owner' | 'system' | null;
+  lastSeenAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RingState = 'ringing' | 'claimed' | 'connected' | 'reconnecting' | 'completed' | 'missed' | 'cancelled' | 'fallback' | 'failed';
+export type RingEndCause = 'caller_hangup' | 'timeout' | 'rejected' | 'join_timeout' | 'call_ended' | 'agent_lost' | 'runtime_lost' | 'setup_failed';
+
+export interface RingSessionView {
+  id: string;
+  callId: string;
+  applicationId: string;
+  tenantId: string | null;
+  targetVoiceAccountId: string;
+  from: string;
+  did: string | null;
+  state: RingState;
+  endCause: RingEndCause | null;
+  offeredAt: string;
+  expiresAt: string;
+  claim: { voiceAccountId: string; deviceId: string | null; claimedAt: string; attempt: number } | null;
+  joinExpiresAt: string | null;
+  connectedAt: string | null;
+  reconnectDeadline: string | null;
+  reconnects: number;
+  push: { sent: number; failed: number; cancelSent: number };
+  endedAt: string | null;
+  policy: { ringTimeoutSec: number; joinTimeoutSec: number; reconnectSec: number; fallback: 'none' | 'sip'; directPush: boolean };
+}
+
+export interface RingPolicy {
+  enabled: boolean;
+  ringTimeoutSec: number;
+  joinTimeoutSec: number;
+  reconnectSec: number;
+  fallback: 'none' | 'sip';
+  directPush: boolean;
+  pushTargets: 'voice_account' | 'tenant';
+  maxDevicesPerVoiceAccount: number;
+}
+
+export interface PushStatusView {
+  fcm: { configured: boolean; projectId: string | null; clientEmail: string | null; updatedAt: string | null } | null;
+  apns: { configured: boolean; keyId: string | null; teamId: string | null; bundleId: string | null; environment: 'sandbox' | 'production' | null; updatedAt: string | null } | null;
+}
+
+export interface PushResultView {
+  deviceId: string;
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+  tokenInvalid: boolean;
 }

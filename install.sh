@@ -35,6 +35,12 @@
 #                              succeeds and the next run tries again.
 #   --acme-email=EMAIL         address for Let's Encrypt (default: owner email)
 #
+# WebRTC (browser and app calling):
+#   --rotate-turn-secret       generate a new TURN shared secret (coturn); TURN credentials
+#                              issued before now stop working at their next refresh.
+#                              coturn, WSS signalling at /rtc/ws and the TURN ports are set
+#                              up on every run; servers behind 1:1 NAT are not supported.
+#
 # Safety : refuses to run on a server with existing workloads (other listening
 #          services, Docker containers, cPanel, unmanaged Asterisk/DB/web
 #          servers). Never overwrites the master key or generated passwords.
@@ -94,6 +100,8 @@ DOMAIN_FLAG=""
 ACME_EMAIL_FLAG=""
 DOMAIN_ENV=/etc/betazen-sip/domain.env
 TLS_ACTIVE_HOST=""
+TURN_HOST_READY=""
+ROTATE_TURN_SECRET=0
 
 # ---------------------------------------------------------------------- output
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_bld=$'\e[1m'; c_off=$'\e[0m'
@@ -121,6 +129,7 @@ for arg in "$@"; do
       [[ "$DOMAIN_FLAG" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo "--domain must be a DNS name such as example.com"; exit 64; } ;;
     --acme-email=*) ACME_EMAIL_FLAG="${arg#--acme-email=}"
       [[ "$ACME_EMAIL_FLAG" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]] || { echo "--acme-email is not a valid address"; exit 64; } ;;
+    --rotate-turn-secret) ROTATE_TURN_SECRET=1 ;;
     --version) echo "betazen-sip installer $INSTALLER_VERSION (Asterisk $ASTERISK_VERSION, MongoDB $MONGODB_SERIES)"; exit 0 ;;
     --help|-h) usage; exit 0 ;;
     --upgrade|--rollback|--repair|--uninstall)
@@ -315,7 +324,7 @@ preflight() {
   # Every listening socket must belong to the base OS or (on re-run) to our own services.
   local allowed="sshd systemd-resolve"
   # (postgres: v0.2 installations, until the upgrade has moved their data to MongoDB)
-  [ "$previously_installed" = yes ] && allowed="$allowed asterisk mongod postgres redis-server nginx"
+  [ "$previously_installed" = yes ] && allowed="$allowed asterisk mongod postgres redis-server nginx turnserver"
   local conflicts=""
   while read -r local_addr proc; do
     local name pid exe
@@ -367,7 +376,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s120_tls_selfsigned s130_admin_site s140_domain_tls)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1467,6 +1476,151 @@ EOT
   ok "call runtime prerequisites ready (CDR file backend, music on hold, recording directory)"
 }
 
+# ---------------------------------------------------------------------- WebRTC media (Phase 9, ADR-29..31)
+# Runs on every install/upgrade. Idempotent; never overwrites an owner's choice (TURN_ENABLED) or the TURN secret.
+# NAT (a public address that is not on an interface) is not supported: WebRTC stays off with a warning.
+rtc_private_ipv4() {
+  local a b
+  IFS=. read -r a b _ _ <<<"$1"
+  [ "$a" = 10 ] || [ "$a" = 127 ] || [ "$a" = 0 ] || { [ "$a" = 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ]; } \
+    || { [ "$a" = 192 ] && [ "$b" = 168 ]; } || { [ "$a" = 169 ] && [ "$b" = 254 ]; } || { [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; } || [ "$a" -ge 224 ]
+}
+
+# First global IPv4 that is really configured on a physical-looking interface (never wg*, docker*, bridges, veth).
+rtc_detect_ipv4() {
+  local ip
+  if [ -n "${BETAZEN_PUBLIC_IP:-}" ]; then
+    ip -o -4 addr show scope global | awk '{split($4, a, "/"); print a[1]}' | grep -qxF "$BETAZEN_PUBLIC_IP" && echo "$BETAZEN_PUBLIC_IP"
+    return 0
+  fi
+  ip -o -4 addr show scope global | awk '$2 !~ /^(lo|wg|docker|br-|virbr|veth)/ {split($4, a, "/"); print a[1]}' | head -1
+}
+
+s118_webrtc() {
+  local rtenv="$ETC/runtime.env" pub rtp_before http_before
+  touch "$rtenv"; chown root:betazen-api "$rtenv"; chmod 0640 "$rtenv"
+  pub="$(rtc_detect_ipv4 || true)"
+  if [ -z "$pub" ] || rtc_private_ipv4 "$pub"; then
+    warn "WebRTC: no public IPv4 address is configured on a network interface of this server${pub:+ (found $pub, a private address)}."
+    warn "WebRTC: servers behind 1:1 NAT are not supported in this release: WebRTC and TURN stay disabled. SIP phones and trunks are not affected."
+    env_set "$rtenv" TURN_ENABLED 0
+    env_set "$rtenv" RTC_NAT_UNSUPPORTED 1
+    return 0
+  fi
+  # A server that was NAT-disabled earlier but now has a public address: undo only the automatic disable (the owner's own TURN_ENABLED=0 stays).
+  [ "$(env_get "$rtenv" RTC_NAT_UNSUPPORTED)" = 1 ] && env_set "$rtenv" TURN_ENABLED 1
+  env_set "$rtenv" RTC_NAT_UNSUPPORTED 0
+  env_set "$rtenv" RTC_PUBLIC_IPV4 "$pub"
+
+  asterisk -rx "core show version" >/dev/null 2>&1 || die "Asterisk is not running; cannot prepare WebRTC. Start it (systemctl start asterisk) and run the installer again: it resumes safely"
+  local mod
+  for mod in res_http_websocket res_pjsip_transport_websocket res_srtp res_rtp_asterisk; do
+    [ -f "/usr/lib/asterisk/modules/$mod.so" ] || die "required Asterisk module $mod.so is missing (rebuild Asterisk with the default menuselect)"
+    ast_module_loaded "$mod" || asterisk -rx "module load $mod.so" >/dev/null 2>&1 || true
+    ast_module_loaded "$mod" || die "Asterisk module $mod is not loaded; see 'asterisk -rx \"module load $mod.so\"'"
+  done
+
+  # ICE only for endpoints that enable it (webrtc = yes); host candidate = the public IPv4, nothing else.
+  rtp_before="$(md5sum /etc/asterisk/rtp.conf 2>/dev/null | cut -d' ' -f1 || true)"
+  http_before="$(md5sum /etc/asterisk/http.conf 2>/dev/null | cut -d' ' -f1 || true)"
+  write_managed /etc/asterisk/rtp.conf root:asterisk 0640 <<EOF
+$MANAGED_MARK
+[general]
+rtpstart = 10000
+rtpend = 20000
+strictrtp = yes
+icesupport = yes
+ice_deny = 0.0.0.0/0
+ice_deny = ::/0
+ice_permit = $pub/32
+EOF
+  write_managed /etc/asterisk/http.conf root:asterisk 0640 <<EOF
+$MANAGED_MARK
+[general]
+enabled = yes
+bindaddr = 127.0.0.1
+bindport = 8088
+tlsenable = no
+servername = BetaZen
+sessionlimit = 500
+EOF
+  if [ "$rtp_before" != "$(md5sum /etc/asterisk/rtp.conf | cut -d' ' -f1)" ]; then asterisk -rx "module reload res_rtp_asterisk.so" >/dev/null 2>&1 || warn "could not reload res_rtp_asterisk"; fi
+  if [ "$http_before" != "$(md5sum /etc/asterisk/http.conf | cut -d' ' -f1)" ]; then asterisk -rx "module reload http" >/dev/null 2>&1 || warn "could not reload the Asterisk HTTP server"; fi
+
+  # TURN shared secret: generated once (64 hex), kept root:betazen-api 0640 like the ARI password (ADR-31).
+  if [ -z "$(env_get "$rtenv" TURN_SECRET)" ] || [ "$ROTATE_TURN_SECRET" = 1 ]; then
+    env_set "$rtenv" TURN_SECRET "$(openssl rand -hex 32)"
+    [ "$ROTATE_TURN_SECRET" = 1 ] && warn "TURN secret rotated: TURN credentials issued before now stop working at their next refresh"
+  fi
+  env_set "$rtenv" TURN_PORT 3478
+  env_set "$rtenv" TURN_TLS_PORT 5349
+  [ -n "$(env_get "$rtenv" TURN_RELAY_MIN)" ] || env_set "$rtenv" TURN_RELAY_MIN 49152
+  [ -n "$(env_get "$rtenv" TURN_RELAY_MAX)" ] || env_set "$rtenv" TURN_RELAY_MAX 49999
+  env_set "$rtenv" RTC_WS_PATH /rtc/ws
+  [ -n "$(env_get "$rtenv" TURN_ENABLED)" ] || env_set "$rtenv" TURN_ENABLED 1
+
+  # coturn: installed without being started (the package would otherwise start it with its open default configuration).
+  local policy=/usr/sbin/policy-rc.d made=0
+  if ! command -v turnserver >/dev/null 2>&1 || ! command -v nft >/dev/null 2>&1; then
+    if [ ! -e "$policy" ]; then printf '#!/bin/sh\nexit 101\n' > "$policy"; chmod 0755 "$policy"; made=1; fi
+    if ! DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends coturn nftables >>"$LOG" 2>&1; then
+      [ "$made" = 1 ] && rm -f "$policy"
+      die "could not install coturn and nftables (see $LOG)"
+    fi
+    [ "$made" = 1 ] && rm -f "$policy"
+    systemctl stop coturn >/dev/null 2>&1 || true
+  fi
+
+  local want=disabled
+  [ "$(env_get "$rtenv" TURN_ENABLED)" = 1 ] && want=enabled
+  if "$HELPER" turn-apply "$want" "$(env_get "$rtenv" TURN_RELAY_MIN)" "$(env_get "$rtenv" TURN_RELAY_MAX)"; then
+    ok "WebRTC: coturn $want (STUN/TURN on $pub:3478), WSS signalling at /rtc/ws"
+  else
+    warn "WebRTC: coturn could not be applied (see above); WebRTC calling is unavailable until it is fixed. Re-run the installer or use WebRTC & Devices in the panel."
+  fi
+}
+
+# Certificate for TURN over TLS (turn.<domain>): only when that hostname is enabled, resolves to this server and is
+# covered by the certificate s140 issued. Never fails the run.
+s145_turn_tls() {
+  local rtenv="$ETC/runtime.env" live=/etc/letsencrypt/live/betazen-domains tdir=/etc/coturn/tls hook=/etc/letsencrypt/renewal-hooks/deploy/betazen-coturn
+  [ "$(env_get "$rtenv" TURN_ENABLED)" = 1 ] || return 0
+  if [ -z "$TURN_HOST_READY" ] || [ ! -s "$live/fullchain.pem" ] || ! openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$TURN_HOST_READY" 2>/dev/null | grep -q 'does match'; then
+    env_set "$rtenv" TURN_TLS_HOST ""
+    info "TURN over TLS needs turn.<domain> to point at this server (enable the 'turn' hostname in Domains & SSL); using plain TURN on 3478 for now"
+    return 0
+  fi
+  id turnserver >/dev/null 2>&1 || { warn "user turnserver missing: TURN over TLS skipped"; return 0; }
+  install -d -m 0750 -o root -g turnserver "$tdir"
+  local f changed=0
+  for f in fullchain privkey; do
+    if ! cmp -s "$live/$f.pem" "$tdir/$f.pem"; then
+      install -m 0640 -o root -g turnserver "$live/$f.pem" "$tdir/$f.pem"; changed=1
+    fi
+  done
+  install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+  write_managed "$hook" root:root 0755 <<'EOF'
+#!/bin/bash
+# Managed by BetaZen SIP Controller
+# certbot deploy hook: hand the renewed betazen-domains certificate to coturn (TURN over TLS).
+set -e
+live=/etc/letsencrypt/live/betazen-domains
+[ "${RENEWED_LINEAGE:-$live}" = "$live" ] || exit 0
+install -d -m 0750 -o root -g turnserver /etc/coturn/tls
+install -m 0640 -o root -g turnserver "$live/fullchain.pem" /etc/coturn/tls/fullchain.pem
+install -m 0640 -o root -g turnserver "$live/privkey.pem" /etc/coturn/tls/privkey.pem
+systemctl try-restart coturn || true
+EOF
+  if [ "$(env_get "$rtenv" TURN_TLS_HOST)" != "$TURN_HOST_READY" ]; then env_set "$rtenv" TURN_TLS_HOST "$TURN_HOST_READY"; changed=1; fi
+  if [ "$changed" = 1 ] || ! ss -H -tln 2>/dev/null | grep -q ':5349 '; then
+    if "$HELPER" turn-apply enabled "$(env_get "$rtenv" TURN_RELAY_MIN)" "$(env_get "$rtenv" TURN_RELAY_MAX)"; then
+      ok "TURN over TLS active on $TURN_HOST_READY:5349"
+    else
+      warn "TURN over TLS could not be applied (see above); plain TURN on 3478 keeps working"
+    fi
+  fi
+}
+
 s120_tls_selfsigned() {
   install -d -m 0755 -o root -g root "$TLS_DIR"
   local ips san primary
@@ -1498,18 +1652,18 @@ s120_tls_selfsigned() {
 s130_admin_site() {
   # Snapshot so a failing `nginx -t` restores the previous working files instead of leaving
   # a broken config behind (nginx keeps serving the old one until a restart/reboot).
-  local nginx_files="/etc/nginx/sites-available/betazen-default /etc/nginx/snippets/betazen-headers.conf /etc/nginx/conf.d/betazen-ratelimit.conf /etc/nginx/snippets/betazen-server-common.conf /etc/nginx/snippets/betazen-admin-app.conf /etc/nginx/snippets/betazen-public-api.conf"
+  local nginx_files="/etc/nginx/sites-available/betazen-default /etc/nginx/snippets/betazen-headers.conf /etc/nginx/conf.d/betazen-ratelimit.conf /etc/nginx/snippets/betazen-server-common.conf /etc/nginx/snippets/betazen-admin-app.conf /etc/nginx/snippets/betazen-public-api.conf /etc/nginx/snippets/betazen-rtc-ws.conf"
   local snap; snap="$(mktemp -d)"
   local f; for f in $nginx_files; do [ -f "$f" ] && cp -a --parents "$f" "$snap/"; done
   # Same CSP as e2e/local-server.cjs (tested there in a real browser).
   write_managed /etc/nginx/snippets/betazen-headers.conf root:root 0644 <<'EOF'
 # Managed by BetaZen SIP Controller
-add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss://$host; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
 add_header X-Content-Type-Options "nosniff" always;
 add_header X-Frame-Options "DENY" always;
 add_header Referrer-Policy "no-referrer" always;
 add_header Cross-Origin-Opener-Policy "same-origin" always;
-add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+add_header Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=()" always;
 # nginx does not inherit server-level add_header into a location that has its own, so HSTS
 # is switched on here, through a snippet that bz-helper web-apply writes (empty = off).
 include snippets/betazen-hsts.conf;
@@ -1520,6 +1674,8 @@ EOF
 limit_req_zone $binary_remote_addr zone=betazen_auth:10m rate=20r/m;
 limit_req_zone $binary_remote_addr zone=betazen_api:10m rate=10r/s;
 limit_req_status 429;
+limit_conn_zone $binary_remote_addr zone=betazen_ws:10m;
+limit_conn_zone $server_addr zone=betazen_ws_total:1m;
 EOF
   # Shared by the IP default site and the hostname sites written by bz-helper (web-apply).
   write_managed /etc/nginx/snippets/betazen-server-common.conf root:root 0644 <<'EOF'
@@ -1576,6 +1732,25 @@ location = /v1/auth/token {
     proxy_read_timeout 30s;
 }
 EOF
+  # SIP over secure WebSocket for WebRTC clients -> Asterisk (loopback). Only this exact path; /ari is never proxied.
+  write_managed /etc/nginx/snippets/betazen-rtc-ws.conf root:root 0644 <<'EOF'
+# Managed by BetaZen SIP Controller
+# SIP over secure WebSocket for WebRTC clients -> Asterisk (loopback). Only this exact path; /ari is never proxied.
+location = /rtc/ws {
+    limit_req zone=betazen_api burst=20 nodelay;
+    limit_conn betazen_ws 20;
+    limit_conn betazen_ws_total 200;   # global cap well below Asterisk sessionlimit so ARI always has HTTP sessions left
+    proxy_pass http://127.0.0.1:8088/ws;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+}
+EOF
   # Replaces the v0.1 catch-all: the admin panel is the default site on the server IP (ADR-13).
   # Port 80 serves only ACME HTTP-01 challenges (Let's Encrypt) and redirects everything else.
   write_managed /etc/nginx/sites-available/betazen-default root:root 0644 <<EOF
@@ -1602,6 +1777,7 @@ server {
     ssl_certificate_key $TLS_DIR/server.key;
     include snippets/betazen-server-common.conf;
     include snippets/betazen-public-api.conf;
+    include snippets/betazen-rtc-ws.conf;
     include snippets/betazen-admin-app.conf;
 }
 EOF
@@ -1668,7 +1844,7 @@ EOF
 # with the same DNS check as the admin panel, and serves the hostnames with it. Never fails the run:
 # while DNS is not ready the panel stays on the self-signed certificate, and every later run retries.
 s140_domain_tls() {
-  local base email out line admin="" api="" names live=/etc/letsencrypt/live/betazen-domains
+  local base email out line admin="" api="" turn="" names live=/etc/letsencrypt/live/betazen-domains
   local site=/etc/nginx/sites-available/betazen-domains h covered code
   base="$DOMAIN_FLAG"; [ -n "$base" ] || base="$(env_get "$DOMAIN_ENV" BETAZEN_DOMAIN)"
   email="$ACME_EMAIL_FLAG"; [ -n "$email" ] || email="$(env_get "$DOMAIN_ENV" BETAZEN_ACME_EMAIL)"
@@ -1689,13 +1865,14 @@ s140_domain_tls() {
       email) [ -n "$email" ] || email="${2:-}" ;;
       host)
         if [ "${5:-}" = ready ]; then
-          case "${2:-}" in sip-admin) admin="${3:-}" ;; sip-api) api="${3:-}" ;; esac
+          case "${2:-}" in sip-admin) admin="${3:-}" ;; sip-api) api="${3:-}" ;; turn) turn="${3:-}" ;; esac
         elif [ "${2:-}" = sip-admin ] || [ "${2:-}" = sip-api ]; then
           warn "${3:-}: DNS ${4:-unknown}, not ready for a certificate yet"
         fi ;;
       note:) info "$line" ;;
     esac
   done <<<"$out"
+  TURN_HOST_READY="$turn"
   if [ -z "$base" ]; then
     info "No domain configured: the admin panel uses the self-signed certificate (add --domain=example.com, or use Domains & SSL in the panel)"
     return 0
@@ -1704,14 +1881,15 @@ s140_domain_tls() {
     warn "sip-admin.$base does not point at this server yet. Create an A record for it (and sip-api.$base) with the value $(server_ips | head -1), DNS only (no proxy). The next installer run, or Domains & SSL in the panel, issues the certificate."
     return 0
   fi
-  names="$admin${api:+ $api}"
+  names="$admin${api:+ $api}${turn:+ $turn}"
 
   # Already served with a valid certificate for exactly these names: renewals are certbot.timer's job.
   covered=1
   for h in $names; do
     [ -s "$live/fullchain.pem" ] && openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$h" 2>/dev/null | grep -q 'does match' \
-      && [ -L /etc/nginx/sites-enabled/betazen-domains ] && grep -q "server_name $h;" "$site" 2>/dev/null || covered=0
+      && { [ "$h" = "$turn" ] || { [ -L /etc/nginx/sites-enabled/betazen-domains ] && grep -q "server_name $h;" "$site" 2>/dev/null; }; } || covered=0
   done
+  grep -q 'betazen-rtc-ws.conf' "$site" 2>/dev/null || covered=0
   if [ "$covered" = 1 ] && openssl x509 -in "$live/fullchain.pem" -noout -checkend 1209600 >/dev/null 2>&1; then
     ok "Trusted certificate active for $names (renewed automatically by certbot.timer)"
     TLS_ACTIVE_HOST="$admin"
@@ -1803,6 +1981,24 @@ health() {
   done
   if asterisk -rx "ari show apps" 2>/dev/null | grep -qw bz-calls; then ok "ARI: Stasis application bz-calls registered by the call runtime"
   else warn "ARI: Stasis application bz-calls is not registered (call runtime off, not yet deployed, or still connecting)"; fi
+  # WebRTC (s118): coturn bound to the public IPv4 only, egress rules loaded, relay ports closed, WSS reachable.
+  local rtenv="$ETC/runtime.env" rtc_pub rmin rmax hdrs_ws
+  rtc_pub="$(env_get "$rtenv" RTC_PUBLIC_IPV4)"; rmin="$(env_get "$rtenv" TURN_RELAY_MIN)"; rmax="$(env_get "$rtenv" TURN_RELAY_MAX)"
+  if [ "$(env_get "$rtenv" TURN_ENABLED)" = 1 ]; then
+    if systemctl is-active --quiet coturn; then ok "service coturn active"; else fail "service coturn NOT active"; problems=$((problems+1)); fi
+    if ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qF "$rtc_pub:3478" && ! ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):'; then
+      ok "coturn listens on $rtc_pub:3478 only"
+    else fail "coturn is not listening on $rtc_pub:3478 only"; problems=$((problems+1)); fi
+    if nft list table inet betazen_turn >/dev/null 2>&1; then ok "TURN egress rules (nftables) loaded"; else fail "TURN egress rules (nftables table betazen_turn) missing"; problems=$((problems+1)); fi
+    if ufw status | grep -qE "(^|[[:space:]])$rmin[:-]$rmax"; then fail "firewall allows the TURN relay port range $rmin-$rmax"; problems=$((problems+1)); else ok "TURN relay ports $rmin-$rmax are not open to the internet"; fi
+  else
+    info "WebRTC/TURN disabled (TURN_ENABLED=$(env_get "$rtenv" TURN_ENABLED)); skipping coturn checks"
+  fi
+  if [ "$(env_get "$rtenv" RTC_NAT_UNSUPPORTED)" = 0 ]; then
+    hdrs_ws="$(curl -sk --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: $(openssl rand -base64 16)" -H 'Sec-WebSocket-Protocol: sip' -D - -o /dev/null --max-time 5 https://127.0.0.1/rtc/ws 2>/dev/null || true)"
+    if head -1 <<<"$hdrs_ws" | grep -q ' 101'; then ok "WSS signalling: /rtc/ws upgrades to a WebSocket (subprotocol sip)"
+    else warn "WSS signalling: /rtc/ws did not return HTTP 101 (Asterisk accepts WebSocket upgrades once a WebRTC endpoint is applied; run the checks in WebRTC & Devices)"; fi
+  fi
   if asterisk -rx "manager show settings" 2>/dev/null | grep -qE "Manager \(AMI\):\s+No"; then ok "AMI disabled"; else warn "AMI is enabled"; fi
 
   # Admin panel through Nginx exactly as a browser reaches it.
@@ -1855,6 +2051,10 @@ health() {
   local owner_line
   owner_line="$(/usr/local/sbin/betazen-sip status 2>/dev/null | sed -n 's/^owner: *//p' || true)"
   printf '  %-22s %s\n' "Owner" "${owner_line:-?}"
+  if [ "$(env_get "$ETC/runtime.env" TURN_ENABLED)" = 1 ]; then
+    printf '  %-22s %s\n' "WebRTC signalling" "wss://${TLS_ACTIVE_HOST:-$(env_get "$ETC/runtime.env" RTC_PUBLIC_IPV4)}/rtc/ws (also on the sip-api hostname)"
+    printf '  %-22s %s\n' "TURN" "$(env_get "$ETC/runtime.env" RTC_PUBLIC_IPV4):3478 udp/tcp$( [ -n "$(env_get "$ETC/runtime.env" TURN_TLS_HOST)" ] && echo ", $(env_get "$ETC/runtime.env" TURN_TLS_HOST):5349 tls")"
+  fi
   printf '  %-22s %s\n' "Public IPv4" "$(curl -fs4 -m 5 https://api.ipify.org 2>/dev/null || echo unknown)"
   printf '  %-22s %s\n' "WireGuard server key" "$(cat /etc/wireguard/betazen-server.pub 2>/dev/null || echo none)"
   printf '  %-22s %s\n' "Secrets" "$ETC/{master.key,api.env,runtime.env,mongodb-*.env} (not displayed)"

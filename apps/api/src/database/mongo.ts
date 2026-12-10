@@ -52,6 +52,9 @@ export const COLLECTIONS = [
   'idempotency_keys',
   'event_outbox',
   'webhook_dispatches',
+  // 0007: WebRTC ring sessions and devices
+  'ring_sessions',
+  'devices',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

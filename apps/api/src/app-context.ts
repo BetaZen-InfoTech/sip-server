@@ -11,6 +11,10 @@ import { TenancyService } from './apps/tenancy.service';
 import { UsageService } from './apps/usage.service';
 import { WebhookService } from './apps/webhook.service';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
+import { DeviceService } from './rtc/device.service';
+import { IceService, type IceServiceOptions } from './rtc/ice.service';
+import { PushService, type PushServiceOptions } from './rtc/push/push.service';
+import { RingService } from './rtc/ring.service';
 import type { AppConfig } from './config';
 import { MongoStore, type Store } from './database/mongo';
 import type { DnsTransport, ResolverSpec } from './domains/dns-check';
@@ -49,6 +53,11 @@ export interface AppContext {
   usage: UsageService;
   callRequests: CallRequestService;
   provisioning: ProvisioningApplier;
+  /** Phase 9: WebRTC media (TURN credentials, WSS), push delivery, devices and ring sessions. */
+  rtc: IceService;
+  push: PushService;
+  devices: DeviceService;
+  ring: RingService;
   now: () => Date;
 }
 
@@ -100,6 +109,9 @@ export interface AppContextOptions {
   events?: EventsOptions;
   /** Tests: automatic apply timing. */
   provisioning?: { debounceMs?: number; retryMs?: number; maxRetries?: number };
+  /** Tests: WebRTC probe targets and push provider endpoints. */
+  rtc?: IceServiceOptions;
+  push?: PushServiceOptions;
 }
 
 export async function createAppContext(config: AppConfig, opts: AppContextOptions = {}): Promise<AppContext> {
@@ -163,10 +175,18 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
     ...opts.provisioning,
   });
   tenancy.useProvisioning(provisioning);
-  runtime.attach({ sink: events.router, ownership: tenancy });
+  // Phase 9: rtc -> push -> devices -> ring -> runtime hook.
+  const rtc = new IceService({ store, audit, jobs, now, runtimeEnvFile: config.BETAZEN_RUNTIME_ENV_FILE }, opts.rtc);
+  rtc.registerJobHooks(jobs);
+  const push = new PushService({ store, vault, audit, now }, opts.push);
+  policies.usePush(push);
+  const devices = new DeviceService({ store, vault, audit, keyring, tenancy, policies, now });
+  const ring = new RingService({ store, audit, now, tenancy, policies, devices, rtc, push, runtime: () => runtime, log: warn });
+  tenancy.useRtc({ rtc, devices, push });
+  runtime.attach({ sink: events.router, ownership: tenancy, ring });
   // Also runs when a successful apply is only discovered later (reconciliation), so voice accounts become active either way.
   sip.addApplyListener((job) => tenancy.onApplySucceeded(job));
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, now };
 }
 
 /** What a successful job changes in the recorded state. */

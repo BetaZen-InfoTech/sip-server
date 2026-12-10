@@ -19,8 +19,8 @@ export const DOMAIN_ROLES: readonly DomainRole[] = [
   { role: 'sip-api', prefix: 'sip-api', title: 'Application API', purpose: 'Public /v1 API for Bizenly, WAapi and other applications', ports: 'TCP 443', required: true },
   { role: 'sip', prefix: 'sip', title: 'SIP signaling', purpose: 'SIP over TLS for trunks and devices (certificate for SIP TLS)', ports: 'TCP 5061 (TLS), UDP/TCP 5060 only on the operator VPN', required: false },
   { role: 'sip-meta', prefix: 'sip-meta', title: 'WhatsApp Business Calling', purpose: 'SIP over TLS endpoint registered with Meta (WhatsApp Cloud API calling)', ports: 'TCP 5061 (TLS) + RTP/SRTP UDP 10000-20000', required: false },
-  { role: 'rtc', prefix: 'rtc', title: 'WebRTC', purpose: 'Browser and app calling (secure WebSocket)', ports: 'TCP 443 / 8089 (WSS)', required: false },
-  { role: 'turn', prefix: 'turn', title: 'TURN / STUN', purpose: 'NAT traversal relay for WebRTC clients', ports: 'UDP/TCP 3478, TCP 5349 (TLS), UDP relay range', required: false },
+  { role: 'rtc', prefix: 'rtc', title: 'WebRTC', purpose: 'Browser and app calling (secure WebSocket). In this release WebRTC signalling is served at https://sip-api.<domain>/rtc/ws', ports: 'TCP 443 (WSS, shared with the API hostname)', required: false },
+  { role: 'turn', prefix: 'turn', title: 'TURN / STUN', purpose: 'NAT traversal relay for WebRTC clients', ports: 'UDP/TCP 3478, TCP 5349 (TLS); the relay port range stays closed to the internet', required: false },
   { role: 'sip-events', prefix: 'sip-events', title: 'Events & webhooks', purpose: 'Inbound callbacks (Meta call webhooks, provider events)', ports: 'TCP 443', required: false },
   { role: 'sip-media', prefix: 'sip-media', title: 'Media', purpose: 'Recordings and prompts download (signed URLs)', ports: 'TCP 443', required: false },
 ];

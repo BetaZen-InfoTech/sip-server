@@ -147,6 +147,13 @@ descriptor opened by root.
 | `s130_admin_site` *(every run)* | Nginx: HTTPS admin panel as the default site; 80 → 443 except the ACME challenge path (`/var/www/betazen-acme`); `/v1` proxied to the public API; CSP and security headers; rate limits on the auth endpoints; `/admin/v1` proxied to loopback. ufw opens 80/443 (owner decision ADR-13). A failing `nginx -t` restores the previous files. |
 | health | Services active, firewall on, private ports bound to loopback only, MongoDB reachable with the service user (schema current, audit chain intact), anonymous MongoDB access refused, real Redis/ARI logins, admin API and panel reachable over HTTPS with security headers, HTTP→HTTPS redirect, `/v1/health`, ACME path served on port 80, agent socket permissions, the agent can run the helper and **nothing else** through sudo |
 
+| `s118_webrtc` *(every run, 0.7.0)* | Installs coturn and nftables without auto-starting them. Generates the TURN shared secret once (kept on later runs). Rewrites the managed `rtp.conf` (ICE on, host candidate only the public IPv4) and `http.conf` (loopback WebSocket), then runs `bz-helper turn-apply`: coturn on the public IPv4 only, the relay-egress nftables table, and ufw rules for 3478/udp, 3478/tcp (and 5349/tcp with TLS). The relay port range is not opened. A server whose public IPv4 is not on an interface (1:1 NAT) gets a warning and WebRTC stays disabled. |
+| `s145_turn_tls` *(every run, 0.7.0)* | When `turn.<domain>` is covered by the domain certificate, installs it for coturn and a renewal hook. Otherwise TURN over TLS stays off (a warning, never a failure). |
+
+Extra installer option: `--rotate-turn-secret` makes a new TURN secret. Credentials already issued stop working at their next refresh and calls in progress over the relay can drop.
+
+Ports added in 0.7.0: **3478 udp+tcp** (TURN/STUN) and **5349 tcp** (TURN over TLS, only when configured). WebRTC signalling uses 443. The relay range (default 49152-49999) and ARI 8088 are never public. After an upgrade, open WebRTC & Devices in the panel and run the checks.
+
 Managed config files start with `Managed by BetaZen SIP Controller`. Before a managed file is changed its
 previous version is copied to `/var/lib/betazen-sip/config-backups/<timestamp>/`. Files without the marker
 are never overwritten.

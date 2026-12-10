@@ -109,9 +109,27 @@ Authenticate with `Authorization: Bearer <token>`, or, from a client that cannot
 - Handshake refusals are HTTP: 401 `invalid_token`, 403 `insufficient_scope`, 429 `rate_limited`, 503 when the server is full, 400 for a bad query.
 - nginx forwards the upgrade at `/v1/events` with a 75 s read timeout.
 
-### Not in release 0.6.0
+### WebRTC, devices and incoming-call claim (release 0.7.0, Phase 9)
 
-These routes are **not registered** and answer 404, so nothing mocks them: `/v1/calls/:id/answer` and `/reject` and other live call controls, `/v1/webrtc/session` and `/v1/devices/register` (Phase 9, mobile and WebRTC); the `ai_agent` and `ivr` modes (Phase 10); `/v1/integrations/meta/provision` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
+Full guide: [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md). These routes answer 404 on a server older than 0.7.0.
+
+| Route | Scope | Idempotent | Purpose |
+|---|---|---|---|
+| `POST /v1/webrtc/session` `{ voiceAccountId }` | `webrtc:session` | no | WSS URL, SIP domain and username, time-limited TURN credentials. Never returns the SIP password. 503 `webrtc_unavailable`, 422 when the voice account is not WebRTC-enabled, 429 at 30 per minute per voice account |
+| `POST /v1/devices/register` | `devices:write` | yes | Register or update a device (upsert by `installationId`); push token stored encrypted |
+| `GET /v1/devices`, `GET /v1/devices/:id` | `devices:write` | no | Your devices only |
+| `POST /v1/devices/:id/token` | `devices:write` | yes | Rotate the push token |
+| `POST /v1/devices/:id/revoke` | `devices:write` | yes | Delete the token, refuse future claims |
+| `POST /v1/calls/:id/answer` `{ voiceAccountId, deviceId? }` | `calls:control` | no (naturally safe to repeat) | Claim a ringing call, returns a `MediaSession` with a single-use join token |
+| `POST /v1/calls/:id/reject` `{ reason }` | `calls:control` | yes | Decline for this voice account (`busy`, `declined`) |
+| `POST /v1/calls/:id/rejoin` | `calls:control` | no | A new `MediaSession` after a dropped device leg |
+| `GET /v1/calls/:id/ring` | `calls:read` | no | The ring session |
+
+Responses that carry a join token or TURN credentials are not stored by the idempotency layer, and any that were would have both redacted. Voice accounts gain `webrtc` and `incomingMode` (`sip` default, or `claim`); `VoiceAccountCreated.sip` gains `wssUrl`. New error codes: `already_answered` (409), `ring_not_active` (409), `device_revoked` (409), `not_eligible` (403), `webrtc_unavailable` (503). Status: IMPLEMENTED (RTC-01 to RTC-03), not yet run against a live server.
+
+### Not in release 0.7.0
+
+These routes are **not registered** and answer 404, so nothing mocks them: other live call controls beyond answer, reject and rejoin; the `ai_agent` and `ivr` modes (Phase 10); `/v1/integrations/meta/provision` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
 
 ## Limits
 

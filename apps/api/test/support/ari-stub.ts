@@ -20,6 +20,8 @@ export interface StubChannel {
   inStasis: boolean;
   appArgs: string[];
   muted: boolean;
+  /** Channel variables and functions readable through GET /channels/{id}/variable (e.g. PJSIP_HEADER(read,X-BZ-Join)). */
+  variables?: Record<string, string>;
 }
 export interface StubBridge {
   id: string;
@@ -129,7 +131,7 @@ export class AriStub {
   }
 
   /** A call arrives in the dialplan and enters Stasis (as `Stasis(bz-calls,...)` would). */
-  inbound(o: { context: string; exten: string; args: string[]; caller?: string; name?: string; id?: string }): string {
+  inbound(o: { context: string; exten: string; args: string[]; caller?: string; name?: string; id?: string; variables?: Record<string, string> }): string {
     const id = o.id ?? `${Math.floor(Date.now() / 1000)}.${++this.seq}`;
     const ch: StubChannel = {
       id,
@@ -142,10 +144,25 @@ export class AriStub {
       inStasis: true,
       appArgs: o.args,
       muted: false,
+      ...(o.variables ? { variables: { ...o.variables } } : {}),
     };
     this.channels.set(id, ch);
     this.emit('StasisStart', { args: o.args, channel: this.chanJson(ch) });
     return id;
+  }
+
+  /** Sets a readable channel variable (a SIP header function, for instance). */
+  setVariable(id: string, name: string, value: string): void {
+    const c = this.channels.get(id);
+    if (!c) throw new Error(`no channel ${id}`);
+    (c.variables ??= {})[name] = value;
+  }
+
+  /** The same StasisStart again (a replayed event): the runtime must treat it as the same call. */
+  replayStart(id: string): void {
+    const c = this.channels.get(id);
+    if (!c) throw new Error(`no channel ${id}`);
+    this.emit('StasisStart', { args: c.appArgs, channel: this.chanJson(c) });
   }
 
   answer(id: string): void {
@@ -325,6 +342,10 @@ export class AriStub {
         c.state = 'Ringing';
         this.emit('ChannelStateChange', { channel: this.chanJson(c) });
         return json(res, 204);
+      }
+      if (sub === 'variable' && method === 'GET') {
+        const v = c.variables?.[q('variable') ?? ''];
+        return v === undefined ? json(res, 404, { message: 'Provided variable was not found' }) : json(res, 200, { value: v });
       }
       if (sub === 'dtmf' && method === 'POST') return json(res, 204);
       if (sub === 'mute') {

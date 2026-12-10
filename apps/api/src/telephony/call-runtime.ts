@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDuplicateKey, type Store } from '../database/mongo';
 import type { CallEventSink, CallOwnershipResolver } from '../apps/contracts';
 import type { RequestMeta } from '../jobs/job.service';
@@ -35,6 +35,8 @@ import {
   type UncontrolledChannelView,
   sessionView,
 } from './call-model';
+import { JOIN_TOKEN_RE } from '../rtc/contracts';
+import type { RingCoordinator, RingPolicySnapshot } from '../rtc/ring-model';
 import type { RecordingService } from './recording.service';
 import type { DidDoc, EndpointDoc, TrunkDoc } from './sip.service';
 import { E164_RE, formatNumber } from './sip-model';
@@ -46,6 +48,11 @@ const TRUNK_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
 const OUT_CHANNEL_RE = /^PJSIP\/([a-z0-9][a-z0-9_.-]{2,31})-[0-9a-f]{8}$/;
 const ORIGINATED_CHANNEL_RE = /^bz-o-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const INBOUND_CTX_RE = /^bz-in-([a-z0-9][a-z0-9-]{1,30})$/;
+/** Join attempts: this many refusals per user name within the window block it (token guessing). */
+const JOIN_FAIL_LIMIT = 10;
+const JOIN_FAIL_WINDOW_MS = 5 * 60_000;
+const RING_SWEEP_MS = 60_000;
+type RingTimerKind = 'ring' | 'join' | 'reconnect';
 
 interface SettingDoc {
   _id: string;
@@ -121,6 +128,17 @@ export class CallRuntime extends EventEmitter {
   /** Phase 8 hooks: call-event routing (outbox) and call ownership (application tenancy). Optional: without them the runtime is unchanged. */
   private sink: CallEventSink | undefined;
   private ownership: CallOwnershipResolver | undefined;
+  /** Phase 9 hook: ring sessions (pull-to-join incoming calls). Without it every call is dialled to SIP contacts as before. */
+  private ring: RingCoordinator | undefined;
+  private readonly ringTimers = new Map<string, NodeJS.Timeout>();
+  /** Calls whose offer has not been withdrawn yet (no `ring_cancelled` event logged). */
+  private readonly ringOpen = new Set<string>();
+  /** Calls whose agent leg dropped and may come back (owner commands other than hangup wait). */
+  private readonly reconnecting = new Set<string>();
+  /** Stasis `join` channels being validated (a channel is never handled twice). */
+  private readonly joinPending = new Set<string>();
+  private readonly joinFails = new Map<string, { n: number; since: number }>();
+  private ringSweepTimer: NodeJS.Timeout | null = null;
   private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
 
   constructor(
@@ -145,9 +163,10 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Connects the Phase 8 event router and the ownership resolver (called once while the application context is built). */
-  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver }): void {
+  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver; ring?: RingCoordinator }): void {
     if (hooks.sink) this.sink = hooks.sink;
     if (hooks.ownership) this.ownership = hooks.ownership;
+    if (hooks.ring) this.ring = hooks.ring;
   }
 
   // ------------------------------------------------------------------------ collections and settings
@@ -239,6 +258,8 @@ export class CallRuntime extends EventEmitter {
     void this.connect();
     this.healthTimer = setInterval(() => void this.health(), this.o.healthIntervalMs);
     this.healthTimer.unref();
+    this.ringSweepTimer = setInterval(() => void this.ring?.sweep().catch((e) => this.o.log('warn', `ring sweep: ${String(e)}`)), RING_SWEEP_MS);
+    this.ringSweepTimer.unref();
   }
 
   async stop(): Promise<void> {
@@ -247,6 +268,10 @@ export class CallRuntime extends EventEmitter {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.healthTimer) clearInterval(this.healthTimer);
     this.reconnectTimer = this.healthTimer = null;
+    if (this.ringSweepTimer) clearInterval(this.ringSweepTimer);
+    this.ringSweepTimer = null;
+    for (const t of this.ringTimers.values()) clearTimeout(t);
+    this.ringTimers.clear();
     this.socket?.close();
     this.socket = null;
     this.connected = false;
@@ -403,7 +428,7 @@ export class CallRuntime extends EventEmitter {
         }
         const alive = doc.legs.filter((l) => l.state !== 'gone');
         // A leg replaced by a transfer keeps its role in the history but is not a party to the call any more.
-        const primaryGone = doc.legs.some((l) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred');
+        const primaryGone = doc.legs.some((l) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred' && l.cause_txt !== 'agent_lost' && l.cause_txt !== 'rejoined');
         const bridgeGone = doc.bridge_id !== null && !liveBr.has(doc.bridge_id) && isLive(doc.state);
         // Never got a bridge (the process died while setting the call up): nobody can be connected, so end it.
         const neverBridged = doc.bridge_id === null;
@@ -436,6 +461,7 @@ export class CallRuntime extends EventEmitter {
       const row = await this.sessionsCol().findOne({ _id: m[1]! });
       if (!row || isFinal(row.state)) await ari.request('DELETE', `/bridges/${seg(b.id)}`).catch((e) => this.o.log('warn', `orphan bridge ${b.id}: ${String(e)}`));
     }
+    await this.rearmRing().catch((e) => this.o.log('warn', `ring timers could not be re-armed: ${String(e)}`));
     await this.recordings.closeOrphans().catch((e) => this.o.log('warn', `closing open recordings: ${String(e)}`));
     // Sessions held in memory that the database no longer lists as live are dropped.
     if (eventSources.length) {
@@ -444,7 +470,7 @@ export class CallRuntime extends EventEmitter {
     // Channels stuck in our Stasis application without a call: give them back or drop them.
     const t = this.now().getTime();
     for (const c of channels) {
-      if (this.chan.has(c.id) || this.starting.has(c.id)) continue;
+      if (this.chan.has(c.id) || this.starting.has(c.id) || this.joinPending.has(c.id)) continue;
       const data = c.dialplan?.app_data ?? '';
       if (c.dialplan?.app_name !== 'Stasis' || !data.startsWith(`${ARI_APP},`)) continue;
       const created = c.creationtime ? Date.parse(c.creationtime) : 0;
@@ -452,7 +478,7 @@ export class CallRuntime extends EventEmitter {
       const kind = data.split(',')[1];
       try {
         if (kind === 'ep') await ari.request('POST', `/channels/${seg(c.id)}/continue`, { label: 'direct' });
-        else await ari.hangup(c.id, kind === 'out' ? 34 : 16);
+        else await ari.hangup(c.id, kind === 'out' ? 34 : kind === 'join' ? 21 : 16);
       } catch (err) {
         this.o.log('warn', `orphan channel ${c.id}: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -494,6 +520,16 @@ export class CallRuntime extends EventEmitter {
       case 'StasisStart': {
         const args = Array.isArray(ev.args) ? (ev.args as unknown[]).filter((a): a is string => typeof a === 'string') : [];
         if (!ch?.id) return;
+        if (args[0] === 'join') {
+          // A device joins a ringing call: validated outside the call's queue, attached inside it.
+          if (!this.chan.has(ch.id) && !this.joinPending.has(ch.id)) {
+            this.joinPending.add(ch.id);
+            void this.onJoinStart(ch)
+              .catch((err) => this.o.log('error', `join of ${ch.id}: ${err instanceof Error ? err.message : String(err)}`))
+              .finally(() => this.joinPending.delete(ch.id));
+          }
+          return;
+        }
         if (args[0] === 'leg') {
           sid = args[1] && UUID_RE.test(args[1]) ? args[1] : null;
         } else if (args[0] === 'ep' || args[0] === 'out') {
@@ -795,7 +831,18 @@ export class CallRuntime extends EventEmitter {
     this.reserved.set(sid, inbound ? inbound[1]! : null);
     try {
       const doc = this.baseDoc(sid, ch, inbound ? 'inbound' : 'internal', { ...extra, to: ep.extension });
-      await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined, parties });
+      // Ownership is resolved once, here: the ring decision depends on whose call this is.
+      await this.stamp(doc, parties);
+      let policy: RingPolicySnapshot | null = null;
+      if (this.ring) {
+        try {
+          policy = await this.ring.planIncoming(doc, ep.username);
+        } catch (err) {
+          this.o.log('warn', `ring planning of ${sid} failed, dialling SIP contacts: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (policy) await this.beginRing(doc, ari, policy);
+      else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined, parties, stamped: true });
     } finally {
       this.reserved.delete(sid);
     }
@@ -863,10 +910,10 @@ export class CallRuntime extends EventEmitter {
   private async begin(
     doc: CallSessionDoc,
     ari: AriClient,
-    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined; parties?: { callerUsername: string | null; calleeUsername: string | null } },
+    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined; parties?: { callerUsername: string | null; calleeUsername: string | null }; stamped?: boolean },
   ): Promise<void> {
     doc.state = 'routing';
-    await this.stamp(doc, c.parties ?? { callerUsername: null, calleeUsername: c.calleeEndpoint });
+    if (!c.stamped) await this.stamp(doc, c.parties ?? { callerUsername: null, calleeUsername: c.calleeEndpoint });
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
@@ -895,6 +942,286 @@ export class CallRuntime extends EventEmitter {
     } catch (err) {
       await this.logEvent(doc, 'setup_failed', null, { error: err instanceof Error ? err.message : 'error' });
       await this.finalize(doc._id, 'failed', 34, 'setup failed', ari);
+    }
+  }
+
+  // ------------------------------------------------------------------------ ring sessions (Phase 9)
+
+  /**
+   * An incoming call for a voice account in `claim` mode: the caller keeps ringing in the original
+   * session and the offer is published; nobody is dialled. The first device that answers through the
+   * API joins this very session (see attachJoinLeg).
+   */
+  private async beginRing(doc: CallSessionDoc, ari: AriClient, policy: RingPolicySnapshot): Promise<void> {
+    doc.state = 'routing';
+    try {
+      await this.sessionsCol().insertOne(doc);
+    } catch (err) {
+      if (isDuplicateKey(err)) return; // a restart replayed this channel: the earlier session owns it
+      throw err;
+    }
+    this.sessions.set(doc._id, doc);
+    this.chan.set(doc.a_channel_id, doc._id);
+    await this.logEvent(doc, 'created', doc.a_channel_id, { direction: doc.direction, from: doc.from, to: doc.to, trunk: doc.trunk_name });
+    const bridgeId = `bz-${doc._id}`;
+    try {
+      await ari.request('POST', `/channels/${seg(doc.a_channel_id)}/ring`);
+      await ari.request('POST', '/bridges', { type: 'mixing,dtmf_events', bridgeId });
+      doc.bridge_id = bridgeId;
+      // The ring row exists before the event: an application reacting to call.ringing finds it.
+      const open = await this.ring!.open(doc, policy);
+      this.ringOpen.add(doc._id);
+      if (this.tryEvent(doc, 'ringing')) doc.ringing_at = this.now();
+      await this.persist(doc);
+      await this.logEvent(doc, 'ringing', null, { ring: true, ringExpiresAt: open.expiresAt.toISOString(), targetVoiceAccountId: open.targetVoiceAccountId });
+      this.armRingTimer(doc._id, 'ring', open.expiresAt);
+    } catch (err) {
+      await this.logEvent(doc, 'setup_failed', null, { error: err instanceof Error ? err.message : 'error' });
+      await this.finalize(doc._id, 'failed', 34, 'setup failed', ari);
+    }
+  }
+
+  private armRingTimer(sid: string, kind: RingTimerKind, at: Date): void {
+    this.clearRingTimer(sid);
+    if (this.stopped) return;
+    const ms = Math.max(0, at.getTime() - this.now().getTime());
+    const t = setTimeout(() => {
+      if (this.ringTimers.get(sid) !== t) return;
+      this.ringTimers.delete(sid);
+      void this.enqueue(sid, () => this.onRingTimer(sid, kind)).catch((err) => this.o.log('error', `ring timer ${kind} of ${sid}: ${err instanceof Error ? err.message : String(err)}`));
+    }, ms);
+    t.unref();
+    this.ringTimers.set(sid, t);
+  }
+
+  private clearRingTimer(sid: string): void {
+    const t = this.ringTimers.get(sid);
+    if (t) clearTimeout(t);
+    this.ringTimers.delete(sid);
+  }
+
+  /** After an API restart: timers come back from the database; a deadline in the past fires at once. */
+  private async rearmRing(): Promise<void> {
+    if (!this.ring) return;
+    for (const r of await this.ring.live()) {
+      const doc = this.sessions.get(r.sessionId);
+      if (!doc) continue;
+      if (r.state === 'ringing') {
+        this.ringOpen.add(r.sessionId);
+        this.armRingTimer(r.sessionId, 'ring', r.deadline);
+      } else if (r.state === 'claimed') this.armRingTimer(r.sessionId, 'join', r.deadline);
+      else {
+        this.reconnecting.add(r.sessionId);
+        this.armRingTimer(r.sessionId, 'reconnect', r.deadline);
+      }
+    }
+  }
+
+  private async onRingTimer(sid: string, kind: RingTimerKind): Promise<void> {
+    const doc = this.sessions.get(sid);
+    const ring = this.ring;
+    if (!doc || isFinal(doc.state) || !ring) return;
+    if (kind === 'reconnect') {
+      if (await ring.reconnectExpired(sid)) {
+        this.reconnecting.delete(sid);
+        await this.finalize(sid, 'failed', 16, 'agent connection lost', this.ariClient);
+      }
+      return;
+    }
+    const outcome = kind === 'ring' ? await ring.expire(sid) : await ring.joinExpired(sid);
+    if (outcome === 'noop') return;
+    // After a claim the offer was already withdrawn ('answered_elsewhere'); a second cancel would contradict it.
+    if (kind === 'ring' || this.ringOpen.has(sid)) await this.withdrawOffer(doc, kind === 'ring' ? 'timeout' : 'join_timeout', outcome === 'fallback');
+    if (outcome === 'fallback') await this.dialFallback(doc);
+    else await this.finalize(sid, 'no_answer', 19, kind === 'ring' ? 'nobody answered' : 'the answering device did not connect', this.ariClient);
+  }
+
+  private async withdrawOffer(doc: CallSessionDoc, reason: string, fallback: boolean, extra: Record<string, unknown> = {}): Promise<void> {
+    this.ringOpen.delete(doc._id);
+    await this.logEvent(doc, 'ring_cancelled', null, { reason, fallback: fallback ? 'sip' : null, ...extra });
+  }
+
+  /** The fallback: the voice account's SIP contacts are dialled into the existing bridge, as in a normal call. */
+  private async dialFallback(doc: CallSessionDoc): Promise<void> {
+    const ari = this.ariClient;
+    if (!ari) {
+      await this.finalize(doc._id, 'runtime_lost', null, 'ARI went away', null);
+      return;
+    }
+    const username = doc.endpoint_usernames[0] ?? '';
+    try {
+      const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username, enabled: true });
+      if (!ep) throw new Error('the voice account endpoint is not available');
+      const legId = `bz-${doc._id}-b1`;
+      doc.legs.push(this.mkLeg(legId, 'callee', 'endpoint', { endpoint: ep.username, number: ep.extension }, 'dialing'));
+      this.chan.set(legId, doc._id);
+      await ari.request('POST', '/channels/create', { endpoint: `PJSIP/${ep.username}`, app: ARI_APP, appArgs: `leg,${doc._id}`, channelId: legId, originator: doc.a_channel_id });
+      await ari.request('POST', `/channels/${seg(legId)}/dial`, { caller: doc.a_channel_id, timeout: 30 });
+      await this.persist(doc);
+    } catch (err) {
+      await this.logEvent(doc, 'setup_failed', null, { error: err instanceof Error ? err.message : 'error' });
+      await this.finalize(doc._id, 'failed', 34, 'setup failed', ari);
+    }
+  }
+
+  // The methods below are called by RingService, on the call's own queue.
+
+  hasLiveSession(sid: string): boolean {
+    const doc = this.sessions.get(sid);
+    return !!doc && !isFinal(doc.state);
+  }
+
+  private liveForRing(sid: string): CallSessionDoc {
+    const doc = this.sessions.get(sid);
+    if (!doc || isFinal(doc.state)) throw new CallError('call_state_changed', 'this call has already ended');
+    return doc;
+  }
+
+  /** A device won the claim: its join window starts and the offer is withdrawn from everybody else. */
+  ringClaimed(sid: string, c: { voiceAccountId: string; deviceId: string | null; joinExpiresAt: Date }): Promise<void> {
+    return this.enqueue(sid, async () => {
+      const doc = this.liveForRing(sid);
+      if (!this.ringOpen.has(sid)) throw new CallError('call_state_changed', 'the offer is no longer open');
+      this.armRingTimer(sid, 'join', c.joinExpiresAt);
+      await this.logEvent(doc, 'ring_claimed', null, { voiceAccountId: c.voiceAccountId, deviceId: c.deviceId, joinExpiresAt: c.joinExpiresAt.toISOString() });
+      await this.withdrawOffer(doc, 'answered_elsewhere', false, { voiceAccountId: c.voiceAccountId, deviceId: c.deviceId });
+    });
+  }
+
+  /** The application declined; RingService already moved the row to `fallback` or `missed`. */
+  ringRejected(sid: string, reason: 'busy' | 'declined', outcome: 'fallback' | 'missed'): Promise<void> {
+    return this.enqueue(sid, async () => {
+      const doc = this.liveForRing(sid);
+      this.clearRingTimer(sid);
+      await this.withdrawOffer(doc, 'rejected', outcome === 'fallback');
+      if (outcome === 'fallback') await this.dialFallback(doc);
+      else await this.finalize(sid, reason === 'busy' ? 'busy' : 'rejected', reason === 'busy' ? 17 : 21, 'rejected by the application', this.ariClient);
+    });
+  }
+
+  /** A new join token was issued for a call that already has an agent (or lost one). Only checks that the call is still there. */
+  rejoinIssued(sid: string, _joinExpiresAt: Date): Promise<void> {
+    return this.enqueue(sid, async () => {
+      this.liveForRing(sid);
+    });
+  }
+
+  // ------------------------------------------------------------------------ joining (device INVITE to bzjoin)
+
+  private joinBlocked(username: string): boolean {
+    const f = this.joinFails.get(username);
+    if (!f) return false;
+    if (this.now().getTime() - f.since > JOIN_FAIL_WINDOW_MS) {
+      this.joinFails.delete(username);
+      return false;
+    }
+    return f.n >= JOIN_FAIL_LIMIT;
+  }
+
+  private async joinRefused(ch: AriChannel, username: string | null, why: string): Promise<void> {
+    if (username) {
+      const t = this.now().getTime();
+      const cur = this.joinFails.get(username);
+      const f = cur && t - cur.since <= JOIN_FAIL_WINDOW_MS ? cur : { n: 0, since: t };
+      f.n++;
+      this.joinFails.set(username, f);
+      if (this.joinFails.size > 5000) this.joinFails.clear();
+      if (f.n === JOIN_FAIL_LIMIT) {
+        await this.audit.append({ actorType: 'system', action: 'rtc.join.refused', targetType: 'endpoint', targetId: username, result: 'denied', details: { why, failures: f.n, windowMinutes: JOIN_FAIL_WINDOW_MS / 60_000 } }).catch(() => undefined);
+      }
+    }
+    await this.ariClient?.hangup(ch.id, 21).catch(() => undefined);
+  }
+
+  /** Validates the join token of a device that dialled `bzjoin`. The token is not used up here. */
+  private async onJoinStart(ch: AriChannel): Promise<void> {
+    const ari = this.ariClient;
+    const ring = this.ring;
+    const username = OUT_CHANNEL_RE.exec(ch.name ?? '')?.[1] ?? null;
+    if (!ari || !ring || !username) {
+      await ari?.hangup(ch.id, 21).catch(() => undefined);
+      return;
+    }
+    if (this.joinBlocked(username)) {
+      await ari.hangup(ch.id, 21).catch(() => undefined);
+      return;
+    }
+    let token: string | null = null;
+    try {
+      const v = await ari.request<{ value?: unknown }>('GET', `/channels/${seg(ch.id)}/variable`, { variable: 'PJSIP_HEADER(read,X-BZ-Join)' });
+      token = typeof v.value === 'string' ? v.value.trim() : null;
+    } catch {
+      token = null;
+    }
+    if (!token || !JOIN_TOKEN_RE.test(token)) return this.joinRefused(ch, username, 'missing or malformed token');
+    const hash = createHash('sha256').update(token, 'utf8').digest('hex');
+    const r = await ring.consumeJoin(username, hash).catch(() => null);
+    if (!r) return this.joinRefused(ch, username, 'token not valid');
+    await this.enqueue(r.sessionId, () => this.attachJoinLeg(r, ch, hash, username));
+  }
+
+  /** Runs on the call's queue: one winner per token, the caller and the device end up in the original bridge. */
+  private async attachJoinLeg(r: { sessionId: string; mode: 'first' | 'rejoin'; voiceAccountId: string; deviceId: string | null }, ch: AriChannel, hash: string, username: string): Promise<void> {
+    const sid = r.sessionId;
+    const doc = this.sessions.get(sid);
+    const ari = this.ariClient;
+    const ring = this.ring;
+    const j = ch.id;
+    if (!doc || isFinal(doc.state) || !ari || !ring || !doc.bridge_id) {
+      await ari?.hangup(j, 21).catch(() => undefined);
+      return;
+    }
+    // Uses the token (atomic): a second INVITE with the same token, or one replaced by a rejoin, loses here.
+    if (!(await ring.connected(sid, j, hash).catch(() => false))) {
+      await this.joinRefused(ch, username, 'token already used');
+      return;
+    }
+    this.joinFails.delete(username);
+    this.clearRingTimer(sid);
+    const first = r.mode === 'first';
+    try {
+      const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username });
+      await ari.request('POST', `/channels/${seg(j)}/answer`);
+      if (first) {
+        await ari.request('POST', `/channels/${seg(doc.a_channel_id)}/answer`);
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id)}/addChannel`, { channel: `${doc.a_channel_id},${j}` });
+      } else {
+        // The new connection replaces whatever is left of the old one.
+        for (const old of doc.legs.filter((l) => l.role === 'callee' && l.state !== 'gone')) {
+          await this.removeFromBridges(doc, old, ari);
+          old.state = 'gone';
+          old.left_at = this.now();
+          old.cause = 16;
+          old.cause_txt = 'rejoined';
+          this.chan.delete(old.channel_id);
+          await ari.hangup(old.channel_id).catch(() => undefined);
+        }
+        if (this.reconnecting.delete(sid)) await ari.request('DELETE', `/bridges/${seg(doc.bridge_id)}/moh`).catch(() => undefined);
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id)}/addChannel`, { channel: j });
+      }
+      const t = this.now();
+      const leg = this.mkLeg(j, 'callee', 'endpoint', { endpoint: username, number: ep?.extension ?? null }, 'up');
+      leg.joined_at = t;
+      doc.legs.push(leg);
+      if (!doc.endpoint_usernames.includes(username)) doc.endpoint_usernames.push(username);
+      this.chan.set(j, sid);
+      if (first) {
+        doc.answered_at = t;
+        const caller = this.findLeg(doc, doc.a_channel_id);
+        if (caller) caller.joined_at = t;
+        this.tryEvent(doc, 'answered');
+        this.tryEvent(doc, 'bridged');
+        await this.persist(doc);
+        await this.logEvent(doc, 'answered', j, { claim: true, voiceAccountId: r.voiceAccountId, deviceId: r.deviceId });
+        await this.startPolicyRecording(doc);
+      } else {
+        await this.persist(doc);
+        await this.logEvent(doc, 'agent_rejoined', j, { voiceAccountId: r.voiceAccountId, deviceId: r.deviceId });
+      }
+    } catch (err) {
+      await this.logEvent(doc, 'bridge_failed', j, { error: err instanceof Error ? err.message : 'error' });
+      await ari.hangup(j).catch(() => undefined);
+      await this.finalize(sid, 'failed', 34, 'could not connect the call', ari);
     }
   }
 
@@ -943,13 +1270,7 @@ export class CallRuntime extends EventEmitter {
         this.tryEvent(doc, 'bridged');
         await this.persist(doc);
         await this.logEvent(doc, 'answered', leg.channel_id, {});
-        try {
-          const rec = await this.recordings.start(doc._id, 'policy', null);
-          if (rec) await this.logEvent(doc, 'recording_started', null, { recordingId: rec._id, name: rec.name });
-        } catch (err) {
-          await this.logEvent(doc, 'recording_refused', null, { reason: err instanceof CallError ? err.code : 'error' });
-          await this.audit.append({ actorType: 'system', action: 'recording.refused', targetType: 'call', targetId: doc._id, result: 'denied', details: { reason: err instanceof CallError ? err.code : 'error' } });
-        }
+        await this.startPolicyRecording(doc);
       } else if (leg.role === 'participant' || leg.role === 'transfer_target') {
         await this.joinLeg(doc, leg, ari);
       }
@@ -959,6 +1280,17 @@ export class CallRuntime extends EventEmitter {
       else {
         await ari.hangup(leg.channel_id).catch(() => undefined);
       }
+    }
+  }
+
+  /** The recording policy starts (or refuses) a recording the moment a call is answered. */
+  private async startPolicyRecording(doc: CallSessionDoc): Promise<void> {
+    try {
+      const rec = await this.recordings.start(doc._id, 'policy', null);
+      if (rec) await this.logEvent(doc, 'recording_started', null, { recordingId: rec._id, name: rec.name });
+    } catch (err) {
+      await this.logEvent(doc, 'recording_refused', null, { reason: err instanceof CallError ? err.code : 'error' });
+      await this.audit.append({ actorType: 'system', action: 'recording.refused', targetType: 'call', targetId: doc._id, result: 'denied', details: { reason: err instanceof CallError ? err.code : 'error' } });
     }
   }
 
@@ -1025,6 +1357,23 @@ export class CallRuntime extends EventEmitter {
       await this.persist(doc);
       return;
     }
+    // The device that answered a ring session lost its connection while the caller is still there: wait for it to rejoin.
+    if (leg.role === 'callee' && this.ring && doc.app_id && doc.answered_at && this.findLeg(doc, doc.a_channel_id)?.state !== 'gone' && !this.hints.has(sid)) {
+      const lost = await this.ring.legLost(sid, cause).catch((e) => {
+        this.o.log('warn', `agent loss of ${sid} could not be recorded: ${String(e)}`);
+        return null;
+      });
+      const ari = this.ariClient;
+      if (lost && ari) {
+        leg.cause_txt = 'agent_lost'; // reconcile reads this: the call is waiting, not over
+        this.reconnecting.add(sid);
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/moh`, { mohClass: 'default' }).catch(() => undefined);
+        await this.persist(doc);
+        await this.logEvent(doc, 'agent_lost', channelId, { cause, reconnectUntil: lost.reconnectUntil.toISOString() });
+        this.armRingTimer(sid, 'reconnect', lost.reconnectUntil);
+        return;
+      }
+    }
     // A caller or callee leg ended: the call is over.
     const answered = doc.answered_at !== null;
     let reason: EndReason;
@@ -1056,6 +1405,11 @@ export class CallRuntime extends EventEmitter {
     }
     // Make the call final in the database first: whatever Asterisk does next cannot reopen it.
     await this.persist(doc);
+    this.clearRingTimer(sid);
+    this.reconnecting.delete(sid);
+    // The ring row is settled before the final event so the event can carry its outcome; an offer nobody withdrew is withdrawn now.
+    if (this.ringOpen.delete(sid)) await this.logEvent(doc, 'ring_cancelled', null, { reason: reason === 'canceled' ? 'caller_hangup' : 'call_ended', fallback: null });
+    if (this.ring) await this.ring.callEnded(doc).catch((e) => this.o.log('warn', `ring session of ${sid} could not be closed: ${String(e)}`));
     await this.logEvent(doc, 'ended', null, { reason, cause });
     // The remaining parties hear the matching tone (busy, rejected, congestion, no answer).
     const hangupCause = ({ busy: 17, rejected: 21, congestion: 34, no_answer: 19 } as Partial<Record<EndReason, number>>)[reason];
@@ -1121,11 +1475,12 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Runs an owner command on one call, in order with its events. */
-  private command<T>(sid: string, fn: (doc: CallSessionDoc, ari: AriClient) => Promise<T>): Promise<T> {
+  private command<T>(sid: string, fn: (doc: CallSessionDoc, ari: AriClient) => Promise<T>, opts: { duringReconnect?: boolean } = {}): Promise<T> {
     const ari = this.requireAri();
     return this.enqueue(sid, async () => {
       const doc = this.sessions.get(sid);
       if (!doc || isFinal(doc.state)) throw new CallError('call_state_changed', 'this call has already ended');
+      if (this.reconnecting.has(sid) && !opts.duringReconnect) throw new CallError('call_state_changed', 'the agent is reconnecting; only hanging up is possible now');
       try {
         return await fn(doc, ari);
       } catch (err) {
@@ -1163,7 +1518,7 @@ export class CallRuntime extends EventEmitter {
       }
       await this.logEvent(doc, 'hangup_requested', input.legId ?? null, { reason });
       await this.auditCmd('calls.hangup', doc, actorId, meta, { legId: input.legId ?? null, reason }, actorType);
-    });
+    }, { duringReconnect: true });
   }
 
   private async auditCmd(action: string, doc: CallSessionDoc, actorId: string, meta: RequestMeta, details: Record<string, unknown> = {}, actorType: 'owner' | 'application' = 'owner') {

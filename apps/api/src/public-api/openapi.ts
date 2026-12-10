@@ -36,6 +36,11 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   concurrency_limit: 429,
   quota_exceeded: 429,
   runtime_unavailable: 503,
+  already_answered: 409,
+  ring_not_active: 409,
+  device_revoked: 409,
+  not_eligible: 403,
+  webrtc_unavailable: 503,
 };
 
 export function apiVersion(): string {

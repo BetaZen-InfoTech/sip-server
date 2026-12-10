@@ -1,5 +1,6 @@
 import { toPublicCallView, type CallEventSink, type CallOwnership, type PublicEventType, type UsageRecorder } from '../apps/contracts';
 import type { Store, Tx } from '../database/mongo';
+import type { RingSessionDoc } from '../rtc/ring-model';
 import type { CallEventDoc, CallSessionDoc, RecordingDoc } from '../telephony/call-model';
 import type { OutboxEventBus } from './event-bus';
 
@@ -10,6 +11,7 @@ interface Mapped {
 }
 
 const MISSED_REASONS = new Set(['no_answer', 'busy', 'canceled', 'rejected']);
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 
 /**
  * Turns the call runtime's internal events into the public events of the application that owns
@@ -34,10 +36,38 @@ export class CallEventRouter implements CallEventSink {
     switch (event.type) {
       case 'created':
         return session.direction === 'inbound' ? [{ type: 'call.incoming', dedupeKey: `${sid}:incoming` }] : [{ type: 'call.created', dedupeKey: `${sid}:created` }];
-      case 'ringing':
+      case 'ringing': {
+        // A ring session (Phase 9): the call is offered to devices instead of ringing a SIP contact.
+        if (event.data.ring === true) {
+          const ring = {
+            mode: 'claim',
+            expiresAt: str(event.data.ringExpiresAt),
+            targetVoiceAccountId: str(event.data.targetVoiceAccountId),
+            answerPath: `/v1/calls/${sid}/answer`,
+          };
+          return [{ type: 'call.ringing', dedupeKey: `${sid}:ringing`, extra: { ring } }];
+        }
         return [{ type: 'call.ringing', dedupeKey: `${sid}:ringing` }];
+      }
+      case 'ring_claimed':
+        return [{ type: 'call.claimed', dedupeKey: `${sid}:claimed:${event.seq}`, extra: { claim: { voiceAccountId: str(event.data.voiceAccountId), deviceId: str(event.data.deviceId), joinExpiresAt: str(event.data.joinExpiresAt) } } }];
+      case 'ring_cancelled': {
+        const reason = str(event.data.reason) ?? 'call_ended';
+        const by = str(event.data.voiceAccountId);
+        return [
+          {
+            type: 'call.ring_cancelled',
+            dedupeKey: `${sid}:ring_cancelled`,
+            extra: { ring: { reason, answeredBy: by ? { voiceAccountId: by, deviceId: str(event.data.deviceId) } : null, fallback: str(event.data.fallback) } },
+          },
+        ];
+      }
+      case 'agent_lost':
+        return [{ type: 'call.reconnecting', dedupeKey: `${sid}:reconnecting:${event.seq}`, extra: { reconnect: { deadline: str(event.data.reconnectUntil) } } }];
+      case 'agent_rejoined':
+        return [{ type: 'call.reconnected', dedupeKey: `${sid}:reconnected:${event.seq}`, extra: { claim: { voiceAccountId: str(event.data.voiceAccountId), deviceId: str(event.data.deviceId) } } }];
       case 'answered':
-        return [{ type: 'call.answered', dedupeKey: `${sid}:answered` }];
+        return [{ type: 'call.answered', dedupeKey: `${sid}:answered`, ...(event.data.claim === true ? { extra: { claim: { voiceAccountId: str(event.data.voiceAccountId), deviceId: str(event.data.deviceId) } } } : {}) }];
       case 'hold':
         return [{ type: 'call.held', dedupeKey: seqKey, extra: { legId } }];
       case 'unhold':
@@ -85,6 +115,11 @@ export class CallEventRouter implements CallEventSink {
       for (const m of mapped) {
         const extra = { ...(m.extra ?? {}) };
         if (m.type === 'call.merged') extra.mergedWith = await this.sameAppSession(appId, String(event.type === 'merged' ? event.data.from : event.data.target), tx);
+        if (event.type === 'ended') {
+          // The outcome of the ring session (written just before this event) travels with the final event.
+          const ring = await this.store.col<RingSessionDoc>('ring_sessions').findOne({ _id: session._id }, { session: tx, projection: { state: 1, end_cause: 1 } });
+          if (ring) extra.ring = { state: ring.state, endCause: ring.end_cause };
+        }
         if (m.type === 'recording.completed') {
           const rec = await this.store.col<RecordingDoc>('recordings').findOne({ name: String(event.data.name ?? ''), session_id: session._id }, { session: tx });
           extra.recordingId = rec?._id ?? null;
