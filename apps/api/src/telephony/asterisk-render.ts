@@ -53,7 +53,7 @@ export interface RenderTrunk {
   /** Plain text: outbound digest authentication needs it. Only for register mode. */
   password: string | null;
   fromDomain: string | null;
-  dids: { e164: string; endpointUsername: string | null; label: string }[];
+  dids: { e164: string; endpointUsername: string | null; label: string; /** Phase 10: an IVR or AI route exists for this number (controlled mode only). */ managed?: boolean }[];
 }
 
 export interface RenderInput {
@@ -306,6 +306,9 @@ function renderDialplan(input: RenderInput): string {
         L.push(`exten => ${form},1,NoOp(BetaZen DID ${d.e164}${d.label ? ` (${d.label})` : ''})`);
         if (d.endpointUsername) {
           L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ...dialEndpoint(d.endpointUsername, controlled));
+        } else if (d.managed && controlled) {
+          // Phase 10: the number is routed to an IVR flow or an AI agent.
+          L.push(` same => n,Gosub(bz-limit,s,1(${t.name},${t.maxChannels}))`, ` same => n,Stasis(${STASIS_APP},did,${d.e164})`, ' same => n,Hangup(34)');
         } else {
           L.push(' same => n,Hangup(21)');
         }

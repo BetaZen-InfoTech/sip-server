@@ -15,6 +15,8 @@ import { RingAdminController } from './ring.controller';
 import { RtcAdminController, PushAdminController } from './rtc.controller';
 import { SipController } from './sip.controller';
 import { TenancyController } from './tenancy.controller';
+import { AiController, AppAiPolicyController, CallAiController } from './ai.controller'; // Phase 10
+import { DidRoutesController, IvrController, VoicePromptsController } from './ivr.controller'; // Phase 10
 import {
   ApiError,
   ApiExceptionFilter,
@@ -28,13 +30,15 @@ import { OwnerSessionGuard } from './owner-session.guard';
 import { APP_CONTEXT } from './tokens';
 
 export const ADMIN_PREFIX = 'admin/v1';
+/** Phase 10: the one route that takes a non-JSON body. Still CSRF-safe: audio/wav is not CORS-safelisted and the guard checks X-CSRF-Token. */
+const PROMPT_AUDIO_PATH = /^\/admin\/v1\/voice-prompts\/[0-9a-f-]{36}\/audio$/i;
 
 @Module({})
 class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, RtcAdminController, PushAdminController, RingAdminController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }
@@ -73,7 +77,10 @@ export async function createAdminApp(ctx: AppContext, opts: AdminAppOptions = {}
   for (const p of ['auth/login', 'auth/possession', 'auth/second-factor', 'auth/resend', 'enrollment/begin', 'enrollment/complete', 'auth/step-up/start']) {
     server.use(`/${ADMIN_PREFIX}/${p}`, authLimiter.middleware('auth'));
   }
-  server.use(jsonOnlyMiddleware);
+  // Phase 10: larger JSON for flow graphs and agent configs, raw WAV for prompt audio (both before the global 32 kb parser).
+  server.use([`/${ADMIN_PREFIX}/ivr`, `/${ADMIN_PREFIX}/ai`], express.json({ limit: '256kb', strict: true, type: 'application/json' }));
+  server.use(`/${ADMIN_PREFIX}/voice-prompts`, express.raw({ type: ['audio/wav', 'audio/x-wav', 'audio/wave'], limit: '6mb' }));
+  server.use((req, res, next) => (req.method === 'PUT' && PROMPT_AUDIO_PATH.test(req.path) ? next() : jsonOnlyMiddleware(req, res, next)));
   server.use(express.json({ limit: '32kb', strict: true, type: 'application/json' }));
   server.use(cookieParser());
   server.use(expressErrorHandler(filter));

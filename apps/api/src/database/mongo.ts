@@ -55,6 +55,23 @@ export const COLLECTIONS = [
   // 0007: WebRTC ring sessions and devices
   'ring_sessions',
   'devices',
+  // 0008: IVR, AI, translation
+  'ivr_flows',
+  'ivr_versions',
+  'voice_prompts',
+  'did_routes',
+  'ivr_runs',
+  'ai_providers',
+  'ai_agents',
+  'ai_agent_versions',
+  'ai_sessions',
+  'translation_sessions',
+  'transcripts',
+  'transcript_segments',
+  'summaries',
+  'ai_usage_daily',
+  'ai_jobs',
+  'app_ai_policies',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

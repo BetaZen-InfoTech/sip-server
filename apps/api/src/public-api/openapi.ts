@@ -41,6 +41,21 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   device_revoked: 409,
   not_eligible: 403,
   webrtc_unavailable: 503,
+  graph_invalid: 422,
+  draft_conflict: 409,
+  flow_not_published: 409,
+  prompt_missing: 422,
+  target_not_allowed: 422,
+  ai_disabled: 409,
+  ai_budget_exceeded: 429,
+  ai_capacity: 429,
+  mode_conflict: 409,
+  capability_not_supported: 422,
+  provider_key_missing: 409,
+  provider_not_allowed: 403,
+  compliance_ack_required: 409,
+  transcript_not_available: 409,
+  media_unavailable: 503,
 };
 
 export function apiVersion(): string {

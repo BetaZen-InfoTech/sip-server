@@ -762,6 +762,8 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     }
     await this.store.transaction(async (tx) => {
       await this.allocations().deleteOne({ _id: number, app_id: app._id }, { session: tx });
+      // A number routed to this application's IVR flow or AI agent must not keep running it after release.
+      await this.store.col('did_routes').deleteOne({ _id: number as never, app_id: app._id } as never, { session: tx });
       await this.log(actor, meta, 'did.released', 'did_number', number, { appId: app._id }, tx);
     });
   }

@@ -438,6 +438,8 @@ export interface CallSessionView {
   /** Phase 8: set when the call belongs to an application. */
   applicationId?: string | null;
   tenantId?: string | null;
+  /** Phase 10: who controls the call. Absent on older servers (treated as 'human'). */
+  mode?: 'human' | 'ivr' | 'ai_agent' | 'translation';
 }
 export interface CallEventView {
   seq: number;
@@ -862,3 +864,5 @@ export interface PushResultView {
   error: string | null;
   tokenInvalid: boolean;
 }
+// Phase 10: IVR, AI and translation types and helpers.
+export * from './api-voice';

@@ -78,6 +78,7 @@ ASTERISK_URL="https://downloads.asterisk.org/pub/telephony/asterisk/releases/ast
 PREFIX=/opt/betazen-sip
 ETC=/etc/betazen-sip
 STATE=/var/lib/betazen-sip
+PROMPTS_DIR=/var/lib/betazen-prompts # Phase 10: IVR and AI prompt audio (.sln16, content-addressed)
 LOGDIR=/var/log/betazen-sip
 LOG="$LOGDIR/install.log"
 BUILD_LOG="$LOGDIR/asterisk-build.log"
@@ -376,7 +377,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1080,6 +1081,8 @@ s110_app_release() {
   # s20 runs once and servers upgraded from 0.5.0 or older do not have it: systemd refuses
   # to start a unit whose ReadWritePaths entry is missing.
   install -d -m 0750 -o betazen-api -g betazen-api "$LOGDIR/api"
+  # Phase 10: voice prompts (written by the API, read by Asterisk through the group); also a ReadWritePaths entry.
+  install -d -m 2750 -o betazen-api -g "$(getent group asterisk >/dev/null 2>&1 && echo asterisk || echo betazen-api)" "$PROMPTS_DIR"
   version="$(sed -n 's/^version //p' "$BUNDLE_DIR/MANIFEST")"
   digest="$(sha256sum "$BUNDLE_DIR/MANIFEST" | cut -c1-12)"
   dest="$PREFIX/releases/$version-$digest"
@@ -1174,7 +1177,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 # AF_NETLINK: read-only interface listing (public IP detection); no capabilities, so no changes.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=$LOGDIR/api /run/betazen-sip
+ReadWritePaths=$LOGDIR/api /run/betazen-sip $PROMPTS_DIR
 
 [Install]
 WantedBy=multi-user.target
@@ -1621,6 +1624,37 @@ EOF
   fi
 }
 
+# ---------------------------------------------------------------------- voice media (Phase 10)
+# IVR and AI prompts: the API writes content-addressed .sln16 files to $PROMPTS_DIR and Asterisk plays them as
+# sound:bz-prompts/<xx>/<sha256> through a symlink in its sounds directory. AI audio uses External Media over
+# loopback RTP (chan_rtp). Idempotent; never touches existing prompt files.
+s118_voice_media() {
+  local mod sounds=/var/lib/asterisk/sounds link
+  install -d -m 2750 -o betazen-api -g asterisk "$PROMPTS_DIR"
+  chown betazen-api:asterisk "$PROMPTS_DIR"; chmod 2750 "$PROMPTS_DIR"
+  link="$sounds/bz-prompts"
+  if [ -L "$link" ]; then
+    [ "$(readlink "$link")" = "$PROMPTS_DIR" ] || warn "$link is a symlink to $(readlink "$link"), not $PROMPTS_DIR: leaving it; IVR prompts will not play"
+  elif [ -e "$link" ]; then
+    warn "$link exists and is not a symlink: leaving it; IVR prompts will not play until it is moved aside and the installer is run again"
+  else
+    install -d -m 0755 "$sounds"
+    ln -s "$PROMPTS_DIR" "$link"; info "voice prompts: $link -> $PROMPTS_DIR"
+  fi
+  # Optional features: a missing or unloadable module only blocks IVR prompts and AI calling, never the install.
+  #   format_sln plays the 16 kHz signed-linear prompt files; chan_rtp carries the AI media over loopback;
+  #   res_ari_playbacks controls playbacks; codec_resample converts between the call codec and slin16.
+  for mod in chan_rtp res_ari_playbacks format_sln codec_resample; do
+    if [ ! -f "/usr/lib/asterisk/modules/$mod.so" ]; then warn "IVR/AI media BLOCKED: Asterisk module $mod.so is missing (rebuild Asterisk with the default menuselect)"; continue; fi
+    ast_module_loaded "$mod" || asterisk -rx "module load $mod.so" >/dev/null 2>&1 || true
+    ast_module_loaded "$mod" || warn "IVR/AI media BLOCKED: Asterisk module $mod is not loaded; check the Asterisk log"
+  done
+  # The asterisk user must be able to enter the directory the API writes to.
+  if command -v runuser >/dev/null 2>&1; then
+    if runuser -u asterisk -- test -x "$PROMPTS_DIR" 2>/dev/null; then info "voice prompts: readable by asterisk"; else warn "IVR/AI media BLOCKED: user asterisk cannot enter $PROMPTS_DIR (it must belong to the asterisk group)"; fi
+  fi
+}
+
 s120_tls_selfsigned() {
   install -d -m 0755 -o root -g root "$TLS_DIR"
   local ips san primary
@@ -1719,6 +1753,20 @@ location /v1/ {
     proxy_set_header Connection "";
     proxy_read_timeout 30s;
 }
+# Phase 10: IVR flows and AI agents carry larger JSON documents.
+location ~ ^/v1/(ivr|ai)/ {
+    client_max_body_size 256k;
+    limit_req zone=betazen_api burst=40 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 60s;
+}
 location = /v1/auth/token {
     limit_req zone=betazen_auth burst=10 nodelay;
     include snippets/betazen-headers.conf;
@@ -1809,6 +1857,34 @@ location ~ ^/admin/v1/(auth/(login|possession|second-factor|resend|step-up/start
     proxy_set_header X-Request-Id \$request_id;
     proxy_set_header Connection "";
     proxy_read_timeout 30s;
+}
+# Phase 10: flow graphs and agent configurations; prompt audio uploads (WAV, up to 6 MB).
+location ~ ^/admin/v1/(ivr|ai)/ {
+    client_max_body_size 256k;
+    limit_req zone=betazen_api burst=40 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id \$request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 60s;
+}
+location ~ ^/admin/v1/voice-prompts/[0-9a-f-]{36}/audio\$ {
+    client_max_body_size 8m;
+    client_body_timeout 60s;
+    limit_req zone=betazen_api burst=20 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id \$request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 60s;
 }
 location /assets/ {
     include snippets/betazen-headers.conf;

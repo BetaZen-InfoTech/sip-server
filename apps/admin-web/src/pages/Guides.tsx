@@ -3,6 +3,7 @@ import { api as request, type TlsState } from '../api';
 import { Badge, CodeBlock, PageHeader } from '../ui';
 import { publicEndpoint } from '../public-endpoint';
 import { DomainSetup } from './Domains';
+import { AiIvrGuide } from './guides/AiIvrGuide';
 
 const GUIDES = [
   { id: 'dns', title: 'Domain & SSL setup' },
@@ -13,6 +14,7 @@ const GUIDES = [
   { id: 'meta', title: 'WhatsApp Business Calling (Meta)' },
   { id: 'webrtc', title: 'WebRTC calling' },
   { id: 'mobile', title: 'Mobile incoming calls' },
+  { id: 'ai', title: 'IVR, AI agents and translation' },
 ] as const;
 type GuideId = (typeof GUIDES)[number]['id'];
 
@@ -338,6 +340,7 @@ export function Guides() {
               </Note>
             </>
           )}
+          {id === 'ai' && <AiIvrGuide />}
 
           {id === 'dns' && (
             <>

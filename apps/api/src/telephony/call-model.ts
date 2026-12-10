@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { OwnedSessionFields } from '../apps/contracts';
+import type { VoiceMode, VoiceSessionFields } from '../voice/contracts';
 
 /**
  * Call model (Phase 7): the session state machine, stored documents, validation schemas and the
@@ -57,6 +58,8 @@ export interface CallSessionView {
   /** Owning application and tenant (null for the owner's own calls). */
   applicationId: string | null;
   tenantId: string | null;
+  /** Phase 10: who runs the call right now (a person, the IVR, an AI agent or the translator). */
+  mode: VoiceMode;
 }
 export interface CallEventView {
   seq: number;
@@ -225,7 +228,7 @@ export interface CallLegDoc {
   cause_txt: string | null;
 }
 
-export interface CallSessionDoc extends OwnedSessionFields {
+export interface CallSessionDoc extends OwnedSessionFields, VoiceSessionFields {
   _id: string;
   state: CallState;
   controlled: boolean;
@@ -441,6 +444,7 @@ export function sessionView(s: CallSessionDoc, recording: { id: string; state: '
     hangupText: s.hangup_text,
     applicationId: s.app_id ?? null,
     tenantId: s.tenant_id ?? null,
+    mode: s.mode ?? 'human',
   };
 }
 
@@ -541,7 +545,9 @@ export type CallErrorCode =
   | 'not_found' // 404
   | 'conflict' // 409
   | 'outbound_blocked' // 409
-  | 'recording_disabled'; // 409
+  | 'recording_disabled' // 409
+  | 'mode_conflict' // 409 (Phase 10: the call is run by an IVR, an AI agent or the translator)
+  | 'media_unavailable'; // 503 (Phase 10)
 
 export class CallError extends Error {
   override readonly name = 'CallError';
@@ -565,4 +571,6 @@ export const CALL_ERROR_STATUS: Record<CallErrorCode, number> = {
   conflict: 409,
   outbound_blocked: 409,
   recording_disabled: 409,
+  mode_conflict: 409,
+  media_unavailable: 503,
 };

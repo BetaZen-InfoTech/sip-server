@@ -613,6 +613,7 @@ export class SipService {
 
   /** Builds the renderer input from the stored state; decrypts the secrets it needs. */
   async buildRenderInput(revision: number): Promise<RenderInput> {
+    const routed = new Set((await this.store.col<{ _id: string }>('did_routes').find({}, { projection: { _id: 1 } }).toArray()).map((r) => r._id)); // Phase 10
     const [eps, trs, dids] = await Promise.all([
       this.endpoints().find({}, { sort: { extension: 1 } }).toArray(),
       this.trunks().find({}, { sort: { name: 1 } }).toArray(),
@@ -667,7 +668,7 @@ export class SipService {
         fromDomain: t.from_domain,
         dids: dids
           .filter((d) => d.enabled && d.trunk_id === t._id)
-          .map((d) => ({ e164: d._id, endpointUsername: d.route_endpoint_id ? (epById.get(d.route_endpoint_id)?.username ?? null) : null, label: d.label })),
+          .map((d) => ({ e164: d._id, endpointUsername: d.route_endpoint_id ? (epById.get(d.route_endpoint_id)?.username ?? null) : null, label: d.label, managed: routed.has(d._id) })),
       });
     }
     // Calls go through the runtime (Stasis) unless the owner switched to the direct Phase 6 dialplan.
@@ -708,6 +709,11 @@ export class SipService {
 
   private async lastApplied() {
     return this.versions().findOne({ kind: 'asterisk', status: 'applied' }, { sort: { revision: -1 } });
+  }
+
+  /** Phase 10: true while saved SIP changes have not been applied (the DID route panel shows "apply required"). */
+  async hasPendingChanges(): Promise<boolean> {
+    return this.pendingChanges(await this.lastApplied());
   }
 
   private async pendingChanges(applied: ConfigVersionDoc | null): Promise<boolean> {

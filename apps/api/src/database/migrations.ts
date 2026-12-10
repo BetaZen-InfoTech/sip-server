@@ -1,4 +1,5 @@
 import type { Db as MongoDatabase, Document } from 'mongodb';
+import { up0008 } from './migration-0008';
 
 /**
  * Ordered schema migrations (DB-01). Each one is idempotent: creating a collection, setting its
@@ -630,6 +631,13 @@ export const MIGRATIONS: readonly Migration[] = [
         { $setOnInsert: { value: { enabled: true, credentialTtlSeconds: 14_400, forceRelay: false }, updated_at: new Date(), updated_by: 'system' } },
         { upsert: true },
       );
+    },
+  },
+  {
+    id: '0008_ai_ivr',
+    description: 'IVR flows and versions, prompts, DID routes, AI providers and agents, AI and translation sessions, transcripts, usage and jobs',
+    async up(db) {
+      await up0008(db, ensureCollection);
     },
   },
 ];

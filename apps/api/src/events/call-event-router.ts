@@ -19,7 +19,7 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
  * an event and its webhook/stream rows commit together or not at all. Events go only to
  * `session.app_id`: a call nobody owns produces nothing.
  *
- * Not emitted in Phase 8: trunk.status.changed, transcript.ready, summary.ready, ai.*, translation.*.
+ * Not emitted yet: trunk.status.changed. Phase 10 adds ai.*, translation.*, transcript.ready and summary.ready.
  */
 export class CallEventRouter implements CallEventSink {
   constructor(
@@ -99,6 +99,30 @@ export class CallEventRouter implements CallEventSink {
         if (reason === 'capacity' || reason === 'cps_limit') out.push({ type: 'channel.limit.reached', dedupeKey: `${sid}:limit`, extra: { limit: reason === 'capacity' ? 'capacity' : 'cps' } });
         return out;
       }
+      // Phase 10: AI, translation and transcripts. Transcript text is never part of an event.
+      case 'ai_started':
+        return [{ type: 'ai.started', dedupeKey: seqKey, extra: { aiSessionId: event.data.aiSessionId ?? null, agentId: event.data.agentId ?? null, agentVersion: event.data.agentVersion ?? null, origin: event.data.origin ?? null } }];
+      case 'ai_ended':
+        return [
+          {
+            type: 'ai.completed',
+            dedupeKey: seqKey,
+            extra: {
+              aiSessionId: event.data.aiSessionId ?? null,
+              endReason: event.data.endReason ?? null,
+              handover: event.data.handoverTargetKind ? { targetKind: event.data.handoverTargetKind, result: event.data.handoverResult ?? null } : null,
+              usage: { audioInMs: event.data.audioInMs ?? 0, audioOutMs: event.data.audioOutMs ?? 0 },
+            },
+          },
+        ];
+      case 'translation_started':
+        return [{ type: 'translation.started', dedupeKey: seqKey, extra: { translationSessionId: event.data.translationSessionId ?? null, languages: { agent: event.data.agentLanguage ?? null, party: event.data.partyLanguage ?? null } } }];
+      case 'translation_ended':
+        return [{ type: 'translation.completed', dedupeKey: seqKey, extra: { translationSessionId: event.data.translationSessionId ?? null, endReason: event.data.endReason ?? null } }];
+      case 'transcript_ready':
+        return [{ type: 'transcript.ready', dedupeKey: seqKey, extra: { transcriptId: event.data.transcriptId ?? null, source: event.data.source ?? null, aiGenerated: true, segmentCount: event.data.segmentCount ?? 0 } }];
+      case 'summary_ready':
+        return [{ type: 'summary.ready', dedupeKey: seqKey, extra: { summaryId: event.data.summaryId ?? null, transcriptId: event.data.transcriptId ?? null, aiGenerated: true } }];
       default:
         return [];
     }

@@ -87,3 +87,60 @@ Written for this phase (run results are recorded by the integrator, not here):
 9. Migration 0007 as the admin role; the service role can read and write `devices` and `ring_sessions`.
 
 Until 1 to 7 pass, RTC-01 to RTC-03 stay IMPLEMENTED, not TESTED or VERIFIED, and RTC-04 stays BLOCKED for live push and real devices.
+## Phase 10: IVR, AI calling and translation
+
+Status: written, **not run** (this section was written together with the panel; the integrator records the real results below). Nothing in Phase 10 is VERIFIED.
+
+### Unit and integration tests (API, jest)
+
+Run one jest process at a time: `cd apps/api && NODE_OPTIONS=--experimental-vm-modules npx jest test/voice test/ai test/database/migration-0008.spec.ts test/http/ivr-api.spec.ts test/http/ai-api.spec.ts test/http/public-v1-ivr.spec.ts test/http/public-v1-ai.spec.ts`.
+
+| Area | Files |
+|---|---|
+| IVR graph, validator, engine, versions, prompts, runner, DID routes | `test/voice/ivr-graph.spec.ts`, `ivr-engine.spec.ts`, `ivr-versions.spec.ts`, `prompts.spec.ts`, `ivr-runner.spec.ts` (ARI stub), `did-routes.spec.ts` |
+| Runtime hooks (managed originate parity with outbound, `auto` and aux channels, `mode_conflict`, trunk counting) | `test/voice/runtime-hooks.spec.ts` |
+| Migration `0008_ai_ivr` (idempotent, settings kept, insert-only roles) | `test/database/migration-0008.spec.ts` |
+| Audio engine (resampling, WAV, RTP, VAD, pacer, self-test) | `test/ai/dsp.spec.ts`, `rtp.spec.ts`, `vad.spec.ts`, `pacer.spec.ts`, `media-selftest.spec.ts` |
+| Providers (fake HTTPS and WebSocket servers with a test CA), service, usage and budgets | `test/ai/providers.spec.ts`, `provider-service.spec.ts`, `usage-budgets.spec.ts` |
+| Agents, sessions, translation isolation, transcripts and jobs, event mapping | `test/ai/agent-config.spec.ts`, `agent-session.spec.ts`, `translation.spec.ts`, `transcripts-jobs.spec.ts`, `event-mapping.spec.ts` |
+| HTTP: admin and `/v1` (scopes, step-up, isolation, body limits, OpenAPI) | `test/http/ivr-api.spec.ts`, `ai-api.spec.ts`, `public-v1-ivr.spec.ts`, `public-v1-ai.spec.ts` |
+
+Test fixtures use obviously fake keys (for example `sk-test-not-a-key`). No test calls a real provider.
+
+After the API builders finish, the integrator runs `bash scripts/gen-sdk.sh` and the OpenAPI drift test.
+
+### Browser tests (panel)
+
+In `e2e/admin-panel.spec.ts`, run serially before the "every page loads" test:
+
+- **IVR**: create a flow, see the `prompt_missing` check and the disabled Publish, upload a generated WAV, add and delete a node, save, publish twice, roll back, run the simulator, open Numbers and Runs.
+- **AI providers**: a provider without a key shows BLOCKED and disabled Test buttons; setting the key asks for step-up; the key never appears in the page; removing it returns to BLOCKED.
+- **AI agents**: a new agent whose provider has no key shows the BLOCKED banner; publishing stays unavailable.
+- **Translation and AI sessions**: empty states, the Usage tab, the IVR guide.
+- The five new pages are in the "every page loads" test, which also checks for horizontal overflow (phones are covered by the mobile projects).
+
+Not covered by a browser test: the Calls page AI controls disabled state needs a live call (the local harness has no Asterisk); it is covered by the live checks. Provider tests with a real key, AI calls and translation cannot run in the harness.
+
+Run result: _not run yet (needs the merged API)._
+
+### Live checks on a server (after the merge and deploy)
+
+`scripts/live/p10-live.sh` (root, no keys, no calls) automates the prerequisite checks of items 1, 2 (ports) and 10. The rest are done in the panel.
+
+1. `s118_voice_media` output: modules loaded, the `/var/lib/asterisk/sounds/bz-prompts` link, Asterisk can read the prompts directory, and the `prompts_dir_writable` self-test passes inside the service sandbox.
+2. Panel > AI providers > audio engine self-test: passes, byte order detected (`be` expected), delay recorded. `ss -lunp` shows the 40000-40999 ports only on 127.0.0.1.
+3. Upload a 5 MB WAV through nginx on the admin site and play the preview.
+4. IVR on a number **with** an endpoint (no apply needed) and on one **without** (apply, then `Stasis did`): greeting, DTMF menu (RFC 4733 from the trunk and from a SIP phone), invalid and timeout retries, language menu, hours node, transfer to an extension with ring tone, transfer failure, caller hangup mid-prompt.
+5. IVR test call from the panel rings the owner's phone and runs the draft.
+6. API restart during an IVR call: the caller hears the fallback path and no channels or bridges leak (`asterisk -rx "bridge show all"`).
+7. IVR external transfer through a trunk: capacity counted; the kill switch refuses it. Needs a live trunk (BLOCKED on a carrier).
+8. With provider keys:
+   - Test and Deep test for each provider kind;
+   - an AI agent test call: disclosure first, greeting, p50 and p95 delay over 10 turns recorded, barge-in, handover to an extension, budget limit, fallback from realtime to cascade after revoking a key;
+   - translation between two phones (for example bn and en or hi): isolation, echo guard, delay per direction, recording paused and resumed;
+   - post-call transcription and summary of a recording;
+   - `ai.*`, `translation.*` and `transcript.ready` webhooks delivered to a test receiver.
+9. Capacity: parallel self-tests plus AI sessions; record CPU and event-loop delay, set `ai.limits` from the measurement and record it in AI_INTEGRATION.md.
+10. Firewall: no new public port; the admin and public body limits behave as designed.
+
+Live run result: _not run yet._

@@ -102,8 +102,8 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `recording.started`, `recording.completed` | emitted | A recording starts, or finishes (`recordingId`, `durationSeconds`) |
 | `channel.limit.reached` | emitted | A call is refused for capacity or call rate, or your concurrency policy is hit |
 | `webhook.test` | emitted | **Send test** in the panel (marked `synthetic`, shown as "test") |
-| `transcript.ready`, `summary.ready` | not emitted yet | Call intelligence (later phase) |
-| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | not emitted yet | Phase 10 |
+| `transcript.ready`, `summary.ready` | Phase 10 (IN PROGRESS) | A transcript or an AI summary is ready (see below) |
+| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | Phase 10 (IN PROGRESS) | An AI agent or a translation session starts or ends (see below) |
 | `trunk.status.changed` | not emitted yet | Later phase |
 
 `data` for call events is the app-safe call view: `id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata`. It never contains trunk names, SIP Call-IDs, channel or bridge ids, or another application's data. Events go only to the application that owns the call (inbound calls through a number allocated to it, calls from or to its voice accounts, and calls it originated). Each runtime event is published at most once (a deduplication key per call and event).
@@ -142,3 +142,18 @@ The same envelopes are available over a WebSocket, `GET /v1/events` (scope `even
 ## Testing
 
 **Send test** publishes a signed `webhook.test` event through the same outbox as real events (it takes a real sequence number and is marked `synthetic`), delivers it at once and shows the HTTP status and duration. A 2xx moves the application from *configured* to *tested*. If the test fails it keeps retrying like any event. The **Delivery log** (per webhook) and the **Deliveries** tab (all dispatches, with state, attempts, next attempt, last HTTP status, the stored event, replay) show every attempt, including blocked ones.
+
+## Phase 10 events (IVR, AI, translation)
+
+These events are mapped from the call runtime by the AI builder and are IN PROGRESS until the integration run. `data` is the app-safe call view plus the fields below. The deduplication key is `<callId>:<sequence>`. **Transcript text is never sent in a webhook**: fetch it with the `transcripts:read` scope (and the application's AI policy).
+
+| Event | Extra `data` fields |
+|---|---|
+| `ai.started` | `aiSessionId`, `agentId`, `agentVersion`, `origin` (`ivr`, `did_route`, `api`, `owner`, `outbound`) |
+| `ai.completed` | `aiSessionId`, `endReason`, `handover` (`{targetKind, result}` or null), `usage` (`audioInMs`, `audioOutMs`) |
+| `translation.started` | `translationSessionId`, `languages` (`agent`, `party`) |
+| `translation.completed` | `translationSessionId`, `endReason` |
+| `transcript.ready` | `transcriptId`, `source`, `aiGenerated` (always true), `segmentCount` |
+| `summary.ready` | `summaryId`, `transcriptId`, `aiGenerated` (always true) |
+
+Call views gain `mode` (`human`, `ivr`, `ai_agent`, `translation`). An IVR call is an ordinary call: `call.incoming`, `call.answered` and `call.completed` are emitted as for any call.
