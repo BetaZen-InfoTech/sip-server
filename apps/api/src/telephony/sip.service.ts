@@ -8,7 +8,7 @@ import type { JobDoc, JobService, RequestMeta } from '../jobs/job.service';
 import type { AuditLog } from '../security/audit-log';
 import type { SecretVault } from '../security/secret-vault';
 import { SETTING_APPLIED_RUNTIME_MODE, SETTING_RUNTIME_MODE } from './call-model';
-import { renderAsterisk, passwordMd5, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
+import { renderAsterisk, passwordMd5, type RenderCarrierTransport, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
 import { DidInput, EndpointInput, NUMBER_FORMATS, OPERATORS, SipClientNetworks, TrunkInput, TrunkPassword, type Codec, type NumberFormat, type OperatorId } from './sip-model';
 
 export type SipErrorCode = 'not_found' | 'conflict' | 'in_use' | 'invalid' | 'secret_missing' | 'too_many_networks';
@@ -236,6 +236,13 @@ export class SipService {
   }
 
   private applyListeners: ((job: JobDoc) => Promise<void>)[] = [];
+
+  private carrierTransportsFn: (() => Promise<RenderCarrierTransport[]>) | null = null;
+
+  /** Phase 5: the network module supplies the carrier transports of active handoffs (empty = none). */
+  useCarrierTransports(fn: () => Promise<RenderCarrierTransport[]>): void {
+    this.carrierTransportsFn = fn;
+  }
 
   /** Called after a configuration revision was recorded as applied (also when found out later by reconciliation). */
   addApplyListener(fn: (job: JobDoc) => Promise<void>) {
@@ -675,7 +682,8 @@ export class SipService {
     const mode = (await this.settings().findOne({ _id: 'calls.runtime_mode' }))?.value;
     const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
     const join = callRuntime === 'controlled' && enabledEps.some((e) => !!e.app_id);
-    return { revision, endpoints, trunks, callRuntime, join };
+    const carrierTransports = this.carrierTransportsFn ? await this.carrierTransportsFn() : [];
+    return { revision, endpoints, trunks, callRuntime, join, ...(carrierTransports.length ? { carrierTransports } : {}) };
   }
 
   /** Enabled trunks' signalling networks and IPv4 hosts, plus the owner's client networks. */

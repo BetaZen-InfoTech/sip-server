@@ -174,3 +174,28 @@ Automated tests written for release 0.7.x (not yet run together; the integration
 12. Restart `betazen-api` during a running backup and during an upgrade: the runs resume and finish correctly.
 
 Blocked until the owner provides input: SMTP account (alert email), S3-compatible storage (off-site), release signing key and hosting URL, real rate sheets, legal review; network and VPN rollback needs Phase 5.
+
+## Phase 5 tests and live checks
+
+Status: tests written; **run pending** (the integration run decides TESTED). Nothing below is VERIFIED.
+
+Automated (jest, full suite once by the integrator with `--maxWorkers=3`): `test/network/{cidr,planner,discovery,changes,firewall,admin-access,wg-keys,vpn,sip-probe,hardware,handoff,routeros-gen,routeros-parse,routeros-api,artifacts,carrier-transport}.spec.ts`, `test/agent/{ops-network,helper-network}.spec.ts`, `test/database/migration-0012.spec.ts`, `test/http/{network-api,infra-api}.spec.ts`, `test/public-api/no-network-routes.spec.ts`.
+Browser (Playwright, in `e2e/admin-panel.spec.ts`, not run yet): the network pages are in "every page loads" (no console error, no sideways scroll); one test for Network & VPN, Planner and Firewall (empty states, host-bits message, overlap refusal, deny-without-source, SSH and never-public guards); one for Hardware, MikroTik, VPN and Downloads (carrier fields start empty and marked, generated file shows "Runs on: MikroTik Terminal" and the `/import` command, API card BLOCKED, public key validation).
+Panel build: `npm run build` in `apps/admin-web` (typecheck plus Vite).
+
+Live checks on the dev server (none run yet):
+
+1. Discovery shows the real interface, default route, sshd port(s) and your SSH client address; `discovery.json` and `wg.json` contain no private keys or pre-shared keys.
+2. Firewall: add `allow udp 9 from 192.0.2.0/24`, apply with 120 s, let it expire: the rule is gone and the SSH session lives; apply again and confirm: it stays; a deny covering your own address is refused.
+3. The rollback survives `systemctl restart betazen-api` during the countdown.
+4. Management VPN: enable, apply, confirm; server-generated owner peer; download once (second attempt 410); import on a laptop; handshake under 3 minutes; open the panel through the tunnel; diagnostics green.
+5. Revoke the peer: handshake stops and ping fails; rotate works.
+6. Admin access restricted to the management VPN and your current address: apply from the VPN and confirm; the panel from another address is refused; `/v1` and the ACME challenge stay reachable; a list that excludes you is refused; an unconfirmed change restores open access by timer.
+7. Office VPN with a RouterOS CHR (or a Linux peer): the generated `.rsc` imports cleanly twice, handshake, route lookup of a test carrier network through `wg-bzoffice`, paste verification shows verified.
+8. Carrier transport: with a test handoff (test network on the CHR side and a SIPp responder), the SIP page shows pending, apply binds `10.240.20.1:5071`, the SIP OPTIONS probe is answered.
+9. Reboot: `wg-quick@wg-bz*` up and Asterisk's carrier transport bound after WireGuard.
+10. `install.sh` re-run leaves `wg-bz*.conf`, keys and the admin-access snippet unchanged; `bash -n` clean; `ufw status` unchanged.
+11. External port scan: only 22, 80, 443 and the WireGuard UDP ports.
+12. Backup note: WireGuard keys are not in backups; after a restore onto a new server, re-apply the VPN and re-issue the peer files.
+
+Blocked until the owner or others provide input: operator handoff sheets and written VPN-carriage permission, the physical CRS326/CCR2004 (or a RouterOS CHR), dedicated read-only router credentials, an authorized test number for the bidirectional RTP test.

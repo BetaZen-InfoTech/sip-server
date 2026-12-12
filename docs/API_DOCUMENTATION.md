@@ -353,3 +353,18 @@ Every billing query is filtered by the calling application; cost, margin and tru
 New error code `destination_opted_out` (HTTP 403): `POST /v1/calls` refuses a destination on the opt-out list.
 
 The owner-facing routes of Phase 12 live under `/admin/v1`: `monitoring/*`, `alerts/*`, `email/smtp`, `billing/*`, `backups/*`, `restore-runs/*`, `updates/*`, `recovery/*`, `compliance/*`. They need the owner session; routes that change settings, keys, cards, statements, restores, upgrades or opt-outs additionally need a fresh MFA verification, and destructive ones a typed confirmation phrase.
+
+## Admin API: network (Phase 5)
+
+Owner-only, under `/admin/v1` (session cookie plus CSRF; step-up where noted). **Not part of `/v1`**: applications have no scope for any of it and `/v1/network/...` does not exist.
+
+| Area | Routes |
+|---|---|
+| Network | `GET /network/overview`, `POST /network/discovery`, `GET /network/discovery/latest`, allocations (`GET/POST/DELETE /network/allocations`), `POST /network/check`, `GET /network/conflicts`, `GET /network/changes[/:id]`, `POST /network/changes/:id/confirm` and `/rollback`, `POST /network/route-lookup`, `POST /network/ping`, `GET/PUT /network/settings`, `GET /network/admin-access`, `POST /network/admin-access/preview` and `/apply` |
+| Firewall | `GET /firewall`, `POST /firewall/inspect`, `GET/POST /firewall/rules`, `PATCH/DELETE /firewall/rules/:id`, `POST /firewall/preview`, `POST /firewall/apply` |
+| VPN | `GET /vpn`, `PUT /vpn/interfaces/:kind`, `POST /vpn/peers`, `PATCH /vpn/peers/:id`, `POST /vpn/peers/:id/rotate` `/revoke` `/diagnose` `/artifacts`, `POST /vpn/apply`, `POST /vpn/status/refresh`, `POST /vpn/sip-probe` |
+| Hardware | `GET /hardware/catalog`, devices, ports, `POST /hardware/devices/:id/interfaces-paste`, cables, `GET /hardware/topology`, `POST /hardware/wiring-diagram` and `/labels`, handoffs with `readiness`, `activate`, `deactivate`, `handoff-sheet` |
+| MikroTik | `GET /mikrotik/devices`, `POST /mikrotik/devices/:id/generate` `/import-report` `/verify`, `GET /mikrotik/devices/:id/configurations`, `PUT/DELETE /mikrotik/devices/:id/api`, `POST /mikrotik/devices/:id/api/test` |
+| Downloads | `GET /artifacts`, `GET /artifacts/:id`, `POST /artifacts/:id/download` (POST on purpose), `DELETE /artifacts/:id`, `POST /artifacts/export-plan`, `/import-plan/preview` and `/apply`, `/netplan-secondary`, `/firewall-diff`, `/diagnostic-report` |
+
+Errors use the usual envelope. Network error codes include `cidr_overlap` (409), `change_pending` (409), `lockout_risk` (422), `protected_port` (422), `managed_elsewhere` (422), `carrier_fields_missing` (409), `carrier_overlap` (409), `routeros_unsupported` (422), `artifact_expired` (410) and `secret_consumed` (410).

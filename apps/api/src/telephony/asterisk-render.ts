@@ -56,8 +56,23 @@ export interface RenderTrunk {
   dids: { e164: string; endpointUsername: string | null; label: string; /** Phase 10: an IVR or AI route exists for this number (controlled mode only). */ managed?: boolean }[];
 }
 
+/** Phase 5 (ADR-71): one UDP transport per active carrier handoff, bound to the VPS tunnel address. */
+export interface RenderCarrierTransport {
+  /** ^transport-carrier-[a-z0-9-]{1,30}$ */
+  name: string;
+  /** "<vps tunnel ip>:<5071..5079>" */
+  bind: string;
+  /** Carrier customer IP (IPv4) advertised in SIP and SDP. */
+  externalAddress: string;
+  localNets: string[];
+  /** Names of the trunks that use this transport (RenderTrunk.name). */
+  trunkIds: string[];
+}
+
 export interface RenderInput {
   revision: number;
+  /** Phase 5: absent or [] gives output byte-identical to earlier releases. */
+  carrierTransports?: RenderCarrierTransport[];
   endpoints: RenderEndpoint[];
   trunks: RenderTrunk[];
   /**
@@ -113,6 +128,23 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
   // exists, so installations without WebRTC endpoints keep byte-identical output.
   if (input.endpoints.some((e) => e.webrtc)) L.push('[transport-ws]', 'type = transport', 'protocol = ws', 'allow_reload = yes', '');
 
+  // Phase 5: carrier transports bound to the VPS tunnel address (never 0.0.0.0).
+  const carrierTransportOf = new Map<string, string>();
+  for (const ct of input.carrierTransports ?? []) {
+    L.push(
+      `[${ct.name}]`,
+      'type = transport',
+      'protocol = udp',
+      `bind = ${ct.bind}`,
+      `external_media_address = ${ct.externalAddress}`,
+      `external_signaling_address = ${ct.externalAddress}`,
+      ...ct.localNets.map((n) => `local_net = ${n}`),
+      'allow_reload = yes',
+      '',
+    );
+    for (const id of ct.trunkIds) carrierTransportOf.set(id, ct.name);
+  }
+
   for (const e of input.endpoints) {
     L.push(
       `; ${e.extension} - ${e.displayName}`,
@@ -158,7 +190,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       `[${id}]`,
       'type = endpoint',
       `context = bz-in-${t.name}`,
-      `transport = transport-${t.transport}`,
+      `transport = ${carrierTransportOf.get(t.name) ?? `transport-${t.transport}`}`,
       'disallow = all',
       `allow = ${t.codecs.join(',')}`,
       `aors = ${id}`,
@@ -188,7 +220,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
         '',
         `[${id}-reg]`,
         'type = registration',
-        `transport = transport-${t.transport}`,
+        `transport = ${carrierTransportOf.get(t.name) ?? `transport-${t.transport}`}`,
         `outbound_auth = ${id}-auth`,
         `server_uri = ${peer}`,
         `client_uri = sip:${t.username}@${t.host}:${t.port}`,

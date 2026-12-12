@@ -90,6 +90,17 @@ export const COLLECTIONS = [
   'opt_outs',
   'compliance_requests',
   'retention_runs',
+  // 0012: Phase 5 network, VPN, hardware, downloads
+  'network_discoveries',
+  'ip_allocations',
+  'net_changes',
+  'firewall_rules',
+  'vpn_interfaces',
+  'vpn_peers',
+  'hardware_devices',
+  'cable_links',
+  'carrier_handoffs',
+  'generated_artifacts',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

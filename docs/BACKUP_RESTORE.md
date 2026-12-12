@@ -108,6 +108,8 @@ The progress view keeps polling while the API restarts and tolerates a gap of up
 
 **Not claimed.** The recovery point equals the age of your newest backup (daily schedule = up to 24 hours of data). The recovery time depends on archive size, disk speed and network. Measure both by running a drill on your real data and write the numbers down; this software only provides the timings of each run.
 
+**WireGuard keys are not in backups (Phase 5).** The server's WireGuard private keys live in root-only files that the backup does not contain (ADR-48 and ADR-70). After a restore onto a new server, open VPN Manager, apply the VPN again (new server keys are created) and re-issue the peer files; the office router needs the new server public key.
+
 ## 9. Single-server limits
 
 This is a single-server design. There is no replication or failover. The off-site copy and a rehearsed disaster-recovery run are the protection against losing the server. Multipart off-site upload, network and VPN rollback (needs the Phase 5 Network Planner) and encryption of recordings at rest are not implemented.

@@ -197,6 +197,22 @@ Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md]
 - **Immutability.** `ivr_versions` and `ai_agent_versions` are insert-only for the service role, so a published version cannot be changed after the fact.
 - **Known limits.** Transcripts are not encrypted at rest (Phase 12). Cost figures are estimates from owner-entered rates. A provider outage affects only the sessions that use it (fallback or handover). Not tested against real providers until the owner supplies keys.
 
+## 8p. Network, VPN, firewall, MikroTik and downloads (Phase 5)
+
+Status: IMPLEMENTED. Tests are written and not yet run together; nothing here is VERIFIED until the live checks in [TESTING.md](TESTING.md) pass. ADR-67 to ADR-74.
+
+1. **No new root capability without a fixed helper operation.** The API sends typed JSON specs. They are validated three times: API (zod), agent (zod plus a SHA-256 digest that is in the audited job parameters) and helper (jq and regular expressions). No configuration text from the API reaches root except that canonical spec.
+2. **Lock-out prevention.** Before and after every change the helper compares the default route, the SSH listeners and the SSH firewall rules. Deny rules and WireGuard allowed addresses can never cover an SSH client, the requesting address or the gateway. Restricting admin access requires the requester inside the new list, and confirmation must come from an admitted address. The rollback timer runs in systemd on the server and works without the API.
+3. **Keys.** Interface private keys live in root-only files, are never read by the API, never written into a configuration file, never in a backup; `wg showconf` is never run and dumps are sanitized (no private or pre-shared keys). Owner-device private keys exist only as a vault entry for 15 minutes and leave exactly once after step-up, over POST with no-store; they are never logged, audited or cached, and the panel keeps the text in memory only until the dialog closes (QR rendered from memory).
+4. **Router files and access.** Generated RouterOS files contain no private keys (the router generates its own); the pre-shared-key variant is a one-time secret download. API-SSL is read-only, restricted to VPN-internal hosts, certificate-pinned, with dedicated credentials in the vault, BLOCKED until entered. No remote write exists.
+5. **Firewall guards.** Never-public ports (27017, 6379, 8088, 5038, 3000, 3001, 9464) cannot be opened to the internet; ports managed by the SIP, WebRTC or VPN pages cannot be touched from the Firewall page; ufw cannot be disabled from the panel.
+6. **SSRF limits.** Route lookup, ping, SIP probe and API-SSL targets are IPv4 unicast; the probe and API-SSL only inside approved carrier or VPN ranges.
+7. **Downloads.** Owner session, CSRF, POST only, safe filenames, `Content-Disposition: attachment`, `nosniff`, sandbox CSP, `no-store`, SHA-256 header; audit of create, download and delete without content. Secret-bearing artifacts: fresh step-up, once.
+8. **Applications have no access.** No `/v1` route or scope exposes network, VPN, firewall, hardware, MikroTik or artifact data (a test asserts it).
+9. **Panel.** Every change shows a preview, needs a confirmation and step-up, and a banner with a countdown until confirmed; carrier values are never prefilled; BLOCKED states are explicit.
+10. **Audit actions.** `network.discovery.requested`, `network.allocation.*`, `network.change.*`, `network.settings.updated`, `network.admin_access.staged`, `firewall.rule.*`, `vpn.interface.updated`, `vpn.peer.*`, `vpn.diagnostic.run`, `hardware.*`, `handoff.*`, `mikrotik.*`, `artifact.*`.
+11. **Not covered.** IPv6 planning and firewall rules, VRF/namespace isolation for overlapping carriers, remote router writes, automated secondary host IPs. SEC-10 remains an owner decision (ADR-13) until the owner restricts access.
+
 ## 9. Tests
 
 | Area | Test file |

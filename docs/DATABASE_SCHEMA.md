@@ -163,3 +163,22 @@ New settings rows: `monitoring.settings`, `alerts.settings`, `billing.settings`,
 Indexes added to existing collections: `call_sessions` `rating_cursor` (partial on `ended_at`), `cdr_records` `rating_cursor`, `recordings` `{state, started_at}`.
 
 Retention (fixed): metric samples 14 days, call quality 30 days, resolved alerts 180 days, retention runs 365 days; call events 180 days and the event outbox 30 days are unchanged. Owner-set retention (call sessions, CDR, usage records) is in Compliance; the ledger is never deleted.
+
+## Migration 0012_network_hw (Phase 5)
+
+Ten collections, all strict validators, created and altered idempotently (`apps/api/src/database/migration-0012.ts`); seeds use `$setOnInsert` only. The service role needs no change.
+
+| Collection | Holds | Important indexes |
+|---|---|---|
+| `network_discoveries` | classified server network snapshot | `{at:-1}`; TTL 30 days |
+| `ip_allocations` | IPv4 ranges (integer start/end), purpose, source, owner | unique active planned `cidr`; `{state, start, end}` |
+| `net_changes` | staged firewall, WireGuard and admin-access changes with preview, digest and deadline | unique partial `active_lock` (one pending change); TTL of settled changes 180 days |
+| `firewall_rules` | owner firewall rules (desired state) | unique `key` |
+| `vpn_interfaces` | `mgmt` and `office` WireGuard interfaces (no keys) | unique `ifname`, unique `listen_port` |
+| `vpn_peers` | peers (public key, address, state; PSK only as a vault name) | unique live `(interface_id, address)` and live `public_key`; TTL of revoked peers 90 days |
+| `hardware_devices` | devices with embedded ports | unique `label` |
+| `cable_links` | cables | unique multikey `ends` (one cable per port); unique `code` |
+| `carrier_handoffs` | operator handoffs with carrier-supplied fields (all nullable) | unique `label`, partial unique `transport_port` and `local_vlan` |
+| `generated_artifacts` | generated files (content or secret template, sha256, expiry) | TTL `expires_at` |
+
+Seeds: `network.settings`, `network.admin_access` in `server_settings`; the two `vpn_interfaces` documents; the counter `network.alloc` is created on first allocation. Private keys are never stored in MongoDB.

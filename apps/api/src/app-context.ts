@@ -27,6 +27,7 @@ import { createAiModule, type AiModuleImpl } from './ai/ai.module';
 import type { AiModuleOptions } from './ai/contracts';
 import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { createMonitoringModule, type MonitoringModule } from './monitoring';
+import { createNetworkModule, type NetworkDeps, type NetworkModule } from './network';
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
@@ -73,6 +74,8 @@ export interface AppContext {
   monitoring: MonitoringModule;
   billing: BillingModule;
   ops: OpsModule;
+  /** Phase 5: network discovery, CIDR planner, staged changes, firewall, admin access, VPN, hardware, RouterOS and downloads. */
+  network: NetworkModule;
   now: () => Date;
 }
 
@@ -131,6 +134,8 @@ export interface AppContextOptions {
   voice?: { promptsDir?: string };
   ai?: AiModuleOptions;
   /** Tests: Phase 12 overrides. */
+  /** Tests: Phase 5 overrides (status directory, NAT probe, reconcile timing, infra options). */
+  phase5?: { opsStatusDir?: string; network?: NetworkDeps['options'] };
   phase12?: { alertMailer?: AlertMailer; procRoot?: string; metricsPort?: number; s3?: S3Transport; httpsGet?: HttpsGetFn; opsStatusDir?: string; backupsDir?: string; releaseKeyFile?: string };
 }
 
@@ -217,7 +222,9 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
   const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, now };
+  // Phase 5: network, VPN, firewall, hardware and downloads (after ops: they share the ops status directory).
+  const network = createNetworkModule({ store, vault, audit, jobs, keyring, config, domains, sip, now, log: warn, opsStatusDir: opts.phase5?.opsStatusDir ?? config.BETAZEN_OPS_STATUS_DIR, runtimeEnvFile: config.BETAZEN_RUNTIME_ENV_FILE, options: opts.phase5?.network });
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, network, now };
 }
 
 /** What a successful job changes in the recorded state. */

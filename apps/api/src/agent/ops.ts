@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
+import { NETWORK_OP_SCHEMAS, NETWORK_PAYLOAD_SCHEMAS, isNetworkOp, networkHelperSteps } from './ops-network';
 
 /**
  * The complete list of privileged operations (ADR-12). The web application can only ask the
@@ -84,6 +85,8 @@ export const OP_SCHEMAS = {
   'asterisk.rollback': z.object({ revision: z.number().int().min(1).max(999_999_999) }).strict(),
   /** Read-only firewall summary written to the ops status directory. */
   'firewall.status': z.object({}).strict(),
+  // ---- Phase 5 (ADR-67): network discovery, staged changes with helper-side rollback, WireGuard status.
+  ...NETWORK_OP_SCHEMAS,
 } as const;
 
 /** Ports of this server's own services the TURN relay range must never cover (mirrors bz-helper valid_turn_range). */
@@ -111,6 +114,7 @@ export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>
     })
     .strict(),
   'update.rollback': z.object({ identities: z.array(z.string().regex(AGE_IDENTITY)).max(2) }).strict(),
+  ...NETWORK_PAYLOAD_SCHEMAS,
 };
 
 export function isCidr(v: string): boolean {
@@ -137,6 +141,7 @@ const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex
 
 /** Helper invocations for an operation, run in order. Throws on any invalid parameter or payload. */
 export function helperSteps(op: OpName, raw: unknown, payload?: unknown): HelperStep[] {
+  if (isNetworkOp(op)) return networkHelperSteps(op, raw, payload);
   switch (op) {
     case 'domains.activate': {
       const p = OP_SCHEMAS['domains.activate'].parse(raw);

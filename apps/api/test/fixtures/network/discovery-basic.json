@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "at": "2026-12-12T10:00:00Z",
+  "hostname": "sip-vps",
+  "addr": [
+    { "ifindex": 1, "ifname": "lo", "flags": ["LOOPBACK", "UP", "LOWER_UP"], "mtu": 65536, "operstate": "UNKNOWN", "link_type": "loopback", "address": "00:00:00:00:00:00", "addr_info": [ { "family": "inet", "local": "127.0.0.1", "prefixlen": 8, "scope": "host", "label": "lo" }, { "family": "inet6", "local": "::1", "prefixlen": 128, "scope": "host" } ] },
+    { "ifindex": 2, "ifname": "eth0", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "mtu": 1500, "operstate": "UP", "link_type": "ether", "address": "52:54:00:aa:bb:cc", "addr_info": [ { "family": "inet", "local": "198.51.100.10", "prefixlen": 24, "scope": "global", "label": "eth0" }, { "family": "inet6", "local": "2001:db8::10", "prefixlen": 64, "scope": "global" }, { "family": "inet6", "local": "fe80::5054:ff:feaa:bbcc", "prefixlen": 64, "scope": "link" } ] },
+    { "ifindex": 3, "ifname": "docker0", "flags": ["BROADCAST", "MULTICAST", "UP"], "mtu": 1500, "operstate": "DOWN", "link_type": "ether", "address": "02:42:aa:bb:cc:dd", "addr_info": [ { "family": "inet", "local": "172.17.0.1", "prefixlen": 16, "scope": "global", "label": "docker0" } ] },
+    { "ifindex": 4, "ifname": "wg-bzmgmt", "flags": ["POINTOPOINT", "NOARP", "UP", "LOWER_UP"], "mtu": 1420, "operstate": "UNKNOWN", "link_type": "none", "addr_info": [ { "family": "inet", "local": "10.240.10.1", "prefixlen": 24, "scope": "global", "label": "wg-bzmgmt" } ] },
+    { "ifindex": 5, "ifname": "wg0", "flags": ["POINTOPOINT", "NOARP", "UP", "LOWER_UP"], "mtu": 1420, "operstate": "UNKNOWN", "link_type": "none", "addr_info": [ { "family": "inet", "local": "10.8.0.1", "prefixlen": 24, "scope": "global", "label": "wg0" } ] }
+  ],
+  "link": [
+    { "ifindex": 1, "ifname": "lo", "link_type": "loopback", "operstate": "UNKNOWN", "mtu": 65536 },
+    { "ifindex": 2, "ifname": "eth0", "link_type": "ether", "operstate": "UP", "mtu": 1500, "address": "52:54:00:aa:bb:cc" },
+    { "ifindex": 3, "ifname": "docker0", "link_type": "ether", "operstate": "DOWN", "mtu": 1500, "address": "02:42:aa:bb:cc:dd" },
+    { "ifindex": 4, "ifname": "wg-bzmgmt", "link_type": "none", "operstate": "UNKNOWN", "mtu": 1420 },
+    { "ifindex": 5, "ifname": "wg0", "link_type": "none", "operstate": "UNKNOWN", "mtu": 1420 }
+  ],
+  "route": [
+    { "type": "unicast", "dst": "default", "gateway": "198.51.100.1", "dev": "eth0", "protocol": "dhcp", "scope": "global", "metric": 100, "flags": [] },
+    { "type": "unicast", "dst": "10.8.0.0/24", "dev": "wg0", "protocol": "kernel", "scope": "link", "prefsrc": "10.8.0.1", "flags": [] },
+    { "type": "unicast", "dst": "10.240.10.0/24", "dev": "wg-bzmgmt", "protocol": "kernel", "scope": "link", "prefsrc": "10.240.10.1", "flags": [] },
+    { "type": "unicast", "dst": "172.17.0.0/16", "dev": "docker0", "protocol": "kernel", "scope": "link", "prefsrc": "172.17.0.1", "flags": ["linkdown"] },
+    { "type": "unicast", "dst": "198.51.100.0/24", "dev": "eth0", "protocol": "kernel", "scope": "link", "prefsrc": "198.51.100.10", "flags": [] },
+    { "type": "local", "dst": "198.51.100.10", "dev": "eth0", "table": "local", "protocol": "kernel", "scope": "host", "prefsrc": "198.51.100.10", "flags": [] }
+  ],
+  "rule": [
+    { "priority": 0, "src": "all", "table": "local" },
+    { "priority": 32766, "src": "all", "table": "main" },
+    { "priority": 32767, "src": "all", "table": "default" }
+  ],
+  "socketsRaw": [
+    "tcp   LISTEN 0      4096       127.0.0.1:27017      0.0.0.0:*    users:((\"mongod\",pid=900,fd=11))",
+    "tcp   LISTEN 0      511          0.0.0.0:443        0.0.0.0:*    users:((\"nginx\",pid=1200,fd=6))",
+    "tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:((\"sshd\",pid=800,fd=3))",
+    "tcp   LISTEN 0      511          0.0.0.0:6379       0.0.0.0:*    users:((\"redis-server\",pid=950,fd=6))",
+    "tcp   LISTEN 0      4096       127.0.0.1:8088       0.0.0.0:*    users:((\"asterisk\",pid=1000,fd=14))",
+    "udp   UNCONN 0      0            0.0.0.0:5060       0.0.0.0:*    users:((\"asterisk\",pid=1000,fd=15))",
+    "udp   UNCONN 0      0               [::]:5353          [::]:*"
+  ],
+  "resolvers": ["127.0.0.53", "1.1.1.1"],
+  "wg": [ { "name": "wg-bzmgmt", "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "listenPort": 51820, "peers": [] } ],
+  "ssh": { "ports": [22], "clients": ["203.0.113.77"] },
+  "defaultRoute": [ { "dst": "default", "gateway": "198.51.100.1", "dev": "eth0", "protocol": "dhcp" } ],
+  "cloudInit": { "present": true, "netplanFiles": ["50-cloud-init.yaml"] },
+  "ufwActive": true
+}

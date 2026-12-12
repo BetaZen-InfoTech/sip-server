@@ -1360,11 +1360,133 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('Network & VPN, Planner and Firewall: honest empty states, client-side validation, server-side guards', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Network & VPN');
+    await expect(page.getByRole('heading', { name: 'Network & VPN', exact: true })).toBeVisible();
+    // Without the privileged agent in the harness: either a snapshot or the explicit "no discovery" state, never invented values.
+    await expect(page.getByTestId('addresses')).toBeVisible();
+    await expect(page.getByTestId('addresses').getByRole('button', { name: 'Discover now' })).toBeVisible();
+    await expect(page.getByTestId('admin-access')).toContainText('Current mode');
+    await expect(page.getByTestId('net-tools')).toBeVisible();
+    await page.getByTestId('net-tools').getByRole('button', { name: 'Route lookup' }).click();
+    await expect(page.getByTestId('net-tools')).toContainText('Enter an IPv4 address');
+    await noOverflow(page, 'Network & VPN');
+
+    await openPage(page, 'Network Planner');
+    await expect(page.getByRole('heading', { name: 'Network Planner', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Add range' }).click();
+    await page.getByLabel('Name').fill('Office LAN e2e');
+    await page.getByLabel('Purpose').selectOption('office_lan');
+    await page.getByLabel('Network (CIDR)').fill('192.168.88.5/24');
+    await expect(page.getByTestId('calc')).toContainText('192.168.88.0');
+    await page.getByRole('button', { name: 'Declare range' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Host bits' })).toBeVisible();
+    await page.getByLabel('Network (CIDR)').fill('192.168.88.0/24');
+    await page.getByRole('button', { name: 'Declare range' }).click();
+    await expect(page.getByRole('tab', { name: 'Ranges' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('allocations')).toContainText('192.168.88.0/24');
+    // The same range again overlaps: the server refuses it with its findings.
+    await page.getByRole('tab', { name: 'Add range' }).click();
+    await page.getByLabel('Name').fill('Duplicate');
+    await page.getByLabel('Purpose').selectOption('office_lan');
+    await page.getByLabel('Network (CIDR)').fill('192.168.88.0/25');
+    await page.getByRole('button', { name: 'Declare range' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: /overlap/i })).toBeVisible();
+    await noOverflow(page, 'Network Planner');
+
+    await openPage(page, 'Firewall');
+    await expect(page.getByRole('heading', { name: 'Firewall', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: /^Your rules/ }).click();
+    await page.getByLabel('Action').selectOption('deny');
+    await page.getByLabel('Port or range').fill('22');
+    await page.getByRole('button', { name: 'Add rule' }).click();
+    await expect(page.getByTestId('rule-error')).toContainText('needs a source');
+    await page.getByLabel('From', { exact: true }).fill('203.0.113.0/24');
+    await page.getByRole('button', { name: 'Add rule' }).click();
+    await expect(page.getByTestId('rule-error')).toContainText('SSH');
+    await page.getByLabel('Action').selectOption('allow');
+    await page.getByLabel('Port or range').fill('27017');
+    await page.getByLabel('From', { exact: true }).fill('');
+    await page.getByRole('button', { name: 'Add rule' }).click();
+    await expect(page.getByTestId('rule-error')).toContainText('never opened');
+    await noOverflow(page, 'Firewall');
+    expect(problems.filter((p) => !/status of (409|422|503)/.test(p) && !/^HTTP (503|409|422) /.test(p))).toEqual([]);
+  });
+
+  test('Hardware, MikroTik, VPN and Downloads: carrier fields start empty and marked, files show where they run, step-up guards secrets', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Hardware Connection Center');
+    await expect(page.getByRole('heading', { name: 'Hardware Connection Center', exact: true })).toBeVisible();
+    await expect(page.getByTestId('no-devices')).toBeVisible();
+    await page.getByLabel('Model').selectOption({ index: 0 });
+    await page.getByLabel('Your label for it').fill('CRS326-e2e');
+    await page.getByLabel('Operating system').selectOption('routeros');
+    await page.getByLabel('RouterOS version').fill('7.15.2');
+    await page.getByRole('button', { name: 'Add device' }).click();
+    await expect(page.getByTestId('devices')).toContainText('CRS326-e2e');
+    await page.getByRole('tab', { name: 'Diagram' }).click();
+    await expect(page.getByTestId('wiring')).toBeVisible();
+    await page.getByRole('tab', { name: 'Labels' }).click();
+    await expect(page.getByTestId('no-labels')).toBeVisible();
+    await page.getByRole('tab', { name: 'Operator handoffs' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Jio e2e');
+    await page.getByRole('button', { name: 'Add handoff' }).click();
+    await page.getByRole('button', { name: 'Open wizard' }).click();
+    // Nothing is prefilled from the operator, and every carrier value is marked as supplied by the carrier.
+    const form = page.getByTestId('carrier-form');
+    await expect(form.getByTestId('cf-customerIp').getByRole('textbox')).toHaveValue('');
+    await expect(form.getByTestId('cf-customerIp')).toContainText('From the carrier');
+    await expect(form.getByTestId('cf-gateway').getByRole('textbox')).toHaveValue('');
+    await expect(page.getByTestId('readiness')).toContainText(/missing|awaiting|not configured/i);
+    await noOverflow(page, 'Hardware Connection Center');
+
+    await openPage(page, 'MikroTik Manager');
+    await expect(page.getByRole('heading', { name: 'MikroTik Manager', exact: true })).toBeVisible();
+    await page.getByTestId('mt-CRS326-e2e').getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('button', { name: 'Generate files' }).click();
+    await expect(page.getByTestId('generated')).toContainText('/import file-name=');
+    await expect(page.getByTestId('generated').getByTestId('runs-on').first()).toContainText('MikroTik Terminal');
+    await expect(page.getByTestId('api-blocked')).toContainText('BLOCKED');
+    await noOverflow(page, 'MikroTik Manager');
+
+    await openPage(page, 'VPN Manager');
+    await expect(page.getByRole('heading', { name: 'VPN Manager', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Add peer' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Laptop e2e');
+    await page.getByLabel('Peer public key').fill('not-a-key');
+    await page.getByRole('button', { name: 'Add peer' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'public key' })).toBeVisible();
+    await noOverflow(page, 'VPN Manager');
+
+    await openPage(page, 'Downloads Center');
+    await expect(page.getByRole('heading', { name: 'Downloads Center', exact: true })).toBeVisible();
+    await expect(page.getByTestId('artifact-list')).toBeVisible();
+    // The generated RouterOS file is listed with its checksum and the place where it runs.
+    await expect(page.getByTestId('artifacts')).toContainText('sha256');
+    await expect(page.getByTestId('artifacts').getByTestId('runs-on').first()).toBeVisible();
+    await page.getByLabel('Interface name').fill('eth0');
+    await page.getByLabel('Additional addresses (CIDR)').fill('not-an-address');
+    await page.getByRole('button', { name: 'Generate file' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'prefix' })).toBeVisible();
+    await noOverflow(page, 'Downloads Center');
+    expect(problems.filter((p) => !/status of (409|422|503)/.test(p) && !/^HTTP (503|409|422) /.test(p))).toEqual([]);
+  });
+
   test('every page loads without an error, also straight from its address', async ({ page }) => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'Network & VPN', 'Network Planner', 'VPN Manager', 'Firewall', 'Hardware Connection Center', 'MikroTik Manager', 'Downloads Center', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

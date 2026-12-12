@@ -209,3 +209,7 @@ New `install.sh` flags:
 New stage `s150_ops` installs the `age` encryption tool and the MongoDB database tools (`mongodump`, `mongorestore`, `mongosh`), creates `/var/lib/betazen-backups`, `/var/lib/betazen-ops` and `/etc/betazen-sip/backup`, and installs the (initially disabled) backup timer. A failed tool installation is a warning: backups then report `tools_missing`. The health check now also lists the loopback-only metrics port 9464. No new public port is opened.
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for signing and hosting releases and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for backups.
+
+## 10. Phase 5: network stage
+
+New always-run stage `s155_network` (after `s150_ops`): installs `wireguard-tools` if missing, creates `/etc/wireguard` and `/etc/wireguard/bz-keys` (mode 0700) and the network state and status directories, and reports active `wg-quick@wg-bz*` units. It never writes `wg-bz*.conf`, never changes sysctl or forwarding, and never overwrites an existing admin-access snippet. VPN and firewall changes are made from the panel (see [VPN_SETUP.md](VPN_SETUP.md) and [NETWORK_CONFIGURATION.md](NETWORK_CONFIGURATION.md)).

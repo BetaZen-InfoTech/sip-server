@@ -27,6 +27,9 @@
 #   update-configure|update-inbox-scan|update-stage|update-apply-start|update-rollback-start|releases-index
 #                                                                Phase 12: age-encrypted backups, drills, restore, signed updates
 #   backup-create|backup-verify-run|backup-restore-run|update-apply-run|update-rollback-run   internal: started by systemd units only
+#   net-discover|net-route-get|net-ping|fw-inspect|vpn-status   Phase 5: read-only network, firewall and WireGuard state (ops status directory)
+#   net-stage <id> <firewall|wireguard|admin_access> <secs> <sha256> <ip|->   apply a typed spec (stdin) with a helper-side timed rollback
+#   net-confirm <id>|net-rollback <id>                           keep / undo the pending network change; net-rollback-run is the timer's (internal)
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -219,7 +222,7 @@ op_tls_status() {
 # (apps/api/src/telephony/asterisk-render.ts) emits, and only then replace the live files.
 
 # --- BEGIN content validators (extracted by the local self-test; keep free of root-only code)
-PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout "
+PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout external_media_address external_signaling_address local_net "
 PJSIP_TYPES=" endpoint aor auth transport identify registration "
 DIAL_APPS=" Answer Echo Hangup NoOp Dial Stasis Set GotoIf Goto Gosub Return "
 DIAL_FUNCS=" GROUP GROUP_COUNT CALLERID FILTER "
@@ -252,6 +255,9 @@ validate_pjsip() {
         sec_typed=1
       fi
       if [ "$key" = bind ] && ! [[ "$val" =~ $re_bind ]]; then echo "pjsip line $n: invalid bind"; return 1; fi
+      if [[ "$key" == external_media_address || "$key" == external_signaling_address ]] && ! [[ "$val" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]]; then echo "pjsip line $n: $key must be an IPv4 address"; return 1; fi
+      if [ "$key" = local_net ] && ! [[ "$val" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}/(0|[1-9][0-9]?)$ ]]; then echo "pjsip line $n: local_net must be an IPv4 network in CIDR form"; return 1; fi
+      if [ "$key" = bind ] && [[ "$sec" == transport-carrier-* ]] && ! [[ "$val" =~ ^(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):50(7[1-9])$ ]]; then echo "pjsip line $n: a carrier transport must bind a private address on port 5071-5079"; return 1; fi
       if [ "$key" = webrtc ] && [ "$val" != yes ]; then echo "pjsip line $n: webrtc must be yes"; return 1; fi
       if [ "$key" = rtp_timeout ] && ! [[ "$val" =~ ^[0-9]{1,3}$ ]]; then echo "pjsip line $n: invalid rtp_timeout"; return 1; fi
       if [ "$key" = protocol ] && [[ "$val" != udp && "$val" != tcp && "$val" != ws ]]; then echo "pjsip line $n: protocol must be udp, tcp or ws"; return 1; fi
@@ -1961,6 +1967,701 @@ op_turn_status() {
   ufw status numbered 2>/dev/null | grep -E "#[[:space:]]*$TURN_TAG[[:space:]]*\$" | sed 's/^/  /' || true
 }
 
+# ---------------------------------------------------------------------- Phase 5: network, WireGuard, firewall (ADR-67..70)
+# Network changes are staged here: net-stage snapshots the managed files of the change kind, applies the
+# change, verifies that the default route, the sshd listeners and the SSH firewall rules did not change, and
+# then arms a transient systemd timer that rolls everything back unless net-confirm stops it first. The
+# rollback does not depend on the API. The helper never writes netplan, cloud-init, the default route or
+# the interface that carries SSH (ADR-68): it only manages wg-bz* interfaces, routes through them, ufw rules
+# tagged betazen-owner / betazen-wg, the nginx admin access snippet and one asterisk systemd drop-in.
+NET_OPS=$OPS_DIR/network
+NET_STATE=/var/lib/betazen-sip/network
+WG_DIR=/etc/wireguard
+WG_KEYS=/etc/wireguard/bz-keys
+ACCESS_SNIPPET=/etc/nginx/snippets/betazen-admin-access.conf
+AST_WG_DROPIN=/etc/systemd/system/asterisk.service.d/betazen-wg.conf
+WG_TAG=betazen-wg
+OWNER_TAG=betazen-owner
+NET_LOCK=/run/betazen-net.lock
+NET_MAX_SPEC=262144
+NET_TMP=""
+
+# --- BEGIN network validators (extracted by the local self-test; keep free of root-only code)
+valid_ipv4() {
+  local re_oct='(0|[1-9][0-9]{0,2})' o
+  local re="^${re_oct}(\\.${re_oct}){3}\$"
+  [[ "$1" =~ $re ]] || return 1
+  local IFS=.
+  for o in $1; do [ "$o" -le 255 ] || return 1; done
+  return 0
+}
+ip2int() { local IFS=.; set -- $1; echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 )); }
+# a.b.c.d/nn with host bits zero
+valid_cidr_strict() {
+  local ip="${1%%/*}" bits n mask
+  [[ "$1" == */* ]] || return 1
+  bits="${1#*/}"
+  valid_ipv4 "$ip" || return 1
+  [[ "$bits" =~ ^(0|[1-9][0-9]?)$ ]] || return 1
+  [ "$bits" -le 32 ] || return 1
+  n="$(ip2int "$ip")"
+  mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+  [ $(( n & mask )) -eq "$n" ]
+}
+cidr_range() { # <cidr|ip> -> "start end"
+  local ip="${1%%/*}" bits=32 n mask
+  [[ "$1" == */* ]] && bits="${1#*/}"
+  n="$(ip2int "$ip")"
+  mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+  echo "$(( n & mask )) $(( (n & mask) | (~mask & 0xFFFFFFFF) ))"
+}
+cidr_contains() { # <cidr> <ip|cidr>: true when the second lies entirely inside the first
+  local a b
+  a=($(cidr_range "$1")); b=($(cidr_range "$2"))
+  [ "${b[0]}" -ge "${a[0]}" ] && [ "${b[1]}" -le "${a[1]}" ]
+}
+cidr_overlaps() {
+  local a b
+  a=($(cidr_range "$1")); b=($(cidr_range "$2"))
+  [ "${a[0]}" -le "${b[1]}" ] && [ "${b[0]}" -le "${a[1]}" ]
+}
+valid_wg_key() { local re='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$'; [[ "$1" =~ $re ]]; }
+valid_bz_ifname() { [[ "$1" == wg-bzmgmt || "$1" == wg-bzoffice ]]; }
+valid_port_spec() { # N or LOW:HIGH within 1-65535
+  local lo hi
+  [[ "$1" =~ ^[0-9]{1,5}(:[0-9]{1,5})?$ ]] || return 1
+  lo="${1%%:*}"; hi="${1##*:}"
+  [ $((10#$lo)) -ge 1 ] && [ $((10#$hi)) -le 65535 ] && [ $((10#$lo)) -le $((10#$hi)) ]
+}
+port_spec_intersects() { # <spec> <lo> <hi>
+  local lo hi
+  lo="${1%%:*}"; hi="${1##*:}"
+  [ $((10#$lo)) -le "$3" ] && [ "$2" -le $((10#$hi)) ]
+}
+valid_uuid() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
+valid_hex64() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
+# --- END network validators
+
+# --- BEGIN network renderers (extracted by the local self-test; need jq and awk)
+# WireGuard configuration of one interface from the typed spec. No PrivateKey line: the key is loaded from a root-only file.
+wg_render_conf() { # <spec-file> <ifname>
+  jq -r --arg n "$2" '
+    .interfaces[] | select(.name == $n) |
+    ( ["[Interface]",
+       "# Managed by BetaZen SIP Controller (bz-helper net-stage); changes made here are overwritten",
+       "Address = \(.address)",
+       "ListenPort = \(.listenPort)"]
+      + (if .mtu != null then ["MTU = \(.mtu)"] else [] end)
+      + ["PostUp = wg set %i private-key /etc/wireguard/bz-keys/%i.key", "SaveConfig = false"]
+      + [ .peers[] | (
+            ["", "[Peer]", "# \(.comment)", "PublicKey = \(.publicKey)"]
+            + (if .presharedKey != null then ["PresharedKey = \(.presharedKey)"] else [] end)
+            + ["AllowedIPs = \(.allowedIps | join(", "))"]
+            + (if .endpoint != null then ["Endpoint = \(.endpoint)"] else [] end)
+            + (if (.keepalive // 0) > 0 then ["PersistentKeepalive = \(.keepalive)"] else [] end)
+          ) | .[] ]
+    ) | .[]' "$1"
+}
+# nginx admin access snippet: nothing but a comment when open; loopback + allow list + deny all when restricted.
+access_render() { # <spec-file>
+  jq -r '
+    "# Managed by BetaZen SIP Controller (bz-helper net-stage admin_access); no rules = open",
+    (if .mode == "restricted" then ("allow 127.0.0.1;", "allow ::1;", (.allow[] | "allow \(.);"), "deny all;") else empty end)' "$1"
+}
+# `wg show <if> dump` without secrets: line 1 -> "<public-key><TAB><listen-port>", peers drop field 2 (preshared key).
+wg_dump_sanitize() {
+  awk -F'\t' 'BEGIN { OFS = "\t" } NR == 1 { print $2, $3; next } { print $1, $3, $4, $5, $6, $7, $8 }'
+}
+# Sanitized dump (stdin) to JSON: {publicKey, listenPort, peers[]}
+wg_dump_to_json() {
+  jq -Rn '[inputs | split("\t")] | {
+    publicKey: (.[0][0] // null),
+    listenPort: ((.[0][1] // "") | tonumber? // null),
+    peers: [ .[1:][] | {
+      publicKey: .[0],
+      endpoint: (if .[1] == "(none)" or .[1] == null then null else .[1] end),
+      allowedIps: (if .[2] == "(none)" or .[2] == null then [] else (.[2] | split(",")) end),
+      latestHandshake: ((.[3] // "0") | tonumber? // 0),
+      rxBytes: ((.[4] // "0") | tonumber? // 0),
+      txBytes: ((.[5] // "0") | tonumber? // 0),
+      keepalive: (if .[6] == "off" or .[6] == null then null else (.[6] | tonumber? // null) end)
+    } ]
+  }'
+}
+# --- END network renderers
+
+net_cleanup() { [ -z "$NET_TMP" ] || rm -rf -- "$NET_TMP" 2>/dev/null || true; }
+net_workdir() { # a private scratch directory removed when the operation ends
+  install -d -m 0700 "$NET_STATE"
+  NET_TMP="$(mktemp -d "$NET_STATE/.work.XXXXXX")"
+  trap net_cleanup EXIT
+}
+net_dirs() {
+  install -d -m 0750 "$OPS_DIR" "$NET_OPS" "$NET_OPS/changes"
+  [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR" "$NET_OPS" "$NET_OPS/changes"
+  install -d -m 0700 "$NET_STATE" "$NET_STATE/snap"
+}
+net_put_ops() { # <json-file> <dest basename>: atomic, readable by the API user
+  mv -f "$1" "$NET_OPS/$2"; own_ops "$NET_OPS/$2"
+}
+net_jfile() { mktemp "$NET_OPS/.tmp.XXXXXX"; }
+net_lock() { exec 9>"$NET_LOCK"; flock -w 30 9 || die "another network operation is running"; }
+
+# ---- discovery and probes (read-only)
+net_ssh_ports() { # unique sorted sshd ports (configured and listening); 22 when nothing is found
+  { sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'
+    ss -H -tlpn 2>/dev/null | awk '/"sshd"/ { n = split($4, a, ":"); print a[n] }'; } | grep -E '^[0-9]{1,5}$' | sort -un | tr '\n' ' ' | sed 's/ $//' | { read -r p || true; echo "${p:-22}"; }
+}
+net_ssh_clients() { # <ports...>: peer addresses of established connections to sshd
+  local p alt=""
+  for p in "$@"; do alt="${alt:+$alt|}$p"; done
+  ss -H -tn state established 2>/dev/null | awk -v alt="^(${alt})\$" '{ n = split($3, l, ":"); if (l[n] ~ alt) { ip = $4; sub(":[0-9]+$", "", ip); print ip } }' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | sort -u | head -n 32 || true
+}
+
+op_net_discover() {
+  [ "$#" -eq 0 ] || die "usage: net-discover"
+  command -v jq >/dev/null || die "jq is not installed"
+  net_dirs; net_workdir
+  local w="$NET_TMP" ifn
+  ip -j address > "$w/addr.json" 2>/dev/null || echo '[]' > "$w/addr.json"
+  ip -j link > "$w/link.json" 2>/dev/null || echo '[]' > "$w/link.json"
+  { ip -j route show table all 2>/dev/null | jq -c '.[0:2000]' 2>/dev/null; } > "$w/route.json" || echo '[]' > "$w/route.json"
+  [ -s "$w/route.json" ] || echo '[]' > "$w/route.json"
+  ip -j rule > "$w/rule.json" 2>/dev/null || echo '[]' > "$w/rule.json"
+  ip -j route show default > "$w/default.json" 2>/dev/null || echo '[]' > "$w/default.json"
+  { ss -H -tulpn 2>/dev/null | head -n 500 || true; } | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$w/sockets.json"
+  { { resolvectl dns 2>/dev/null | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' || true; sed -n 's/^nameserver[[:space:]]\+\([0-9.]\+\).*/\1/p' /etc/resolv.conf 2>/dev/null || true; } | sort -u | head -n 8; } | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$w/resolvers.json"
+  # WireGuard: sanitized dumps only (no private keys, no preshared keys).
+  : > "$w/wg.lines"
+  for ifn in $(wg show interfaces 2>/dev/null || true); do
+    [[ "$ifn" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || continue
+    { wg show "$ifn" dump 2>/dev/null | wg_dump_sanitize | wg_dump_to_json | jq -c --arg n "$ifn" '. + {name: $n}' >> "$w/wg.lines"; } || true
+  done
+  jq -s -c '.' "$w/wg.lines" > "$w/wg.json"
+  # SSH ports and the addresses of established SSH clients.
+  local ports
+  ports="$(net_ssh_ports)"
+  # shellcheck disable=SC2086
+  printf '%s\n' $ports | jq -R -s -c 'split("\n") | map(select(length > 0) | tonumber)' > "$w/sshports.json"
+  # shellcheck disable=SC2086
+  net_ssh_clients $ports | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$w/sshclients.json"
+  local cloud=false files ufw_active=false
+  [ -d /etc/cloud ] && cloud=true
+  files="$(ls -1 /etc/netplan 2>/dev/null | grep -E '\.yaml$' | head -n 20 || true)"
+  printf '%s\n' "$files" | jq -R -s -c 'split("\n") | map(select(length > 0))' > "$w/netplan.json"
+  if ufw status 2>/dev/null | grep -q '^Status: active'; then ufw_active=true; fi
+  jq -n -c --arg at "$(now_utc)" --arg host "$(hostname 2>/dev/null | head -c 63)" --argjson cloud "$cloud" --argjson ufw "$ufw_active" \
+    --slurpfile addr "$w/addr.json" --slurpfile link "$w/link.json" --slurpfile route "$w/route.json" --slurpfile rule "$w/rule.json" \
+    --slurpfile def "$w/default.json" --slurpfile sockets "$w/sockets.json" --slurpfile resolvers "$w/resolvers.json" --slurpfile wg "$w/wg.json" \
+    --slurpfile sshports "$w/sshports.json" --slurpfile sshclients "$w/sshclients.json" --slurpfile netplan "$w/netplan.json" \
+    '{v: 1, at: $at, hostname: $host, addr: $addr[0], link: $link[0], route: $route[0], rule: $rule[0], socketsRaw: $sockets[0], resolvers: $resolvers[0], wg: $wg[0],
+      ssh: {ports: $sshports[0], clients: $sshclients[0]}, defaultRoute: $def[0], cloudInit: {present: $cloud, netplanFiles: $netplan[0]}, ufwActive: $ufw}' > "$w/out.json"
+  local size; size="$(wc -c < "$w/out.json")"
+  [ "$size" -le 1048576 ] || die "discovery result is larger than 1 MB"
+  local out; out="$(net_jfile)"; cp "$w/out.json" "$out"; net_put_ops "$out" discovery.json
+  say "discovery: $size bytes written"
+}
+
+op_net_route_get() {
+  [ "$#" -eq 2 ] || die "usage: net-route-get <reqId> <ip>"
+  valid_uuid "$1" || die "invalid request id"
+  valid_ipv4 "$2" || die "invalid address"
+  net_dirs
+  local out; out="$(net_jfile)"
+  ip -j route get "$2" 2>/dev/null | jq -c --arg id "$1" --arg ip "$2" '{reqId: $id, ip: $ip, result: .[0]}' > "$out" || { rm -f -- "$out"; die "no route to $2"; }
+  net_put_ops "$out" route-get.json
+  say "route lookup for $2 done"
+}
+op_net_ping() {
+  [ "$#" -eq 3 ] || die "usage: net-ping <reqId> <ip> <count>"
+  valid_uuid "$1" || die "invalid request id"
+  valid_ipv4 "$2" || die "invalid address"
+  [[ "$3" =~ ^[1-5]$ ]] || die "count must be 1-5"
+  net_dirs
+  local res sent recv rtt out
+  res="$(ping -n -c "$3" -W 1 -- "$2" 2>&1 || true)"
+  sent="$(sed -n 's/^\([0-9]\+\) packets transmitted.*/\1/p' <<<"$res" | head -1)"
+  recv="$(sed -n 's/^[0-9]\+ packets transmitted, \([0-9]\+\) received.*/\1/p' <<<"$res" | head -1)"
+  rtt="$(sed -n 's|^rtt min/avg/max/mdev = [0-9.]*/\([0-9.]*\)/.*|\1|p' <<<"$res" | head -1)"
+  out="$(net_jfile)"
+  jq -n -c --arg id "$1" --arg ip "$2" --argjson sent "${sent:-0}" --argjson recv "${recv:-0}" --arg rtt "${rtt:-}" \
+    '{reqId: $id, ip: $ip, sent: $sent, received: $recv, rttAvgMs: (if $rtt == "" then null else ($rtt | tonumber) end)}' > "$out"
+  net_put_ops "$out" ping.json
+  say "ping $2: ${recv:-0}/${sent:-0} received"
+}
+op_fw_inspect() {
+  [ "$#" -eq 0 ] || die "usage: fw-inspect"
+  command -v ufw >/dev/null || die "ufw is not installed"
+  net_dirs
+  local verbose active=false v6=false out
+  verbose="$(ufw status verbose 2>/dev/null || true)"
+  if grep -q '^Status: active' <<<"$verbose"; then active=true; fi
+  if grep -qi '^IPV6=yes' /etc/default/ufw 2>/dev/null; then v6=true; fi
+  out="$(net_jfile)"
+  { ufw status numbered 2>/dev/null | grep -E '^\[ *[0-9]+\]' | head -n 300 || true; } | jq -R -s -c --argjson a "$active" --argjson v6 "$v6" --arg at "$(now_utc)" --arg d "$(sed -n 's/^Default: //p' <<<"$verbose" | head -1)" '
+    (($d | capture("(?<i>[a-z]+) \\(incoming\\), (?<o>[a-z]+) \\(outgoing\\)(, (?<r>[a-z]+) \\(routed\\))?")?) // {i: null, o: null, r: null}) as $def
+    | {at: $at, active: $a, defaults: {incoming: $def.i, outgoing: $def.o, routed: ($def.r // null)}, ipv6: $v6, numbered: (split("\n") | map(select(length > 0)))}' > "$out" || { rm -f -- "$out"; die "could not read the firewall state"; }
+  net_put_ops "$out" firewall-full.json
+  say "firewall: active=$active"
+}
+op_vpn_status() {
+  [ "$#" -eq 0 ] || die "usage: vpn-status"
+  net_dirs; net_workdir
+  local w="$NET_TMP" ifn out
+  : > "$w/if.lines"
+  for ifn in wg-bzmgmt wg-bzoffice; do
+    if ip link show "$ifn" >/dev/null 2>&1; then
+      { wg show "$ifn" dump 2>/dev/null | wg_dump_sanitize | wg_dump_to_json | jq -c --arg n "$ifn" '. + {name: $n, up: true}' >> "$w/if.lines"; } || true
+    else
+      jq -n -c --arg n "$ifn" '{name: $n, up: false, publicKey: null, listenPort: null, peers: []}' >> "$w/if.lines"
+    fi
+  done
+  out="$(net_jfile)"
+  jq -s -c --arg at "$(now_utc)" '{at: $at, interfaces: .}' "$w/if.lines" > "$out"
+  net_put_ops "$out" wg.json
+  say "vpn status written"
+}
+
+# ---- staged changes: status files, snapshots, guards
+net_st_path() { echo "$NET_OPS/changes/$1.json"; }
+net_st_write() { # <id> <json>
+  local tmp; tmp="$(mktemp "$NET_OPS/changes/.tmp.XXXXXX")"
+  printf '%s\n' "$2" > "$tmp"; own_ops "$tmp"; mv -f "$tmp" "$(net_st_path "$1")"
+}
+net_st_init() { # <id> <kind>
+  net_st_write "$1" "$(jq -nc --arg id "$1" --arg k "$2" '{v:1,id:$id,kind:$k,state:"staging",deadline:null,appliedAt:null,finishedAt:null,rolledBackBy:null,error:null,checks:[]}')"
+}
+net_st_upd() { # <id> <jq args and filter...>
+  local id="$1"; shift
+  net_st_write "$id" "$(jq -c "$@" < "$(net_st_path "$id")")"
+}
+net_st_check() { # <id> <name> <true|false> <detail>
+  net_st_upd "$1" --arg n "$2" --argjson o "$3" --arg d "${4:0:200}" '.checks += [{name: $n, ok: $o, detail: $d}] | .checks |= .[-40:]'
+}
+net_st_fail() { # <id> <message>: nothing was changed yet
+  net_st_upd "$1" --arg e "${2:0:500}" --arg at "$(now_utc)" '.state = "failed" | .error = $e | .finishedAt = $at'
+  die "$2"
+}
+
+net_default_route() { { ip -j route show default 2>/dev/null | jq -c '[.[] | {dst, gateway, dev}] | sort' 2>/dev/null; } || echo '[]'; }
+net_gateway() { { ip -j route show default 2>/dev/null | jq -r '[.[].gateway // empty][0] // ""' 2>/dev/null; } || true; }
+net_ssh_rules() { # untagged ufw lines that admit SSH
+  local p alt="OpenSSH"
+  for p in $(net_ssh_ports); do alt="$alt|$p"; done
+  { ufw status 2>/dev/null | grep -E "^(${alt})(/tcp)?( \\(v6\\))?[[:space:]]" | grep -v '# betazen' | sed 's/[[:space:]]\+/ /g' | sort; } || true
+}
+net_ssh_listening() { # every configured SSH port still has a listener
+  local p
+  for p in $(net_ssh_ports); do ss -H -tln 2>/dev/null | awk '{print $4}' | grep -Eq ":${p}\$" || return 1; done
+  return 0
+}
+net_snap_add() { # <id> <path>
+  local d="$NET_STATE/snap/$1" n
+  install -d -m 0700 "$d"
+  n="$(printf '%s' "$2" | sha256sum | cut -c1-16)"
+  printf '%s\n' "$2" > "$d/f.$n.path"
+  if [ -e "$2" ]; then cp -a -- "$2" "$d/f.$n"; else : > "$d/f.$n.absent"; fi
+}
+net_snap_restore_files() { # <id>
+  local d="$NET_STATE/snap/$1" p f path
+  for p in "$d"/f.*.path; do
+    [ -e "$p" ] || continue
+    f="${p%.path}"; path="$(cat "$p")"
+    if [ -e "$f.absent" ]; then rm -f -- "$path"; elif [ -e "$f" ]; then install -d "$(dirname "$path")"; cp -a -- "$f" "$path"; fi
+  done
+}
+net_snap_prune() { # keep the newest 10 snapshots and 30 days of status files
+  local d
+  for d in $(ls -1t "$NET_STATE/snap" 2>/dev/null | tail -n +11 || true); do
+    [[ "$d" =~ ^[0-9a-f-]{36}$ ]] && rm -rf -- "$NET_STATE/snap/$d"
+  done
+  find "$NET_OPS/changes" -maxdepth 1 -name '*.json' -mtime +30 -delete 2>/dev/null || true
+}
+
+# ufw rules of one tag, kept in sync with a desired list of "<to>|<ufw arguments>" entries (<to> as ufw prints it).
+ufw_sync_tag() { # <tag> <entries...>
+  local tag="$1"; shift
+  declare -A keep=() have=()
+  local e line num to from fam key
+  local -a del=()
+  for e in "$@"; do [ -z "$e" ] || keep["${e%%|*}"]=1; done
+  local re='^\[ *([0-9]+)\][[:space:]]+(.+[^[:space:]])[[:space:]]+ALLOW IN[[:space:]]+([^#]*[^[:space:]])[[:space:]]+#[[:space:]]*'"$tag"'[[:space:]]*$'
+  while IFS= read -r line; do
+    if [[ "$line" =~ $re ]]; then
+      num="${BASH_REMATCH[1]}"; to="${BASH_REMATCH[2]}"; from="${BASH_REMATCH[3]}"; fam=v4
+      [[ "$to" == *"(v6)"* ]] && fam=v6
+      to="$(sed 's/ (v6)//; s/[[:space:]]\+/ /g' <<<"$to")"
+      key="$to|$fam"
+      if [ -n "${keep[$to]:-}" ] && [ -z "${have[$key]:-}" ] && [[ "$from" == Anywhere* ]]; then have["$key"]=1; else del+=("$num"); fi
+    elif [[ "$line" == *"# $tag"* ]]; then
+      del+=("$(sed -n 's/^\[ *\([0-9]\+\)\].*/\1/p' <<<"$line")")
+    fi
+  done < <(ufw status numbered)
+  if [ "${#del[@]}" -gt 0 ]; then
+    for num in $(printf '%s\n' "${del[@]}" | grep -E '^[0-9]+$' | sort -rn); do
+      ufw --force delete "$num" >/dev/null || return 1
+    done
+  fi
+  for e in "$@"; do
+    [ -n "$e" ] || continue
+    [ -z "${have[${e%%|*}|v4]:-}" ] || continue
+    # shellcheck disable=SC2086
+    ufw allow ${e#*|} comment "$tag" >/dev/null || return 1
+  done
+  return 0
+}
+net_ufw_active() { ufw status 2>/dev/null | grep -q '^Status: active'; }
+
+# ---- firewall change
+net_apply_firewall() { # <id> <spec-file> <reqIp|->
+  local id="$1" spec="$2" req="$3"
+  local gw ports clients line action proto port from iface c p
+  gw="$(net_gateway)"; ports="$(net_ssh_ports)"
+  # shellcheck disable=SC2086
+  clients="$(net_ssh_clients $ports)"
+  net_ufw_active || net_st_fail "$id" "ufw is inactive: owner firewall rules were NOT applied (enable the firewall first)"
+  jq -r '.rules[] | [.action, .proto, (.port // "-"), .from, (.iface // "-")] | @tsv' "$spec" > "$spec.rules"
+  while IFS=$'\t' read -r action proto port from iface; do
+    [ -n "$action" ] || continue
+    [[ "$action" == allow || "$action" == deny ]] || net_st_fail "$id" "invalid rule action"
+    [[ "$proto" == tcp || "$proto" == udp || "$proto" == any ]] || net_st_fail "$id" "invalid rule protocol"
+    if [ "$port" != - ]; then valid_port_spec "$port" || net_st_fail "$id" "invalid port: $port"; fi
+    if [ "$from" != any ]; then valid_cidr_strict "$from" || net_st_fail "$id" "invalid source network: $from"; fi
+    if [ "$iface" != - ]; then valid_bz_ifname "$iface" || net_st_fail "$id" "invalid interface: $iface"; fi
+    if [ "$port" != - ]; then
+      if [ "$from" = any ] || [ "$from" = 0.0.0.0/0 ]; then
+        for p in 27017 6379 8088 5038 3000 3001 9464; do
+          if port_spec_intersects "$port" "$p" "$p"; then net_st_fail "$id" "port $p is never opened to the internet"; fi
+        done
+      fi
+      if [ "$proto" != tcp ]; then
+        if port_spec_intersects "$port" 5060 5060 || port_spec_intersects "$port" 10000 20000 || port_spec_intersects "$port" 3478 3478 || port_spec_intersects "$port" 5071 5079; then
+          net_st_fail "$id" "port $port is managed by the SIP, WebRTC or VPN pages"
+        fi
+      fi
+      if [ "$proto" != udp ]; then
+        if port_spec_intersects "$port" 5060 5061 || port_spec_intersects "$port" 3478 3478 || port_spec_intersects "$port" 5349 5349; then
+          net_st_fail "$id" "port $port is managed by the SIP or WebRTC pages"
+        fi
+      fi
+    fi
+    if [ "$action" = deny ]; then
+      for c in $req $clients $gw; do
+        valid_ipv4 "$c" || continue
+        if cidr_contains "$from" "$c"; then net_st_fail "$id" "deny rule for $from would lock you out ($c is in it)"; fi
+      done
+      if [ "$port" != - ]; then
+        for p in $ports; do
+          if port_spec_intersects "$port" "$p" "$p"; then net_st_fail "$id" "deny rules on the SSH port $p are refused"; fi
+        done
+      fi
+    fi
+  done < "$spec.rules"
+  net_snap_add "$id" /etc/ufw/user.rules; net_snap_add "$id" /etc/ufw/user6.rules
+  # Remove every owner rule, then add the desired ones (allow first, deny on top).
+  local -a del=()
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^\[\ *([0-9]+)\].*"# $OWNER_TAG"[[:space:]]*$ ]]; then del+=("${BASH_REMATCH[1]}"); fi
+  done < <(ufw status numbered)
+  if [ "${#del[@]}" -gt 0 ]; then
+    for p in $(printf '%s\n' "${del[@]}" | sort -rn); do ufw --force delete "$p" >/dev/null || return 1; done
+  fi
+  local pass
+  for pass in allow deny; do
+    while IFS=$'\t' read -r action proto port from iface; do
+      [ "$action" = "$pass" ] || continue
+      local -a a=()
+      if [ "$action" = deny ]; then a+=(insert 1); fi
+      a+=("$action")
+      if [ "$iface" != - ]; then a+=(in on "$iface"); fi
+      if [ "$proto" != any ] && [ "$port" = - ]; then a+=(proto "$proto"); fi
+      a+=(from "$from" to any)
+      if [ "$port" != - ]; then a+=(port "$port" proto "$proto"); fi
+      ufw "${a[@]}" comment "$OWNER_TAG" >/dev/null || return 1
+    done < "$spec.rules"
+  done
+  return 0
+}
+net_verify_firewall() { # <spec-file> <id>
+  local want have rc=0
+  want="$(jq '.rules | length' "$1")"
+  have="$(ufw status numbered 2>/dev/null | grep -c "# $OWNER_TAG" || true)"
+  if [ "$have" -ge "$want" ]; then net_st_check "$2" "owner rules present" true "$have rule line(s) for $want rule(s)"; else net_st_check "$2" "owner rules present" false "$have rule line(s) for $want rule(s)"; rc=1; fi
+  if net_ufw_active; then net_st_check "$2" "ufw active" true "active"; else net_st_check "$2" "ufw active" false "ufw is no longer active"; rc=1; fi
+  return "$rc"
+}
+
+# ---- WireGuard change
+net_wg_key() { # <ifname>: root-only private key, created when missing
+  local f="$WG_KEYS/$1.key"
+  install -d -m 0700 "$WG_DIR" "$WG_KEYS"
+  [ -s "$f" ] && return 0
+  if [ "$1" = wg-bzmgmt ] && [ -s "$WG_DIR/betazen-server.key" ]; then install -m 0600 -- "$WG_DIR/betazen-server.key" "$f"; else ( umask 077; wg genkey > "$f" ); fi
+  chmod 0600 "$f"
+}
+net_wg_hdr() { grep -E '^(Address|ListenPort|MTU) ' "$1" 2>/dev/null | sort || true; }
+net_wg_routes_sync() { # <ifname> <spec-file>
+  local ifn="$1" spec="$2" want c cur
+  want="$(jq -r --arg n "$ifn" '.interfaces[] | select(.name == $n) | [.peers[].allowedIps[]] | unique[]' "$spec")"
+  for c in $want; do ip route replace "$c" dev "$ifn" 2>/dev/null || true; done
+  # Routes of this interface that are not wanted any more (never the connected subnet route).
+  cur="$({ ip -j route show dev "$ifn" 2>/dev/null | jq -r '.[] | select(.protocol != "kernel") | .dst' 2>/dev/null; } || true)"
+  for c in $cur; do
+    if ! grep -qxF -- "$c" <<<"$want" && ! grep -qxF -- "${c%/32}/32" <<<"$want"; then ip route del "$c" dev "$ifn" 2>/dev/null || true; fi
+  done
+}
+net_apply_wireguard() { # <id> <spec-file> <reqIp|->
+  local id="$1" spec="$2" req="$3"
+  local gw ports clients n i c o p ifn en addr others
+  gw="$(net_gateway)"; ports="$(net_ssh_ports)"
+  # shellcheck disable=SC2086
+  clients="$(net_ssh_clients $ports)"
+  n="$(jq '.interfaces | length' "$spec")"
+  # Guards: no allowed network may cover an SSH client, the requester or the gateway, nor a network of another interface.
+  others="$({ ip -j addr 2>/dev/null | jq -r '.[] | select((.ifname | startswith("wg-bz") | not) and .ifname != "lo") | .addr_info[]? | select(.family == "inet") | "\(.local)/\(.prefixlen)"' 2>/dev/null; } || true)"
+  for ((i = 0; i < n; i++)); do
+    ifn="$(jq -r ".interfaces[$i].name" "$spec")"
+    valid_bz_ifname "$ifn" || net_st_fail "$id" "invalid interface name"
+    addr="$(jq -r ".interfaces[$i].address" "$spec")"
+    valid_ipv4 "${addr%%/*}" || net_st_fail "$id" "invalid interface address"
+    for o in $others; do
+      if cidr_overlaps "${addr%%/*}/${addr#*/}" "$o"; then net_st_fail "$id" "the tunnel network of $ifn overlaps an existing interface network ($o)"; fi
+    done
+    for c in $(jq -r ".interfaces[$i].peers[].allowedIps[]" "$spec"); do
+      valid_cidr_strict "$c" || net_st_fail "$id" "invalid allowed network: $c"
+      for o in $req $clients $gw; do
+        valid_ipv4 "$o" || continue
+        if cidr_contains "$c" "$o"; then net_st_fail "$id" "allowed network $c covers $o (an SSH client, the requester or the gateway)"; fi
+      done
+      for o in $others; do
+        if cidr_overlaps "$c" "$o"; then net_st_fail "$id" "allowed network $c overlaps an existing interface network ($o)"; fi
+      done
+    done
+    for p in $(jq -r ".interfaces[$i].peers[].publicKey" "$spec"); do valid_wg_key "$p" || net_st_fail "$id" "invalid peer key"; done
+  done
+  # Snapshot, then apply.
+  local f
+  for f in "$WG_DIR/wg-bzmgmt.conf" "$WG_DIR/wg-bzoffice.conf" "$AST_WG_DROPIN" /etc/ufw/user.rules /etc/ufw/user6.rules; do net_snap_add "$id" "$f"; done
+  : > "$NET_STATE/snap/$id/units.state"
+  for ifn in wg-bzmgmt wg-bzoffice; do
+    printf '%s %s %s\n' "$ifn" "$(systemctl is-enabled "wg-quick@$ifn" 2>/dev/null || echo disabled)" "$(if ip link show "$ifn" >/dev/null 2>&1; then echo up; else echo down; fi)" >> "$NET_STATE/snap/$id/units.state"
+  done
+  local office_en=false restart tmp port
+  local -a wgdes=()
+  for ((i = 0; i < n; i++)); do
+    ifn="$(jq -r ".interfaces[$i].name" "$spec")"
+    en="$(jq -r ".interfaces[$i].enabled" "$spec")"
+    port="$(jq -r ".interfaces[$i].listenPort" "$spec")"
+    net_wg_key "$ifn"
+    tmp="$(mktemp "$NET_STATE/.conf.XXXXXX")"
+    wg_render_conf "$spec" "$ifn" > "$tmp" || return 1
+    restart=0
+    [ "$(net_wg_hdr "$tmp")" = "$(net_wg_hdr "$WG_DIR/$ifn.conf")" ] || restart=1
+    install -m 0600 -o root -g root -- "$tmp" "$WG_DIR/$ifn.conf"; rm -f -- "$tmp"
+    if [ "$en" = true ]; then
+      systemctl enable "wg-quick@$ifn" >/dev/null 2>&1 || true
+      if [ "$restart" -eq 1 ] || ! ip link show "$ifn" >/dev/null 2>&1; then
+        systemctl restart "wg-quick@$ifn" || return 1
+      else
+        wg syncconf "$ifn" <(wg-quick strip "$ifn") || return 1
+        wg set "$ifn" private-key "$WG_KEYS/$ifn.key" || return 1
+        net_wg_routes_sync "$ifn" "$spec"
+      fi
+      wgdes+=("$port/udp|$port/udp")
+      if [ "$ifn" = wg-bzoffice ]; then office_en=true; fi
+      if [ "$ifn" = wg-bzmgmt ] && [ "$(jq -r ".interfaces[$i].adminOverTunnel" "$spec")" = true ]; then
+        wgdes+=("443/tcp on wg-bzmgmt|in on wg-bzmgmt to any port 443 proto tcp")
+        for p in $ports; do wgdes+=("$p/tcp on wg-bzmgmt|in on wg-bzmgmt to any port $p proto tcp"); done
+      fi
+      if [ "$ifn" = wg-bzoffice ] && [ "$(jq -r ".interfaces[$i].carrierPorts" "$spec")" = true ]; then
+        wgdes+=("5071:5079/udp on wg-bzoffice|in on wg-bzoffice to any port 5071:5079 proto udp")
+        wgdes+=("10000:20000/udp on wg-bzoffice|in on wg-bzoffice to any port 10000:20000 proto udp")
+      fi
+    else
+      systemctl disable --now "wg-quick@$ifn" >/dev/null 2>&1 || true
+    fi
+  done
+  if net_ufw_active; then ufw_sync_tag "$WG_TAG" "${wgdes[@]}" || return 1; fi
+  # Asterisk starts after the office tunnel so carrier transports can bind its address.
+  if [ "$office_en" = true ]; then
+    install -d -m 0755 "$(dirname "$AST_WG_DROPIN")"
+    printf '[Unit]\nWants=wg-quick@wg-bzoffice.service\nAfter=wg-quick@wg-bzoffice.service\n' > "$AST_WG_DROPIN"
+  else
+    rm -f -- "$AST_WG_DROPIN"
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  return 0
+}
+net_verify_wireguard() { # <spec-file> <id>
+  local spec="$1" id="$2" i n ifn en rc=0
+  n="$(jq '.interfaces | length' "$spec")"
+  for ((i = 0; i < n; i++)); do
+    ifn="$(jq -r ".interfaces[$i].name" "$spec")"; en="$(jq -r ".interfaces[$i].enabled" "$spec")"
+    [ "$en" = true ] || continue
+    if wg show "$ifn" >/dev/null 2>&1; then net_st_check "$id" "$ifn is up" true "interface present"; else net_st_check "$id" "$ifn is up" false "interface missing"; rc=1; fi
+  done
+  return "$rc"
+}
+
+# ---- admin access change
+net_apply_admin_access() { # <id> <spec-file> <reqIp|->
+  local id="$1" spec="$2" req="$3" mode c found=0
+  mode="$(jq -r '.mode' "$spec")"
+  if [ "$mode" = restricted ]; then
+    for c in $(jq -r '.allow[]' "$spec"); do valid_cidr_strict "$c" || net_st_fail "$id" "invalid network: $c"; done
+    valid_ipv4 "$req" || net_st_fail "$id" "the requester address is unknown: restricting access is refused"
+    for c in $(jq -r '.allow[]' "$spec"); do if cidr_contains "$c" "$req"; then found=1; fi; done
+    [ "$found" -eq 1 ] || net_st_fail "$id" "your current address $req is not in the allow list: this would lock you out"
+  fi
+  net_snap_add "$id" "$ACCESS_SNIPPET"
+  install -d -m 0755 "$(dirname "$ACCESS_SNIPPET")"
+  local tmp; tmp="$(mktemp "$NET_STATE/.access.XXXXXX")"
+  access_render "$spec" > "$tmp" || return 1
+  install -m 0644 -o root -g root -- "$tmp" "$ACCESS_SNIPPET"; rm -f -- "$tmp"
+  nginx -t >/dev/null 2>&1 || { echo "ERROR: nginx rejected the access configuration" >&2; return 1; }
+  systemctl reload nginx || return 1
+  return 0
+}
+net_health_code() { curl -sk --max-time 10 -o /dev/null -w '%{http_code}' https://127.0.0.1/admin/v1/health 2>/dev/null || echo 000; }
+net_verify_admin_access() { # <id> <code before the change>
+  local code; code="$(net_health_code)"
+  if [ "$code" = 200 ] || [ "$code" = "$2" ]; then net_st_check "$1" "admin API reachable from the server" true "HTTP $code"; return 0; fi
+  net_st_check "$1" "admin API reachable from the server" false "HTTP $code"; return 1
+}
+
+# ---- restore (shared by the timer, the owner rollback and a failed verification)
+net_restore() { # <id> <kind>
+  local id="$1" kind="$2" ifn en up
+  net_snap_restore_files "$id"
+  case "$kind" in
+    firewall) ufw reload >/dev/null 2>&1 || true ;;
+    wireguard)
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      if [ -s "$NET_STATE/snap/$id/units.state" ]; then
+        while read -r ifn en up; do
+          valid_bz_ifname "$ifn" || continue
+          if [ "$en" = enabled ]; then systemctl enable "wg-quick@$ifn" >/dev/null 2>&1 || true; else systemctl disable "wg-quick@$ifn" >/dev/null 2>&1 || true; fi
+          if [ "$up" = up ] && [ -s "$WG_DIR/$ifn.conf" ]; then systemctl restart "wg-quick@$ifn" >/dev/null 2>&1 || true; else systemctl stop "wg-quick@$ifn" >/dev/null 2>&1 || true; fi
+        done < "$NET_STATE/snap/$id/units.state"
+      fi
+      ufw reload >/dev/null 2>&1 || true ;;
+    admin_access) if nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1 || true; fi ;;
+  esac
+}
+net_pending_id() { if [ -f "$NET_STATE/pending" ]; then jq -r '.id // ""' "$NET_STATE/pending" 2>/dev/null || true; fi; }
+net_timer_unit() { echo "betazen-netrb-${1:0:8}"; }
+net_finalize_rollback() { # <id> <timer|owner>
+  local id="$1" by="$2" kind
+  kind="$(jq -r '.kind // ""' "$NET_STATE/pending" 2>/dev/null || true)"
+  [[ "$kind" == firewall || "$kind" == wireguard || "$kind" == admin_access ]] || kind="$(jq -r '.kind // ""' "$(net_st_path "$id")" 2>/dev/null || true)"
+  [[ "$kind" == firewall || "$kind" == wireguard || "$kind" == admin_access ]] || die "unknown change kind"
+  net_restore "$id" "$kind"
+  rm -f -- "$NET_STATE/pending"
+  net_st_upd "$id" --arg by "$by" --arg at "$(now_utc)" '.state = "rolled_back" | .rolledBackBy = $by | .finishedAt = $at'
+}
+
+op_net_stage() {
+  [ "$#" -eq 5 ] || die "usage: net-stage <changeId> <kind> <rollbackSeconds> <sha256> <requesterIp|->"
+  local id="$1" kind="$2" secs="$3" sha="$4" req="$5"
+  valid_uuid "$id" || die "invalid change id"
+  [[ "$kind" == firewall || "$kind" == wireguard || "$kind" == admin_access ]] || die "invalid change kind"
+  [[ "$secs" =~ ^[0-9]{1,4}$ ]] || die "invalid rollback window"
+  if [ "$secs" -eq 0 ]; then [ "$kind" = wireguard ] || die "a rollback window is required"; else { [ "$secs" -ge 60 ] && [ "$secs" -le 1800 ]; } || die "rollback window must be 60-1800 seconds"; fi
+  valid_hex64 "$sha" || die "invalid digest"
+  if [ "$req" != - ]; then valid_ipv4 "$req" || die "invalid requester address"; fi
+  command -v jq >/dev/null || die "jq is not installed"
+  net_dirs; net_workdir; net_lock
+  # A change that is still waiting blocks a new one, unless its timer should long have fired.
+  local pend; pend="$(net_pending_id)"
+  if [ -n "$pend" ]; then
+    local dl; dl="$(jq -r '.deadline // 0' "$NET_STATE/pending")"
+    if [ "$(date +%s)" -gt $((dl + 10)) ]; then net_finalize_rollback "$pend" timer; else die "change $pend is awaiting confirmation; confirm or roll it back first"; fi
+  fi
+  local spec="$NET_TMP/spec.json"
+  head -c $((NET_MAX_SPEC + 1)) > "$spec"
+  [ "$(wc -c < "$spec")" -le "$NET_MAX_SPEC" ] || die "specification is too large"
+  [ "$(tr -d '\n' < "$spec" | sha256sum | cut -d' ' -f1)" = "$sha" ] || die "specification does not match its digest"
+  jq -e . "$spec" >/dev/null 2>&1 || die "specification is not valid JSON"
+  [ "$(jq -r '.v' "$spec")" = 1 ] || die "unsupported specification version"
+  net_st_init "$id" "$kind"
+  # State that must not change.
+  local before_route before_ports before_rules before_code
+  before_route="$(net_default_route)"; before_ports="$(net_ssh_ports)"; before_rules="$(net_ssh_rules)"; before_code="$(net_health_code)"
+  install -d -m 0700 "$NET_STATE/snap/$id"
+  local rc=0 vf=0
+  case "$kind" in
+    firewall) net_apply_firewall "$id" "$spec" "$req" || rc=1 ;;
+    wireguard) net_apply_wireguard "$id" "$spec" "$req" || rc=1 ;;
+    admin_access) net_apply_admin_access "$id" "$spec" "$req" || rc=1 ;;
+  esac
+  if [ "$rc" -eq 0 ]; then
+    if [ "$(net_default_route)" = "$before_route" ]; then net_st_check "$id" "default route unchanged" true "same"; else net_st_check "$id" "default route unchanged" false "the default route changed"; vf=1; fi
+    if net_ssh_listening && [ "$(net_ssh_ports)" = "$before_ports" ]; then net_st_check "$id" "sshd still listening" true "ports $before_ports"; else net_st_check "$id" "sshd still listening" false "sshd is not listening on $before_ports"; vf=1; fi
+    if [ "$(net_ssh_rules)" = "$before_rules" ]; then net_st_check "$id" "SSH firewall rules unchanged" true "same"; else net_st_check "$id" "SSH firewall rules unchanged" false "the SSH firewall rules changed"; vf=1; fi
+    case "$kind" in
+      firewall) net_verify_firewall "$spec" "$id" || vf=1 ;;
+      wireguard) net_verify_wireguard "$spec" "$id" || vf=1 ;;
+      admin_access) net_verify_admin_access "$id" "$before_code" || vf=1 ;;
+    esac
+  fi
+  if [ "$rc" -ne 0 ] || [ "$vf" -ne 0 ]; then
+    net_restore "$id" "$kind"
+    net_st_upd "$id" --arg e "the change could not be applied or verified; the previous state was restored" --arg at "$(now_utc)" '.state = "failed" | .rolledBackBy = "verify_failed" | .error = $e | .finishedAt = $at'
+    net_snap_prune
+    die "the change could not be applied or verified; the previous state was restored"
+  fi
+  local at; at="$(now_utc)"
+  if [ "$secs" -gt 0 ]; then
+    local deadline unit; deadline=$(( $(date +%s) + secs )); unit="$(net_timer_unit "$id")"
+    jq -nc --arg id "$id" --arg k "$kind" --argjson d "$deadline" --arg u "$unit" '{id: $id, kind: $k, deadline: $d, unit: $u}' > "$NET_STATE/pending"; chmod 0600 "$NET_STATE/pending"
+    if ! systemd-run --quiet --unit="$unit" --on-active="${secs}s" --timer-property=AccuracySec=1s --property=Type=oneshot "$SELF" net-rollback-run "$id"; then
+      rm -f -- "$NET_STATE/pending"; net_restore "$id" "$kind"
+      net_st_upd "$id" --arg at "$(now_utc)" '.state = "failed" | .rolledBackBy = "verify_failed" | .error = "the rollback timer could not be armed; the change was reverted" | .finishedAt = $at'
+      die "the rollback timer could not be armed; the change was reverted"
+    fi
+    net_st_upd "$id" --arg at "$at" --arg dl "$(date -u -d "@$deadline" +%Y-%m-%dT%H:%M:%SZ)" '.state = "awaiting_confirmation" | .appliedAt = $at | .deadline = $dl'
+    say "change $id applied; it rolls back automatically in ${secs}s unless you confirm it"
+  else
+    net_st_upd "$id" --arg at "$at" '.state = "committed" | .appliedAt = $at | .finishedAt = $at'
+    say "change $id applied and committed"
+  fi
+  net_snap_prune
+}
+op_net_confirm() {
+  [ "$#" -eq 1 ] || die "usage: net-confirm <changeId>"
+  valid_uuid "$1" || die "invalid change id"
+  net_dirs; net_lock
+  if [ "$(net_pending_id)" != "$1" ]; then
+    local st; st="$(jq -r '.state // ""' "$(net_st_path "$1")" 2>/dev/null || true)"
+    if [ "$st" = rolled_back ]; then echo "ERROR: the change was already rolled back" >&2; exit 3; fi
+    if [ "$st" = committed ]; then say "change $1 is already committed"; return 0; fi
+    die "change $1 is not awaiting confirmation"
+  fi
+  systemctl stop "$(net_timer_unit "$1").timer" >/dev/null 2>&1 || true
+  rm -f -- "$NET_STATE/pending"
+  net_st_upd "$1" --arg at "$(now_utc)" '.state = "committed" | .finishedAt = $at'
+  say "change $1 confirmed"
+}
+op_net_rollback() {
+  [ "$#" -eq 1 ] || die "usage: net-rollback <changeId>"
+  valid_uuid "$1" || die "invalid change id"
+  net_dirs; net_lock
+  [ "$(net_pending_id)" = "$1" ] || die "change $1 is not awaiting confirmation"
+  systemctl stop "$(net_timer_unit "$1").timer" >/dev/null 2>&1 || true
+  net_finalize_rollback "$1" owner
+  say "change $1 rolled back"
+}
+op_net_rollback_run() {
+  refuse_sudo
+  [ "$#" -eq 1 ] || die "usage: net-rollback-run <changeId>"
+  valid_uuid "$1" || die "invalid change id"
+  net_dirs; net_lock
+  # Confirmed (or rolled back) in the meantime: nothing to do.
+  if [ "$(net_pending_id)" != "$1" ]; then say "change $1 is not pending"; return 0; fi
+  net_finalize_rollback "$1" timer
+  say "change $1 rolled back by the timer"
+}
+
 op="${1:-}"; [ "$#" -gt 0 ] && shift
 case "$op" in
   tls-issue) op_tls_issue "$@" ;;
@@ -1992,5 +2693,14 @@ case "$op" in
   releases-index) op_releases_index "$@" ;;
   asterisk-rollback) op_asterisk_rollback "$@" ;;
   firewall-status) op_firewall_status "$@" ;;
+  net-discover) op_net_discover "$@" ;;
+  net-route-get) op_net_route_get "$@" ;;
+  net-ping) op_net_ping "$@" ;;
+  fw-inspect) op_fw_inspect "$@" ;;
+  vpn-status) op_vpn_status "$@" ;;
+  net-stage) op_net_stage "$@" ;;
+  net-confirm) op_net_confirm "$@" ;;
+  net-rollback) op_net_rollback "$@" ;;
+  net-rollback-run) op_net_rollback_run "$@" ;;
   *) die "unknown operation" ;;
 esac
