@@ -396,7 +396,7 @@ export interface SipConfigPreview {
 // ------------------------------------------------------------------ call runtime, recordings, CDR (Phase 7)
 
 export type CallState = 'created' | 'routing' | 'ringing' | 'answered' | 'active' | 'held' | 'transferring' | 'conference' | 'completed' | 'failed' | 'canceled';
-export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity';
+export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out' | 'fraud_blocked' | 'spend_cap' | 'app_disabled';
 export interface CallLegView {
   id: string;
   role: 'caller' | 'callee' | 'participant' | 'transfer_target';
@@ -796,6 +796,8 @@ export interface RtcIceGrant {
   expiresAt: string;
   ttlSeconds: number;
   sip: { wssUrl: string; domain: string; username: string; extension: string; certificateTrusted: boolean };
+  /** Phase 13: single-use ticket; connect to wsTicket.url (the wss URL with ?bzt=). */
+  wsTicket?: { ticket: string; url: string; expiresAt: string; ttlSeconds: number };
 }
 
 export interface DeviceView {
@@ -855,6 +857,7 @@ export interface RingPolicy {
 export interface PushStatusView {
   fcm: { configured: boolean; projectId: string | null; clientEmail: string | null; updatedAt: string | null } | null;
   apns: { configured: boolean; keyId: string | null; teamId: string | null; bundleId: string | null; environment: 'sandbox' | 'production' | null; updatedAt: string | null } | null;
+  apnsTopicMismatch?: number;
 }
 
 export interface PushResultView {
@@ -934,7 +937,8 @@ export interface BillingSettingsView { defaultCurrency: string; taxBps: number; 
 export interface BackupView {
   id: string; kind: 'scheduled' | 'manual' | 'pre_upgrade' | 'pre_restore'; state: 'running' | 'local_ok' | 'failed' | 'pruned' | 'deleted' | 'missing'; includeRecordings: boolean; bytes: number | null; sha256: string | null;
   components: { name: string; bytes: number | null; files: number | null }[]; recipients: { type: string; fingerprint: string }[]; release: string | null; startedAt: string; finishedAt: string | null; error: string | null; requestedBy: string;
-  verify: { state: 'never' | 'running' | 'ok' | 'failed'; at: string | null; runId: string | null }; offsite: { state: string; at: string | null; attempts: number; error: string | null };
+  verify: { state: 'never' | 'running' | 'ok' | 'failed'; at: string | null; runId: string | null }; offsite: { state: string; at: string | null; attempts: number; error: string | null; hold?: boolean };
+  authenticity?: 'local' | 'verified' | 'unverified';
   progress: { step: string | null; steps: { name: string; state: string; at: string }[] } | null;
 }
 export interface OwnerKeyView { type: 'passphrase' | 'key'; fingerprint: string; setAt: string }

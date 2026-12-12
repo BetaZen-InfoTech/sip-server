@@ -48,6 +48,16 @@ void main() {
     expect(() => MediaSession.fromJson(missing), throwsA(isA<MediaSessionException>()));
   });
 
+  test('connects to the single-use WebSocket ticket URL when the server issued one', () {
+    final j = sample()..['wsTicket'] = {'ticket': 'bzw_x', 'url': 'wss://sip-api.example.com/rtc/ws?bzt=bzw_x', 'expiresAt': '2030-01-01T00:01:00Z', 'ttlSeconds': 60};
+    final s = MediaSession.fromJson(j);
+    expect(s.wssUrl, 'wss://sip-api.example.com/rtc/ws?bzt=bzw_x');
+    expect(s.wsTicketExpired(DateTime.utc(2030, 1, 1, 0, 0, 59)), isFalse);
+    expect(s.wsTicketExpired(DateTime.utc(2030, 1, 1, 0, 1, 1)), isTrue);
+    expect(s.toString(), isNot(contains('bzw_')));
+    expect(MediaSession.fromJson(sample()).wsTicketExpired(DateTime.utc(2031)), isFalse);
+  });
+
   test('accepts a null wssUrl (WebRTC not installed, plain SIP softphone)', () {
     final j = sample();
     (j['sip'] as Map<String, dynamic>)['wssUrl'] = null;

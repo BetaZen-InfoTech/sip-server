@@ -5,6 +5,7 @@ import { stunBinding, turnAllocate, wsUpgrade } from './turn-probe';
 import type { JobDoc, JobService, RequestMeta } from '../jobs/job.service';
 import type { Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
+import { RtcQuotaService } from './rtc-quotas';
 
 /**
  * ICE credential service (blueprint §12, ADR-30/31). TURN REST credentials for coturn `use-auth-secret`:
@@ -57,12 +58,15 @@ export function turnCredential(secret: string, expiryUnix: number, tag: string):
 export class IceService implements RtcProvider {
   private cache: { at: number; env: RtcEnv } | null = null;
   private readonly cacheMs: number;
+  /** Phase 13: issuance quotas per application, voice account and owner (ADR-61). */
+  readonly quotas: RtcQuotaService;
 
   constructor(
     private readonly deps: { store: Store; audit: AuditLog; jobs: JobService; now: () => Date; runtimeEnvFile: string },
     private readonly opts: IceServiceOptions = {},
   ) {
     this.cacheMs = opts.cacheMs ?? 2000;
+    this.quotas = new RtcQuotaService({ store: deps.store, audit: deps.audit, now: deps.now });
   }
 
   private settingsCol() {
@@ -131,7 +135,7 @@ export class IceService implements RtcProvider {
     return ip ? { url: `wss://${ip}${RTC_WS_PATH}`, domain: ip, certificateTrusted: false } : null;
   }
 
-  async issue(subject: IceSubject): Promise<IceGrant> {
+  async issue(subject: IceSubject, ctx: { appId: string | null } = { appId: null }): Promise<IceGrant> {
     const env = this.env();
     if (!(await this.enabled()) || !env.turnSecret || !env.publicIpv4) {
       throw new RtcError(503, 'webrtc_unavailable', 'WebRTC calling is not available: TURN is not installed, not supported on this server, or disabled by the owner');
@@ -142,6 +146,7 @@ export class IceService implements RtcProvider {
     const expiry = Math.floor(now.getTime() / 1000) + ttl;
     const tag = `${subject.kind === 'voice_account' ? 'va' : 'ep'}-${subject.id}`;
     const { username, credential } = turnCredential(env.turnSecret, expiry, tag);
+    await this.quotas.reserve(subject, ctx.appId, new Date(expiry * 1000)); // RtcError 429 when a quota is used up; atomic
     const host = env.tlsHost ?? env.publicIpv4;
     const iceServers: IceServer[] = [
       { urls: [`stun:${host}:${env.turnPort}`] },
@@ -238,7 +243,10 @@ export class IceService implements RtcProvider {
     if (input.enabled && !env.installed) {
       throw new RtcError(503, 'webrtc_unavailable', env.natUnsupported ? 'WebRTC is not supported on this server (the public IPv4 address is not on a network interface)' : 'WebRTC is not installed: re-run the installer');
     }
-    const job = await this.deps.jobs.start('rtc.apply', input, actorId, meta);
+    // The coturn limits always travel with the apply, so an owner apply never resets them to the helper defaults.
+    const q = await this.quotas.get();
+    const params = input.userQuota !== undefined ? input : { ...input, userQuota: q.allocationsPerCredential, maxKbps: q.perAllocationKbps, capacityMbps: q.serverBandwidthMbps };
+    const job = await this.deps.jobs.start('rtc.apply', params, actorId, meta);
     this.cache = null;
     return job;
   }

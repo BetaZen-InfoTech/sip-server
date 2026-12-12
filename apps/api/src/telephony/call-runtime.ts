@@ -36,6 +36,7 @@ import {
   sessionView,
 } from './call-model';
 import { JOIN_TOKEN_RE } from '../rtc/contracts';
+import type { ActiveSessionSnapshot, FraudGuard, FraudLimits } from '../security/fraud/contracts'; // Phase 13
 import type { RingCoordinator, RingPolicySnapshot } from '../rtc/ring-model';
 import type { RecordingService } from './recording.service';
 import type { DidDoc, EndpointDoc, TrunkDoc } from './sip.service';
@@ -155,6 +156,10 @@ export class CallRuntime extends EventEmitter {
   private recoveredSids: string[] = [];
   /** Phase 12: the do-not-call list. Without it nothing is refused on that ground. */
   private optOut: OptOutChecker | undefined;
+  /** Phase 13 (ADR-62): SIP fraud protection. Without it nothing is refused on that ground. */
+  private fraud: FraudGuard | undefined;
+  /** Endpoint and application of calls that hold a reservation (for the per-endpoint and per-application concurrency limits). */
+  private readonly reservedMeta = new Map<string, { endpoint: string | null; appId: string | null }>();
   private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
 
   constructor(
@@ -179,7 +184,8 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Connects the Phase 8 event router and the ownership resolver (called once while the application context is built). */
-  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver; ring?: RingCoordinator; voice?: VoiceController; optOut?: OptOutChecker }): void {
+  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver; ring?: RingCoordinator; voice?: VoiceController; optOut?: OptOutChecker; fraud?: FraudGuard }): void {
+    if (hooks.fraud) this.fraud = hooks.fraud; // Phase 13
     if (hooks.optOut) this.optOut = hooks.optOut; // Phase 12
     if (hooks.sink) this.sink = hooks.sink;
     if (hooks.ownership) this.ownership = hooks.ownership;
@@ -871,12 +877,101 @@ export class CallRuntime extends EventEmitter {
     return n;
   }
 
+  /** Phase 13: outbound calls of one endpoint or application that are up or about to be (reservations count). */
+  private activeOutbound(match: (m: { endpoint: string | null; appId: string | null }) => boolean): number {
+    let n = 0;
+    for (const s of this.sessions.values()) {
+      if (s.direction === 'outbound' && !isFinal(s.state) && match({ endpoint: s.endpoint_usernames[0] ?? null, appId: s.app_id ?? null })) n++;
+    }
+    for (const [sid, m] of this.reservedMeta) if (this.reserved.has(sid) && !this.sessions.has(sid) && match(m)) n++;
+    return n;
+  }
+  private activeOutboundOfEndpoint(username: string): number {
+    return this.activeOutbound((m) => m.endpoint === username);
+  }
+  private activeOutboundOfApp(appId: string): number {
+    return this.activeOutbound((m) => m.appId === appId);
+  }
+  /** The concurrency limits the fraud guard returned; null = fine, else the reason. */
+  private concurrencyRefusal(limits: FraudLimits | null, endpoint: string | null, appId: string | null): { reason: 'endpoint_concurrency' | 'app_concurrency'; message: string } | null {
+    if (!limits) return null;
+    if (limits.endpointMaxConcurrent !== null && endpoint && this.activeOutboundOfEndpoint(endpoint) >= limits.endpointMaxConcurrent) return { reason: 'endpoint_concurrency', message: 'the endpoint reached its concurrent call limit' };
+    if (limits.appMaxConcurrent !== null && appId && this.activeOutboundOfApp(appId) >= limits.appMaxConcurrent) return { reason: 'app_concurrency', message: 'the application reached its concurrent call limit' };
+    return null;
+  }
+
+  /** Phase 13: in-memory snapshot of the live sessions (spend watcher, application suspension). */
+  activeSessions(filter: { appId?: string; direction?: 'outbound' } = {}): ReadonlyArray<ActiveSessionSnapshot> {
+    const out: ActiveSessionSnapshot[] = [];
+    for (const s of this.sessions.values()) {
+      if (isFinal(s.state)) continue;
+      if (filter.appId && s.app_id !== filter.appId) continue;
+      if (filter.direction && s.direction !== filter.direction) continue;
+      out.push({ _id: s._id, app_id: s.app_id ?? null, direction: s.direction, trunk_name: s.trunk_name, endpoint_usernames: [...s.endpoint_usernames], to: s.to, answered_at: s.answered_at });
+    }
+    return out;
+  }
+
+  /** Phase 13: answered external trunk legs a controller (IVR, AI agent) dialed on any call, so the spend watcher can price and cut them. */
+  activeManagedTrunkLegs(): ReadonlyArray<ActiveSessionSnapshot> {
+    const out: ActiveSessionSnapshot[] = [];
+    for (const [sid, legs] of this.managedLegs) {
+      const s = this.sessions.get(sid);
+      if (!s || isFinal(s.state)) continue;
+      for (const [legId, m] of legs) {
+        if (!m.trunk || !m.answered) continue;
+        const l = s.legs.find((x) => x.channel_id === legId);
+        if (!l || l.state === 'gone') continue;
+        out.push({ _id: s._id, app_id: s.app_id ?? null, direction: s.direction, trunk_name: m.trunk, endpoint_usernames: [], to: l.number ?? s.to, answered_at: l.joined_at ?? s.answered_at });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Phase 13: ends a live call because of a policy (spend cap, fraud rule, disabled application). All legs are hung up; the end
+   * reason is the policy reason. Returns false when the call is not live. Runs in order with the call's own events.
+   */
+  async terminateForPolicy(sid: string, reason: 'spend_cap' | 'fraud_blocked' | 'app_disabled'): Promise<boolean> {
+    if (!this.sessions.has(sid) || !this.ariClient) return false;
+    return this.enqueue(sid, async () => {
+      const doc = this.sessions.get(sid);
+      const ari = this.ariClient;
+      if (!doc || !ari || isFinal(doc.state)) return false;
+      this.hints.set(sid, reason);
+      let ok = 0;
+      for (const l of doc.legs.filter((x) => x.state !== 'gone')) {
+        try {
+          await ari.hangup(l.channel_id, 21);
+          ok++;
+        } catch (err) {
+          if (!(err instanceof AriError && err.status === 404)) throw err;
+        }
+      }
+      if (!ok) {
+        await this.finalize(sid, reason, 21, 'ended by policy', ari);
+        return true;
+      }
+      await this.logEvent(doc, 'policy_terminated', null, { reason });
+      await this.audit.append({ actorType: 'system', action: 'calls.policy_terminated', targetType: 'call', targetId: sid, result: 'denied', details: { reason, trunk: doc.trunk_name, endpoint: doc.endpoint_usernames[0] ?? null } }).catch(() => undefined);
+      return true;
+    });
+  }
+
   private async startEndpointCall(sid: string, ch: AriChannel, args: string[], ari: AriClient): Promise<void> {
     const username = args[1] ?? '';
     const ctx = ch.dialplan?.context ?? '';
     const inbound = INBOUND_CTX_RE.exec(ctx);
     const settings = await this.settings();
     const extra: Partial<CallSessionDoc> = { trunk_name: inbound?.[1] ?? null, did: inbound ? (ch.dialplan?.exten ?? null) : null, endpoint_usernames: [username] };
+    // Phase 13: new inbound calls per second on one trunk (a flood from a trunk address or a compromised carrier).
+    if (inbound && this.fraud) {
+      const fd = this.fraud.admitInbound(inbound[1]!);
+      if (!fd.ok) {
+        this.fraud.recordRefusal({ path: 'sip_inbound', trunkName: inbound[1]!, sessionId: sid }, fd.reason);
+        return this.finalRefusal(sid, ch, args, 'cps_limit', fd.cause, extra, fd.message);
+      }
+    }
     if (!USERNAME_RE.test(username)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid endpoint argument');
     const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username, enabled: true });
     if (!ep) return this.finalRefusal(sid, ch, args, 'failed', 1, extra, 'the endpoint does not exist or is disabled');
@@ -934,6 +1029,13 @@ export class CallRuntime extends EventEmitter {
     const inbound = INBOUND_CTX_RE.exec(ch.dialplan?.context ?? '');
     const extra: Partial<CallSessionDoc> = { trunk_name: inbound?.[1] ?? null, did: E164_RE.test(e164) ? e164 : null, endpoint_usernames: [], to: E164_RE.test(e164) ? e164 : '' };
     if (!inbound || !E164_RE.test(e164)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid number argument');
+    if (this.fraud) {
+      const fd = this.fraud.admitInbound(inbound[1]!);
+      if (!fd.ok) {
+        this.fraud.recordRefusal({ path: 'sip_inbound', trunkName: inbound[1]!, sessionId: sid }, fd.reason);
+        return this.finalRefusal(sid, ch, args, 'cps_limit', fd.cause, extra, fd.message);
+      }
+    }
     const settings = await this.settings();
     const decision = this.voice
       ? await this.voice.route({ sessionId: sid, trunk: inbound[1]!, exten: e164, endpointUsername: null, callerNumber: ch.caller?.number ?? '' }).catch((err) => {
@@ -998,9 +1100,26 @@ export class CallRuntime extends EventEmitter {
     if (!did || !callerWanted || caller !== callerWanted) return refuse('failed', 21, 'the caller ID is not a DID of this trunk');
     const dialNumber = formatNumber(dest, trunk.number_format);
     if (!dialNumber) return refuse('failed', 21, 'the number cannot be written in the trunk number format');
+    // Phase 13: destination class, call rate and spend caps (fails closed); concurrency is checked below, together with capacity.
+    let fraudLimits: FraudLimits | null = null;
+    if (this.fraud) {
+      const adm = { path: 'sip_outbound' as const, sessionId: sid, endpointUsername: ep.username, appId: ep.app_id ?? null, trunkName: trunk.name, destination: dest };
+      const fd = await this.fraud.admitOutbound(adm);
+      if (!fd.ok) {
+        this.fraud.recordRefusal(adm, fd.reason);
+        return refuse(fd.reason.startsWith('spend_') ? 'spend_cap' : 'fraud_blocked', fd.cause, fd.message);
+      }
+      fraudLimits = fd.limits;
+    }
     if (this.activeTotal() >= settings.maxActiveCalls) return refuse('capacity', 34, 'maximum active calls reached');
     if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) return refuse('capacity', 34, 'trunk channel limit reached');
+    const conc = this.concurrencyRefusal(fraudLimits, ep.username, ep.app_id ?? null);
+    if (conc) {
+      this.fraud?.recordRefusal({ path: 'sip_outbound', sessionId: sid, endpointUsername: ep.username, appId: ep.app_id ?? null, trunkName: trunk.name, destination: dest }, conc.reason);
+      return refuse('fraud_blocked', 34, conc.message);
+    }
     this.reserved.set(sid, trunk.name); // no await between the checks above and this reservation
+    this.reservedMeta.set(sid, { endpoint: ep.username, appId: ep.app_id ?? null });
     try {
       if (!(await this.cpsAllowed(trunk.name, settings.cpsPerTrunk))) return await refuse('cps_limit', 34, 'calls per second limit reached');
 
@@ -1016,6 +1135,7 @@ export class CallRuntime extends EventEmitter {
       });
     } finally {
       this.reserved.delete(sid);
+      this.reservedMeta.delete(sid);
     }
   }
 
@@ -1904,6 +2024,9 @@ export class CallRuntime extends EventEmitter {
         if (oo.optedOut) throw new CallError('outbound_blocked', 'the destination has opted out of calls');
       }
       if (!ep.outbound_trunk_id) throw new CallError('validation_failed', 'this endpoint has no outbound trunk');
+      // Phase 13: destination class only (no rate or spend side effects): the caller learns at once, before any phone rings.
+      const pre = (await this.fraud?.checkDestination?.(destination)) ?? null;
+      if (pre && !pre.ok) throw new CallError('fraud_blocked', pre.message);
     }
     const st = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(ep.username)}`).catch((e) => {
       if (e instanceof AriError && e.status === 404) return { state: 'offline' };
@@ -2157,9 +2280,25 @@ export class CallRuntime extends EventEmitter {
     if (!did || !callerWanted) throw new CallError('validation_failed', 'the caller ID is not a DID of this trunk');
     const dialNumber = formatNumber(destination, trunk.number_format);
     if (!dialNumber) throw new CallError('validation_failed', 'the number cannot be written in the trunk number format');
+    // Phase 13: the same fraud checks as a SIP phone's outbound call.
+    let fraudLimits: FraudLimits | null = null;
+    if (this.fraud) {
+      const adm = { path: 'managed_dial' as const, sessionId: sid, endpointUsername: ep.username, appId: ep.app_id ?? null, trunkName: trunk.name, destination };
+      const fd = await this.fraud.admitOutbound(adm);
+      if (!fd.ok) {
+        this.fraud.recordRefusal(adm, fd.reason);
+        throw new CallError(fd.reason.startsWith('spend_') ? 'spend_cap_reached' : 'fraud_blocked', fd.message);
+      }
+      fraudLimits = fd.limits;
+    }
     // Check and reserve with no await in between (same rule as inbound and API calls).
     if (this.activeTotal() >= settings.maxActiveCalls) throw new CallError('conflict', 'maximum active calls reached');
     if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) throw new CallError('conflict', 'trunk channel limit reached');
+    const conc = this.concurrencyRefusal(fraudLimits, ep.username, ep.app_id ?? null);
+    if (conc) {
+      this.fraud?.recordRefusal({ path: 'managed_dial', sessionId: sid, endpointUsername: ep.username, appId: ep.app_id ?? null, trunkName: trunk.name, destination }, conc.reason);
+      throw new CallError('fraud_blocked', conc.message);
+    }
     const t = this.now().getTime();
     const list = (this.cps.get(trunk.name) ?? []).filter((x) => t - x < 1000);
     if (list.length >= settings.cpsPerTrunk) {
@@ -2169,6 +2308,7 @@ export class CallRuntime extends EventEmitter {
     list.push(t);
     this.cps.set(trunk.name, list);
     this.reserved.set(sid, trunk.name);
+    this.reservedMeta.set(sid, { endpoint: ep.username, appId: ep.app_id ?? null });
     return { trunk, callerWanted, dialNumber };
   }
 
@@ -2261,6 +2401,7 @@ export class CallRuntime extends EventEmitter {
       return { sessionId: sid, channelId };
     } finally {
       this.reserved.delete(sid);
+      this.reservedMeta.delete(sid);
     }
   }
 
@@ -2694,6 +2835,15 @@ export class CallRuntime extends EventEmitter {
       const dialNumber = formatNumber(target.number, trunk.number_format);
       const callerWanted = formatNumber(did._id, trunk.number_format);
       if (!dialNumber || !callerWanted) throw new CallError('validation_failed', 'the number cannot be written in the trunk number format');
+      // Phase 13: an IVR or AI transfer to an external number passes the same fraud checks as any other trunk call.
+      if (this.fraud) {
+        const adm = { path: 'managed_dial' as const, sessionId: sid, endpointUsername: null, appId: null, trunkName: trunk.name, destination: target.number };
+        const fd = await this.fraud.admitOutbound(adm);
+        if (!fd.ok) {
+          this.fraud.recordRefusal(adm, fd.reason);
+          throw new CallError(fd.reason.startsWith('spend_') ? 'spend_cap_reached' : 'fraud_blocked', fd.message);
+        }
+      }
       // Check and reserve with no await in between.
       if (this.activeTotal() >= settings.maxActiveCalls) throw new CallError('conflict', 'maximum active calls reached');
       if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) throw new CallError('conflict', 'trunk channel limit reached');

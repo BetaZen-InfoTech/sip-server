@@ -14,6 +14,7 @@ const Map<String, Map<String, Object?>> operations = {
   "createIvrFlow": {'method': "post", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "createVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': true, 'status': 201},
   "createWebrtcSession": {'method': "post", 'path': "/v1/webrtc/session", 'scope': "webrtc:session", 'idempotent': false, 'status': 200},
+  "createWebrtcWsTicket": {'method': "post", 'path': "/v1/webrtc/ws-ticket", 'scope': "webrtc:session", 'idempotent': false, 'status': 200},
   "disableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/disable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "enableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/enable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "getAiAgent": {'method': "get", 'path': "/v1/ai/agents/{id}", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
@@ -29,6 +30,7 @@ const Map<String, Map<String, Object?>> operations = {
   "hangupCall": {'method': "post", 'path': "/v1/calls/{id}/hangup", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "health": {'method': "get", 'path': "/v1/health", 'scope': null, 'idempotent': false, 'status': 200},
   "listAiAgents": {'method': "get", 'path': "/v1/ai/agents", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
+  "listAiDisclosureTemplates": {'method': "get", 'path': "/v1/ai/disclosure-templates", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "listCalls": {'method': "get", 'path': "/v1/calls", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "listDevices": {'method': "get", 'path': "/v1/devices", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "listDidRoutes": {'method': "get", 'path': "/v1/did-routes", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
@@ -259,6 +261,35 @@ class AiAgentVersion {
         "createdAt": createdAt,
         "note": note,
         "published": published,
+      };
+}
+
+/// An owner-approved AI disclosure template. An agent publishes with `disclosureTemplateId` to speak its text.
+class AiDisclosureTemplate {
+  final String id;
+  final String name;
+  final int version;
+  final List<String> languages;
+
+  const AiDisclosureTemplate({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.languages,
+  });
+
+  factory AiDisclosureTemplate.fromJson(Map<String, dynamic> json) => AiDisclosureTemplate(
+        id: json["id"] as String,
+        name: json["name"] as String,
+        version: (json["version"] as num).toInt(),
+        languages: (json["languages"] as List<dynamic>).map((e) => e as String).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "name": name,
+        "version": version,
+        "languages": languages.map((e) => e).toList(),
       };
 }
 
@@ -877,6 +908,22 @@ class CreateWebrtcSessionRequest {
       };
 }
 
+class CreateWebrtcWsTicketRequest {
+  final String voiceAccountId;
+
+  const CreateWebrtcWsTicketRequest({
+    required this.voiceAccountId,
+  });
+
+  factory CreateWebrtcWsTicketRequest.fromJson(Map<String, dynamic> json) => CreateWebrtcWsTicketRequest(
+        voiceAccountId: json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "voiceAccountId": voiceAccountId,
+      };
+}
+
 /// A phone or browser of a voice account. The push token is stored encrypted and only its last characters are shown.
 class Device {
   final String id;
@@ -1403,6 +1450,22 @@ class ListAiAgentsResponse {
       };
 }
 
+class ListAiDisclosureTemplatesResponse {
+  final List<AiDisclosureTemplate> items;
+
+  const ListAiDisclosureTemplatesResponse({
+    required this.items,
+  });
+
+  factory ListAiDisclosureTemplatesResponse.fromJson(Map<String, dynamic> json) => ListAiDisclosureTemplatesResponse(
+        items: (json["items"] as List<dynamic>).map((e) => AiDisclosureTemplate.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
 class ListCallsResponse {
   final List<Call> items;
   final String? nextCursor;
@@ -1749,6 +1812,7 @@ class MediaSession {
   final String state;
   final MediaSessionJoin join;
   final MediaSessionSip sip;
+  final MediaSessionWsTicket? wsTicket;
   final List<IceServer> iceServers;
   final String iceTransportPolicy;
   final String credentialsExpireAt;
@@ -1758,6 +1822,7 @@ class MediaSession {
     required this.state,
     required this.join,
     required this.sip,
+    this.wsTicket,
     required this.iceServers,
     required this.iceTransportPolicy,
     required this.credentialsExpireAt,
@@ -1768,6 +1833,7 @@ class MediaSession {
         state: json["state"] as String,
         join: MediaSessionJoin.fromJson(json["join"] as Map<String, dynamic>),
         sip: MediaSessionSip.fromJson(json["sip"] as Map<String, dynamic>),
+        wsTicket: json["wsTicket"] == null ? null : MediaSessionWsTicket.fromJson(json["wsTicket"] as Map<String, dynamic>),
         iceServers: (json["iceServers"] as List<dynamic>).map((e) => IceServer.fromJson(e as Map<String, dynamic>)).toList(),
         iceTransportPolicy: json["iceTransportPolicy"] as String,
         credentialsExpireAt: json["credentialsExpireAt"] as String,
@@ -1778,6 +1844,7 @@ class MediaSession {
         "state": state,
         "join": join.toJson(),
         "sip": sip.toJson(),
+        if (wsTicket != null) "wsTicket": wsTicket!.toJson(),
         "iceServers": iceServers.map((e) => e.toJson()).toList(),
         "iceTransportPolicy": iceTransportPolicy,
         "credentialsExpireAt": credentialsExpireAt,
@@ -1841,6 +1908,35 @@ class MediaSessionSip {
         "username": username,
         "extension": extension,
         "certificateTrusted": certificateTrusted,
+      };
+}
+
+/// Single-use WebSocket ticket (about a minute). Connect to `wsTicket.url`; `sip.wssUrl` alone is refused. Rejoin returns a fresh one.
+class MediaSessionWsTicket {
+  final String ticket;
+  final String url;
+  final String expiresAt;
+  final int ttlSeconds;
+
+  const MediaSessionWsTicket({
+    required this.ticket,
+    required this.url,
+    required this.expiresAt,
+    required this.ttlSeconds,
+  });
+
+  factory MediaSessionWsTicket.fromJson(Map<String, dynamic> json) => MediaSessionWsTicket(
+        ticket: json["ticket"] as String,
+        url: json["url"] as String,
+        expiresAt: json["expiresAt"] as String,
+        ttlSeconds: (json["ttlSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ticket": ticket,
+        "url": url,
+        "expiresAt": expiresAt,
+        "ttlSeconds": ttlSeconds,
       };
 }
 
@@ -3011,6 +3107,7 @@ class WebrtcSession {
   final String iceTransportPolicy;
   final String expiresAt;
   final int ttlSeconds;
+  final WebrtcSessionWsTicket wsTicket;
 
   const WebrtcSession({
     required this.voiceAccountId,
@@ -3019,6 +3116,7 @@ class WebrtcSession {
     required this.iceTransportPolicy,
     required this.expiresAt,
     required this.ttlSeconds,
+    required this.wsTicket,
   });
 
   factory WebrtcSession.fromJson(Map<String, dynamic> json) => WebrtcSession(
@@ -3028,6 +3126,7 @@ class WebrtcSession {
         iceTransportPolicy: json["iceTransportPolicy"] as String,
         expiresAt: json["expiresAt"] as String,
         ttlSeconds: (json["ttlSeconds"] as num).toInt(),
+        wsTicket: WebrtcSessionWsTicket.fromJson(json["wsTicket"] as Map<String, dynamic>),
       );
 
   Map<String, dynamic> toJson() => {
@@ -3037,6 +3136,7 @@ class WebrtcSession {
         "iceTransportPolicy": iceTransportPolicy,
         "expiresAt": expiresAt,
         "ttlSeconds": ttlSeconds,
+        "wsTicket": wsTicket.toJson(),
       };
 }
 
@@ -3069,5 +3169,63 @@ class WebrtcSessionSip {
         "username": username,
         "extension": extension,
         "certificateTrusted": certificateTrusted,
+      };
+}
+
+/// Single-use WebSocket ticket (about a minute): connect to `wsTicket.url`. Use POST /webrtc/ws-ticket for a fresh one on every reconnect.
+class WebrtcSessionWsTicket {
+  final String ticket;
+  final String url;
+  final String expiresAt;
+  final int ttlSeconds;
+
+  const WebrtcSessionWsTicket({
+    required this.ticket,
+    required this.url,
+    required this.expiresAt,
+    required this.ttlSeconds,
+  });
+
+  factory WebrtcSessionWsTicket.fromJson(Map<String, dynamic> json) => WebrtcSessionWsTicket(
+        ticket: json["ticket"] as String,
+        url: json["url"] as String,
+        expiresAt: json["expiresAt"] as String,
+        ttlSeconds: (json["ttlSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ticket": ticket,
+        "url": url,
+        "expiresAt": expiresAt,
+        "ttlSeconds": ttlSeconds,
+      };
+}
+
+/// A single-use WebSocket ticket for the SIP WebRTC signalling connection. Request a new one before every (re)connect.
+class WsTicket {
+  final String ticket;
+  final String url;
+  final String expiresAt;
+  final int ttlSeconds;
+
+  const WsTicket({
+    required this.ticket,
+    required this.url,
+    required this.expiresAt,
+    required this.ttlSeconds,
+  });
+
+  factory WsTicket.fromJson(Map<String, dynamic> json) => WsTicket(
+        ticket: json["ticket"] as String,
+        url: json["url"] as String,
+        expiresAt: json["expiresAt"] as String,
+        ttlSeconds: (json["ttlSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ticket": ticket,
+        "url": url,
+        "expiresAt": expiresAt,
+        "ttlSeconds": ttlSeconds,
       };
 }

@@ -38,6 +38,9 @@ const StopAi = z.object({ handoverTo: z.record(z.string(), z.unknown()).nullable
 const StartTr = z.object({ translatorId: uuid, agentLegId: z.string().min(1).max(128), partyLegId: z.string().min(1).max(128).optional() }).strict();
 const Ok = z.object({ ok: z.literal(true) });
 const Empty = z.object({}).strict();
+export const AiDisclosureTemplateModel = z
+  .object({ id: uuid, name: z.string(), version: z.number().int(), languages: z.array(z.string()) })
+  .meta({ id: 'AiDisclosureTemplate', description: 'An owner-approved AI disclosure template. An agent publishes with `disclosureTemplateId` to speak its text.' });
 
 const COMMON = ['invalid_token', 'insufficient_scope', 'rate_limited'];
 const e = (...extra: string[]) => [...COMMON, ...extra] as unknown as RouteSpec['errors'];
@@ -54,6 +57,11 @@ export const AI_ROUTES: readonly RouteSpec[] = [
     response: { status: 200, schema: AiAgentDetailModel }, errors: e('validation_failed', 'conflict', 'ai_disabled'), idempotent: true,
   },
   {
+    operationId: 'listAiDisclosureTemplates', method: 'get', path: 'ai/disclosure-templates', scope: scope('ai:manage'), summary: 'List the owner-approved AI disclosure templates', tag: 'AI',
+    description: 'Only approved templates are listed. Set `disclosureTemplateId` in the agent configuration to use one; publishing an application agent without an approved template answers 409 `disclosure_not_approved`.',
+    response: { status: 200, schema: z.object({ items: z.array(AiDisclosureTemplateModel) }) }, errors: e(), idempotent: false,
+  },
+  {
     operationId: 'getAiAgent', method: 'get', path: 'ai/agents/:id', scope: scope('ai:manage'), summary: 'Get one AI agent with its draft, issues and versions', tag: 'AI', params: Id,
     response: { status: 200, schema: AiAgentDetailModel }, errors: e('not_found'), idempotent: false,
   },
@@ -65,7 +73,7 @@ export const AI_ROUTES: readonly RouteSpec[] = [
   {
     operationId: 'publishAiAgent', method: 'post', path: 'ai/agents/:id/publish', scope: scope('ai:manage'), summary: 'Publish the draft as a new immutable version', tag: 'AI', params: Id, body: Publish,
     description: 'Generates the spoken notices with an allowed text-to-speech provider. Without a provider key this answers 409 `provider_key_missing` (BLOCKED).',
-    response: { status: 200, schema: AiAgentVersionModel }, errors: e(...AI_ERRORS, 'conflict'), idempotent: true,
+    response: { status: 200, schema: AiAgentVersionModel }, errors: e(...AI_ERRORS, 'conflict', 'disclosure_not_approved'), idempotent: true,
   },
   {
     operationId: 'startCallAi', method: 'post', path: 'calls/:id/ai/start', scope: scope('ai:control'), summary: 'Hand a live call to an AI agent', tag: 'AI', params: Id, body: StartAi,

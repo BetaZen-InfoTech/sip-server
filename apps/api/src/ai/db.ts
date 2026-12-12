@@ -3,7 +3,7 @@ import type { Store } from '../database/mongo';
 
 /** Collections added by migration 0008_ai_ivr that the AI module uses. */
 export type AiCollection =
-  | 'ai_providers' | 'ai_agents' | 'ai_agent_versions' | 'ai_sessions' | 'translation_sessions' | 'transcripts' | 'transcript_segments'
+  | 'ai_providers' | 'ai_disclosure_templates' | 'ai_agents' | 'ai_agent_versions' | 'ai_sessions' | 'translation_sessions' | 'transcripts' | 'transcript_segments'
   | 'summaries' | 'ai_usage_daily' | 'ai_jobs' | 'app_ai_policies' | 'voice_prompts' | 'did_routes' | 'ivr_flows' | 'ivr_versions'
   | 'server_settings' | 'call_sessions' | 'recordings' | 'applications' | 'voice_accounts' | 'sip_endpoints' | 'sip_trunks' | 'did_numbers' | 'did_allocations';
 

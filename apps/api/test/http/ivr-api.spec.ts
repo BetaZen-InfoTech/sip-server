@@ -22,7 +22,7 @@ describe('IVR admin API', () => {
     admin = await createAdminApp(h.ctx, { logger: false, authRatePerMinute: 1000 });
     const { token } = await h.ctx.auth.issueConsoleToken('enrollment');
     const begun = await a().post(`${P}/enrollment/begin`).send({ token }).expect(200);
-    now = new Date(now.getTime() + 31_000);
+    now = new Date(); // real server clock: use the current step, not a fixed +31 s offset
     const done = await a().post(`${P}/enrollment/complete`).send({ token, email: 'owner@example.com', password: 'Correct-Horse-Battery-Staple-42', totpCode: totpAt(begun.body.totpSecret, now) }).expect(200);
     for (const raw of done.headers['set-cookie'] as unknown as string[]) {
       const [pair] = raw.split(';');

@@ -69,6 +69,13 @@ const FAMILIES: Family[] = [
   { re: /^proc\.rss$/, name: 'bz_api_process_resident_bytes', help: 'Resident memory of the API process.', type: 'gauge' },
   { re: /^collector\.duration_ms$/, name: 'bz_metrics_collect_duration_seconds', help: 'Duration of the last collection pass.', type: 'gauge', scale: 0.001 },
   { re: /^collector\.errors\.([a-z0-9_]+)$/, name: 'bz_metrics_collect_errors_total', help: 'Collection failures per source since the API started.', type: 'counter', labels: (m) => ({ source: m[1]! }) },
+  { re: /^fraud\.refusals_1h$/, name: 'bz_fraud_refusals_1h', help: 'Calls refused by fraud protection in the last hour.', type: 'gauge' },
+  { re: /^fraud\.cuts_24h$/, name: 'bz_fraud_spend_cuts_24h', help: 'Live calls ended by a spend cap in the last 24 hours.', type: 'gauge' },
+  { re: /^sip\.bans_active$/, name: 'bz_sip_bans_active', help: 'Addresses currently banned for failed SIP authentication.', type: 'gauge' },
+  { re: /^sip\.orphans$/, name: 'bz_sip_orphan_endpoints', help: 'Application SIP endpoints without an application or voice account.', type: 'gauge' },
+  { re: /^backup\.offsite_pending_age$/, name: 'bz_backup_offsite_pending_age_seconds', help: 'Age of the oldest backup held until its off-site upload.', type: 'gauge' },
+  { re: /^ai\.circuits_open$/, name: 'bz_ai_circuits_open', help: 'AI provider capabilities whose circuit breaker is open.', type: 'gauge' },
+  { re: /^rtc\.ws_auth_denied_1h$/, name: 'bz_rtc_ws_auth_denied_1h', help: 'WebSocket connections refused in the last hour (missing, used or expired ticket).', type: 'gauge' },
   { re: /^maintenance\.active$/, name: 'bz_maintenance_active', help: 'The owner put the server in maintenance (restore or upgrade).', type: 'gauge' },
 ];
 

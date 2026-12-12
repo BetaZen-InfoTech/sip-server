@@ -28,6 +28,9 @@ export const WebrtcSessionModel = z
     iceTransportPolicy: z.enum(['all', 'relay']),
     expiresAt: stamp,
     ttlSeconds: z.number().int(),
+    wsTicket: z
+      .object({ ticket: z.string(), url: z.string(), expiresAt: stamp, ttlSeconds: z.number().int() })
+      .describe('Single-use WebSocket ticket (about a minute): connect to `wsTicket.url`. Use POST /webrtc/ws-ticket for a fresh one on every reconnect.'),
   })
   .meta({ id: 'WebrtcSession', description: 'Signalling and ICE details for a WebRTC client. The SIP password is never returned: the device holds the voice-account credential the application delivered to it.' });
 

@@ -9,6 +9,8 @@ import type {
   CreateVoiceAccountRequest,
   CreateWebrtcSessionRequest,
   CreateWebrtcSessionResponse,
+  CreateWebrtcWsTicketRequest,
+  CreateWebrtcWsTicketResponse,
   Device,
   ErrorCode,
   ListCallsQuery,
@@ -223,6 +225,8 @@ export class BetaZenClient {
   /** Browser or app media session (ICE servers with short-lived TURN credentials). */
   readonly webrtc = {
     createSession: (input: CreateWebrtcSessionRequest): Promise<CreateWebrtcSessionResponse> => this.request('POST', 'webrtc/session', { body: input }),
+    /** Single-use WebSocket ticket for the signalling connection: request a fresh one before every (re)connect. */
+    createWsTicket: (input: CreateWebrtcWsTicketRequest): Promise<CreateWebrtcWsTicketResponse> => this.request('POST', 'webrtc/ws-ticket', { body: input }),
   };
 
   readonly usage = {

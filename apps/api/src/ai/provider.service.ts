@@ -263,11 +263,24 @@ export class ProviderService {
     const b = this.breaker.get(k) ?? { fails: [], openUntil: 0 };
     b.fails = b.fails.filter((x) => t - x < BREAKER_WINDOW_MS);
     b.fails.push(t);
-    if (b.fails.length >= BREAKER_FAILS) b.openUntil = t + BREAKER_WINDOW_MS;
+    // Half-open: the first call after the open period is the single trial; its failure re-opens the circuit at once.
+    const trial = b.openUntil > 0 && b.openUntil <= t && t - b.openUntil < BREAKER_WINDOW_MS;
+    if (b.fails.length >= BREAKER_FAILS || trial) b.openUntil = t + BREAKER_WINDOW_MS;
     this.breaker.set(k, b);
   }
   noteSuccess(providerId: string, capability: AiCapability): void {
     this.breaker.delete(`${providerId}:${capability}`);
+  }
+  /** Circuits that are open right now (Phase 13): shown in the panel and counted by monitoring. */
+  openCircuits(): { providerId: string; capability: AiCapability; openUntil: string }[] {
+    const t = Date.now();
+    const out: { providerId: string; capability: AiCapability; openUntil: string }[] = [];
+    for (const [k, b] of this.breaker) {
+      if (b.openUntil <= t) continue;
+      const i = k.lastIndexOf(':');
+      out.push({ providerId: k.slice(0, i), capability: k.slice(i + 1) as AiCapability, openUntil: new Date(b.openUntil).toISOString() });
+    }
+    return out.sort((a, b) => a.openUntil.localeCompare(b.openUntil));
   }
 
   // ------------------------------------------------------------------ test

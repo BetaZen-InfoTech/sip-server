@@ -4,6 +4,7 @@ import { Badge, CodeBlock, PageHeader } from '../ui';
 import { publicEndpoint } from '../public-endpoint';
 import { DomainSetup } from './Domains';
 import { AiIvrGuide } from './guides/AiIvrGuide';
+import { SecurityGuide } from './guides/SecurityGuide'; // Phase 13
 import { isOpsGuide, OPS_GUIDES, OpsGuide } from './guides-ops';
 
 const GUIDES = [
@@ -16,6 +17,7 @@ const GUIDES = [
   { id: 'webrtc', title: 'WebRTC calling' },
   { id: 'mobile', title: 'Mobile incoming calls' },
   { id: 'ai', title: 'IVR, AI agents and translation' },
+  { id: 'security', title: 'Security and testing' }, // Phase 13
   ...OPS_GUIDES,
 ] as const;
 type GuideId = (typeof GUIDES)[number]['id'];
@@ -294,14 +296,14 @@ export function Guides() {
               <H>Get connection details for an application's voice account</H>
               <CodeBlock
                 title="shell"
-                code={'curl -s -X POST ' + api + '/webrtc/session \\\n  -H "Authorization: Bearer $BZ_TOKEN" -H "Content-Type: application/json" \\\n  -d \'{"voiceAccountId":"<uuid>"}\'\n# returns sip.wssUrl, sip.domain, sip.username, iceServers[] (time-limited TURN credentials), iceTransportPolicy'}
+                code={'curl -s -X POST ' + api + '/webrtc/session \\\n  -H "Authorization: Bearer $BZ_TOKEN" -H "Content-Type: application/json" \\\n  -d \'{"voiceAccountId":"<uuid>"}\'\n# returns sip.domain, sip.username, iceServers[] (time-limited TURN credentials), iceTransportPolicy and\n# wsTicket.url: the wss URL with a single-use ticket (about a minute). Connect to wsTicket.url, not sip.wssUrl.\n# For every reconnect request a new one: POST ' + api + '/webrtc/ws-ticket with the same body'}
               />
               <CodeBlock
                 title="TypeScript (SIP.js in the browser)"
-                code={'const s = await (await fetch("/your-backend/webrtc-session")).json(); // your backend calls POST /v1/webrtc/session\nconst ua = new UserAgent({\n  uri: UserAgent.makeURI("sip:" + s.sip.username + "@" + s.sip.domain)!,\n  transportOptions: { server: s.sip.wssUrl },\n  authorizationUsername: s.sip.username,\n  authorizationPassword: sipPassword, // the voice account credential your backend stored\n  sessionDescriptionHandlerFactoryOptions: {\n    peerConnectionConfiguration: { iceServers: s.iceServers, iceTransportPolicy: s.iceTransportPolicy },\n  },\n});\nawait ua.start();'}
+                code={'const s = await (await fetch("/your-backend/webrtc-session")).json(); // your backend calls POST /v1/webrtc/session\nconst ua = new UserAgent({\n  uri: UserAgent.makeURI("sip:" + s.sip.username + "@" + s.sip.domain)!,\n  reconnectionAttempts: 0, // a ticket works once: on a dropped connection ask your backend for a new session or ticket\n  transportOptions: { server: s.wsTicket.url }, // single-use ticket, not s.sip.wssUrl\n  authorizationUsername: s.sip.username,\n  authorizationPassword: sipPassword, // the voice account credential your backend stored\n  sessionDescriptionHandlerFactoryOptions: {\n    peerConnectionConfiguration: { iceServers: s.iceServers, iceTransportPolicy: s.iceTransportPolicy },\n  },\n});\nawait ua.start();'}
               />
               <Note tone="warn">
-                The SIP password is never returned by the session call. Mobile apps refuse the self-signed certificate of the server IP, so a trusted domain certificate (Domains &amp; SSL) is required for
+                A WebSocket connection without a valid ticket is refused (401/403) before it reaches the SIP server. Request a new ticket for every connection attempt. The SIP password is never returned by the session call. Mobile apps refuse the self-signed certificate of the server IP, so a trusted domain certificate (Domains &amp; SSL) is required for
                 them. Servers whose public IPv4 is not on a network interface (1:1 NAT) are not supported in this release.
               </Note>
               <H>If something fails</H>
@@ -343,6 +345,7 @@ export function Guides() {
             </>
           )}
           {id === 'ai' && <AiIvrGuide />}
+          {id === 'security' && <SecurityGuide />}
           {isOpsGuide(id) && <OpsGuide id={id} />}
 
           {id === 'dns' && (

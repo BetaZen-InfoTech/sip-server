@@ -6,6 +6,8 @@ import type { SegmentMsg, SessionStats, StageRun, TranslationRunConfig, UsageDel
 import { Vad } from '../media/vad';
 import type { ProviderStages } from '../providers/adapters';
 import { ProviderError } from '../providers/types';
+import type { AiCapability } from '../contracts';
+import { StageGuard } from './breaker';
 import { stagesFromRef } from './stage-factory';
 import { similarity } from './text-similarity';
 
@@ -35,6 +37,7 @@ class Direction {
   private origQ: Int16Array[] = [];
   lang: string | null;
   private detectTries = 0;
+  private readonly guard = new StageGuard((p, c, ok, code) => this.host.provider?.(p, c, ok, code));
 
   constructor(
     private readonly name: 'caller' | 'agent',
@@ -43,7 +46,7 @@ class Direction {
     private readonly srcLang: () => string | null,
     private readonly dstLang: () => string,
     private readonly run: TranslationRunConfig,
-    private readonly host: { segment(s: SegmentMsg): void; usage(d: UsageDeltaMsg, p?: string): void; error(code: string, fatal: boolean, msg: string): void; setSrcLang?(l: string): void },
+    private readonly host: { segment(s: SegmentMsg): void; usage(d: UsageDeltaMsg, p?: string): void; error(code: string, fatal: boolean, msg: string): void; setSrcLang?(l: string): void; provider?(providerId: string, capability: AiCapability, ok: boolean, code?: string): void },
     private readonly stages: (ref: StageRun['ref']) => ProviderStages,
     private readonly auto: { candidates: string[]; default: string; minConfidence: number } | null,
     private readonly endSilenceMs: number,
@@ -103,11 +106,23 @@ class Direction {
     }
   }
 
-  private async withFallback<T>(stage: StageRun, fn: (st: ProviderStages, ref: StageRun['ref']) => Promise<T>): Promise<T> {
+  private async withFallback<T>(stage: StageRun, cap: AiCapability, fn: (st: ProviderStages, ref: StageRun['ref']) => Promise<T>): Promise<T> {
+    const attempt = async (r: StageRun['ref']): Promise<T> => {
+      try {
+        const v = await fn(this.stages(r), r);
+        this.guard.ok(r.providerId, cap);
+        return v;
+      } catch (e) {
+        this.guard.fail(r.providerId, cap, e);
+        throw e;
+      }
+    };
+    // Two recent failures of the primary: use the fallback straight away (ADR-65).
+    if (stage.fallback && !this.guard.allow(stage.ref.providerId, cap)) return attempt(stage.fallback);
     try {
-      return await fn(this.stages(stage.ref), stage.ref);
+      return await attempt(stage.ref);
     } catch (e) {
-      if (e instanceof ProviderError && stage.fallback) return fn(this.stages(stage.fallback), stage.fallback);
+      if (e instanceof ProviderError && stage.fallback) return attempt(stage.fallback);
       throw e;
     }
   }
@@ -121,7 +136,7 @@ class Direction {
         o += f.length;
       }
       const known = this.lang;
-      const stt = await this.withFallback(this.run.stt, async (st, ref) => {
+      const stt = await this.withFallback(this.run.stt, 'stt', async (st, ref) => {
         if (!st.sttBatch) throw new ProviderError('bad_request', 'the speech-to-text provider cannot transcribe utterances');
         const r = await st.sttBatch.transcribe(encodeWav(all, 16000), { lang: known ?? undefined, model: ref.model });
         this.host.usage({ stt_ms: u.ms }, ref.providerId);
@@ -139,7 +154,7 @@ class Direction {
         this.host.segment({ speaker: this.name, text, lang: src, startMs: 0, endMs: u.ms, kind: 'stt' });
         return;
       }
-      const tr = await this.withFallback(this.run.translate, async (st, ref) => {
+      const tr = await this.withFallback(this.run.translate, 'translate', async (st, ref) => {
         if (!st.translate) throw new ProviderError('bad_request', 'the translation provider cannot translate');
         const r = await st.translate.translate(text, { source: src, target: dst, model: ref.model, glossary: ref.kind === 'google_translate' ? undefined : this.run.glossary });
         this.host.usage({ translate_chars: text.length, input_tokens: r.usage?.inputTokens, output_tokens: r.usage?.outputTokens }, ref.providerId);
@@ -150,7 +165,7 @@ class Direction {
       const voice = this.run.voiceByLang[dst] ?? this.run.defaultVoice;
       this.firstFrameLatency = null;
       this.played.push({ text: tr.text, at: performance.now() });
-      await this.withFallback(this.run.tts, async (st, ref) => {
+      await this.withFallback(this.run.tts, 'tts', async (st, ref) => {
         if (!st.tts) throw new ProviderError('bad_request', 'the text-to-speech provider cannot synthesize');
         this.host.usage({ tts_chars: tr.text.length }, ref.providerId);
         this.dst.pacer.openStream(true);
@@ -244,6 +259,7 @@ export class TranslationSession implements EngineSession {
         }
         this.emit({ t: 'error', key: this.key, code, fatal, message: message.slice(0, 300) });
       },
+      provider: (providerId: string, capability: AiCapability, ok: boolean, code?: string) => this.emit({ t: 'provider', key: this.key, providerId, capability, ok, ...(code ? { code } : {}) }),
       setSrcLang: own === 'caller' ? (l: string) => (this.partyLang = l, this.detected.lang = l) : undefined,
     });
     const agentLang = () => this.cfg.agentLanguage;

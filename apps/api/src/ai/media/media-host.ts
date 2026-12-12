@@ -29,6 +29,7 @@ export class MediaHost {
   private stopping = false;
   degraded = false;
   private started = false;
+  private providerHandler: ((m: Extract<WorkerToMain, { t: 'provider' }>) => void) | null = null;
   lagMaxMs = 0;
 
   constructor(private readonly o: MediaHostOptions = {}) {}
@@ -107,7 +108,20 @@ export class MediaHost {
     return this._ready && !this.degraded;
   }
 
+  /** Receives provider outcomes from the worker (feeds ProviderService's shared circuit breaker). */
+  setProviderHandler(h: ((m: Extract<WorkerToMain, { t: 'provider' }>) => void) | null): void {
+    this.providerHandler = h;
+  }
+
   private onMessage(m: WorkerToMain): void {
+    if (m.t === 'provider') {
+      try {
+        this.providerHandler?.(m);
+      } catch {
+        /* a reporting failure never disturbs a call */
+      }
+      return;
+    }
     if (m.t === 'ready') {
       this._ready = true;
       return;

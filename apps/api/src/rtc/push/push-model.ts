@@ -74,7 +74,14 @@ export function checkApnsKey(pem: string): void {
 export interface PushStatusView {
   fcm: { configured: true; projectId: string; clientEmail: string; updatedAt: string } | null;
   apns: { configured: true; keyId: string; teamId: string; bundleId: string; environment: 'sandbox' | 'production'; updatedAt: string } | null;
+  /** Phase 13: active iOS devices whose registered APNs topic is not `<bundleId>.voip` (after a bundle id change). */
+  apnsTopicMismatch?: number;
 }
+
+/** The APNs VoIP topic of a bundle id (Apple: the bundle id with the `.voip` suffix). */
+export const apnsVoipTopic = (bundleId: string): string => `${bundleId}.voip`;
+/** The settings row that holds an application's non-secret push identifiers (same id as PushService uses). */
+export const pushMetaId = (appId: string): string => `push.${appId.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
 
 /** The data payload shared by FCM and APNs: ids and timestamps only, never a credential or token (ADR-33). */
 export function payloadFields(msg: PushMessage, sentAt: string): Record<string, string> {

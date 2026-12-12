@@ -35,6 +35,7 @@ class MediaSession {
     required this.joinExtension,
     required this.joinExpiresAt,
     required this.wssUrl,
+    this.wsTicketExpiresAt,
     required this.domain,
     required this.username,
     required this.extension,
@@ -50,7 +51,11 @@ class MediaSession {
   final String joinHeader;
   final String joinExtension;
   final DateTime joinExpiresAt;
+  /// The WebSocket URL to connect to. When the server issued a single-use ticket it is the URL with `?bzt=` already appended.
   final String? wssUrl;
+
+  /// When the single-use ticket in [wssUrl] stops working (about a minute); null when there is no ticket.
+  final DateTime? wsTicketExpiresAt;
   final String domain;
   final String username;
   final String extension;
@@ -66,6 +71,9 @@ class MediaSession {
   String get joinTarget => 'sip:$joinExtension@$domain';
 
   bool joinExpired(DateTime now) => !joinExpiresAt.isAfter(now);
+
+  /// A spent or expired ticket is refused by the server: ask the backend to rejoin for a fresh one.
+  bool wsTicketExpired(DateTime now) => wsTicketExpiresAt != null && !wsTicketExpiresAt!.isAfter(now);
 
   @override
   String toString() => 'MediaSession(callId: $callId, state: $state)'; // never prints the token
@@ -98,6 +106,8 @@ class MediaSession {
         credential: m['credential'] as String?,
       );
     }).toList();
+    final ticket = json['wsTicket'];
+    final ticketUrl = ticket is Map ? ticket['url'] as String? : null;
     return MediaSession(
       callId: _req<String>(json, 'callId'),
       state: _req<String>(json, 'state'),
@@ -105,7 +115,8 @@ class MediaSession {
       joinHeader: 'X-BZ-Join',
       joinExtension: _req<String>(join, 'extension'),
       joinExpiresAt: _time(join, 'expiresAt'),
-      wssUrl: sip['wssUrl'] as String?,
+      wssUrl: ticketUrl ?? sip['wssUrl'] as String?,
+      wsTicketExpiresAt: ticketUrl == null ? null : _time(Map<String, dynamic>.from(ticket as Map), 'expiresAt'),
       domain: _req<String>(sip, 'domain'),
       username: _req<String>(sip, 'username'),
       extension: _req<String>(sip, 'extension'),

@@ -168,3 +168,21 @@ By default your backend sends the push. If you prefer BetaZen to send the incomi
 | Opus transcoding | `codec_opus` is a separate binary module; WebRTC endpoints use PCMA/PCMU (Opus only passes through Opus to Opus) |
 | TURN over TLS (5349) | DNS for `turn.<domain>` (DNS only) and the certificate |
 | 1:1 NAT servers | Not supported in this release; WebRTC stays off with a warning |
+
+## 12. WebSocket tickets (Phase 13)
+
+The SIP WebSocket now accepts only a connection that presents a single-use ticket. `MediaSession` (answer and rejoin) and `POST /v1/webrtc/session` both return `wsTicket`:
+
+```json
+"wsTicket": { "ticket": "bzw_...", "url": "wss://sip-api.example.com/rtc/ws?bzt=bzw_...", "expiresAt": "...", "ttlSeconds": 60 }
+```
+
+Rules for your app:
+
+1. Connect to `wsTicket.url`, not to `sip.wssUrl` (without the ticket the server answers 401).
+2. A ticket works once and for about a minute. Connect right after you get it.
+3. Never retry the same URL. On a dropped connection ask your backend for `POST /v1/calls/{id}/rejoin` (during a call) or `POST /v1/webrtc/ws-ticket` (outside a call) and connect to the new URL. Disable the automatic reconnect of your SIP library (`reconnectionAttempts: 0` in SIP.js).
+4. A 401 means the ticket was missing, spent or expired. A 403 means the voice account, its application or the endpoint was disabled, or your address was locked after many refused attempts (15 minutes).
+5. Never log the URL or the ticket.
+
+The Flutter sample (`examples/flutter_calling`) already connects to `wsTicket.url` and refuses to join with an expired ticket. During an upgrade the owner can switch the panel to monitor mode (WebSocket access, SIP security) for up to 168 hours: connections without a ticket are then counted but allowed. Enforce mode is the default.

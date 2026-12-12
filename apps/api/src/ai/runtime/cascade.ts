@@ -2,10 +2,12 @@ import { performance } from 'node:perf_hooks';
 import { encodeWav } from '../media/dsp';
 import type { Leg } from '../media/media-engine';
 import { FRAME_MS } from '../media/pacer';
+import type { AiCapability } from '../contracts';
 import type { CascadeRun, ProviderRef, SegmentMsg, Testing, UsageDeltaMsg } from '../media/protocol';
 import { Vad } from '../media/vad';
 import type { ProviderStages } from '../providers/adapters';
 import { ProviderError, type ChatMessage, type SttLiveSession } from '../providers/types';
+import { StageGuard } from './breaker';
 import { stagesFromRef } from './stage-factory';
 import { parseToolCall, toolSpecs, type ToolOutcome } from './tools';
 
@@ -17,6 +19,8 @@ export interface CascadeHost {
   limit(which: 'turns'): void;
   latency(ms: number): void;
   fallback(): void;
+  /** Outcome of a provider stage call (circuit breaker reporting). */
+  provider?(providerId: string, capability: AiCapability, ok: boolean, code?: string): void;
 }
 
 export interface CascadeConfig {
@@ -92,6 +96,7 @@ export class CascadeAgent {
   private spokenFull = '';
   private stages = new Map<string, ProviderStages>();
   private sttFallback = false;
+  private readonly guard = new StageGuard((p, c, ok, code) => this.host.provider?.(p, c, ok, code));
 
   constructor(
     private readonly leg: Leg,
@@ -133,8 +138,14 @@ export class CascadeAgent {
       lang: this.cfg.lang,
       model: ref.model,
       endpointingMs: this.cfg.run.stt.endpointingMs ?? this.cfg.turn.endSilenceMs,
-      onFinal: (r) => this.livePending.push(r.text),
-      onError: (e) => void this.sttFailed(e),
+      onFinal: (r) => {
+        this.guard.ok(ref.providerId, 'stt');
+        this.livePending.push(r.text);
+      },
+      onError: (e) => {
+        this.guard.fail(ref.providerId, 'stt', e);
+        void this.sttFailed(e);
+      },
       onClose: () => {
         this.live = null;
       },
@@ -228,7 +239,13 @@ export class CascadeAgent {
         await new Promise((r) => setTimeout(r, 250));
         text = this.livePending.splice(0).join(' ').trim();
       } else {
-        const ref = this.sttFallback && this.cfg.run.stt.fallback ? this.cfg.run.stt.fallback : this.cfg.run.stt.ref;
+        const sttCfg = this.cfg.run.stt;
+        // Two recent failures of the primary: go straight to the fallback instead of retrying the primary on every turn.
+        if (!this.sttFallback && sttCfg.fallback && !this.guard.allow(sttCfg.ref.providerId, 'stt')) {
+          this.sttFallback = true;
+          this.markFallback();
+        }
+        const ref = this.sttFallback && sttCfg.fallback ? sttCfg.fallback : sttCfg.ref;
         const all = new Int16Array(frames.reduce((n, f) => n + f.length, 0));
         let o = 0;
         for (const f of frames) {
@@ -239,9 +256,11 @@ export class CascadeAgent {
         if (!st) throw new ProviderError('bad_request', 'the speech-to-text provider cannot transcribe utterances');
         try {
           const r = await st.transcribe(encodeWav(all, 16000), { lang: this.cfg.lang, model: ref.model });
+          this.guard.ok(ref.providerId, 'stt');
           text = r.text;
           lang = r.segments[0]?.lang;
         } catch (e) {
+          this.guard.fail(ref.providerId, 'stt', e);
           const fb = this.cfg.run.stt.fallback;
           if (e instanceof ProviderError && fb && ref !== fb) {
             this.sttFallback = true;
@@ -297,12 +316,26 @@ export class CascadeAgent {
 
   private async withLlm<T>(fn: (st: ProviderStages, ref: ProviderRef) => Promise<T>): Promise<T> {
     const { ref, fallback } = this.cfg.run.llm;
+    const attempt = async (r: ProviderRef): Promise<T> => {
+      try {
+        const v = await fn(this.stage(r), r);
+        this.guard.ok(r.providerId, 'llm');
+        return v;
+      } catch (e) {
+        this.guard.fail(r.providerId, 'llm', e);
+        throw e;
+      }
+    };
+    if (fallback && !this.guard.allow(ref.providerId, 'llm')) {
+      this.markFallback();
+      return attempt(fallback);
+    }
     try {
-      return await fn(this.stage(ref), ref);
+      return await attempt(ref);
     } catch (e) {
       if (e instanceof ProviderError && fallback && !this.ac?.signal.aborted) {
         this.markFallback();
-        return fn(this.stage(fallback), fallback);
+        return attempt(fallback);
       }
       throw e;
     }
@@ -418,12 +451,26 @@ export class CascadeAgent {
       }
       this.leg.pacer.finishPartial();
     };
+    const attempt = async (r: ProviderRef, v: string | undefined) => {
+      try {
+        await run(r, v);
+        if (!signal.aborted) this.guard.ok(r.providerId, 'tts');
+      } catch (e) {
+        if (!signal.aborted) this.guard.fail(r.providerId, 'tts', e);
+        throw e;
+      }
+    };
+    if (fallback && !this.guard.allow(ref.providerId, 'tts')) {
+      this.markFallback();
+      await attempt(fallback, this.cfg.run.tts.fallback?.voice);
+      return;
+    }
     try {
-      await run(ref, voice);
+      await attempt(ref, voice);
     } catch (e) {
       if (e instanceof ProviderError && fallback && !signal.aborted) {
         this.markFallback();
-        await run(fallback, this.cfg.run.tts.fallback?.voice);
+        await attempt(fallback, this.cfg.run.tts.fallback?.voice);
       } else throw e;
     }
   }

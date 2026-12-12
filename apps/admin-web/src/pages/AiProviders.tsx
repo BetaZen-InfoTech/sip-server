@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, listOf } from '../api';
+import type { AiCircuit } from '../api-hardening';
 import type { AiOverview, AiProviderView, ProviderKindInfo, ProviderTestResult } from '../api-voice';
 import { useStepUp } from '../StepUp';
 import { Badge, EmptyState, formatTime, Loading, LoadFailed, PageHeader, TableWrap } from '../ui';
@@ -15,6 +16,7 @@ export function AiProviders() {
   const withStepUp = useStepUp();
   const overview = useResource(() => api<AiOverview>('GET', '/ai/overview'), []);
   const kinds = useResource(async () => listOf<ProviderKindInfo>(await api('GET', '/ai/provider-kinds'), 'kinds'), []);
+  const circuits = useResource(async () => (await api<{ items: AiCircuit[] }>('GET', '/ai/circuits')).items, []);
   const providers = useResource(async () => listOf<AiProviderView>(await api('GET', '/ai/providers'), 'providers'), []);
   const { busy, error, run } = useAction();
   const [editing, setEditing] = useState<AiProviderView | 'new' | null>(null);
@@ -157,6 +159,11 @@ export function AiProviders() {
                           </td>
                           <td className="pr-3">
                             <StatusChip status={p.status} />
+                            {(circuits.data ?? []).filter((c) => c.providerId === p.id).map((c) => (
+                              <div key={c.capability} className="mt-1 text-xs text-amber-800" data-testid="circuit-open">
+                                circuit open ({c.capability}) until {new Date(c.openUntil).toLocaleTimeString()}
+                              </div>
+                            ))}
                             {p.keySet && p.keyUpdatedAt && <div className="mt-1 text-xs text-slate-500">key set {formatTime(p.keyUpdatedAt)}</div>}
                           </td>
                           <td className="pr-3 text-xs">{p.capabilities.join(', ')}</td>

@@ -32,7 +32,7 @@ export interface RenderEndpoint {
   maxContacts: number;
   /** hex MD5 of "username:realm:password" */
   passwordMd5: string;
-  outbound: { trunkName: string; callerE164: string; allowedPrefixes: string[] } | null;
+  outbound: { trunkName: string; callerE164: string; allowedPrefixes: string[]; /** Phase 13: concurrent outbound calls of this endpoint in direct mode (bz-eplimit); absent = not rendered. */ maxConcurrent?: number } | null;
   /** Browser/app endpoint: DTLS-SRTP + ICE (webrtc = yes). Absent = false. */
   webrtc?: boolean;
 }
@@ -67,6 +67,8 @@ export interface RenderInput {
   callRuntime?: 'controlled' | 'direct';
   /** Render the bzjoin extension (controlled mode and at least one application-owned endpoint). Absent = false. */
   join?: boolean;
+  /** Phase 13: destination prefixes the owner blocked; an endpoint prefix inside one is not rendered. Absent = none. */
+  fraud?: { blockedPrefixes: string[] };
 }
 
 export interface RenderedConfig {
@@ -132,7 +134,8 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       'allow_subscribe = no',
       'trust_id_inbound = no',
       'send_pai = no',
-      ...(e.webrtc ? ['webrtc = yes', `rtp_timeout = ${WEBRTC_RTP_TIMEOUT_S}`] : []),
+      // Phase 13 (ADR-60): nginx connects to Asterisk from 127.0.0.2; a desk phone endpoint may not use the WebSocket path.
+      ...(e.webrtc ? ['webrtc = yes', `rtp_timeout = ${WEBRTC_RTP_TIMEOUT_S}`] : ['deny = 127.0.0.2/32']),
       '',
       `[${e.username}]`,
       'type = aor',
@@ -247,6 +250,19 @@ function renderDialplan(input: RenderInput): string {
     '',
   );
 
+  // Per-endpoint concurrent call limit in direct mode (the call runtime enforces it in controlled mode). ARG1 endpoint, ARG2 limit.
+  if (!controlled && input.endpoints.some((e) => e.outbound?.maxConcurrent !== undefined)) {
+    L.push(
+      '[bz-eplimit]',
+      'exten => s,1,Set(GROUP(bzep)=${ARG1})',
+      ' same => n,GotoIf($[${GROUP_COUNT(${ARG1}@bzep)} > ${ARG2}]?full)',
+      ' same => n,Return()',
+      ' same => n(full),NoOp(BetaZen: concurrent call limit reached for endpoint ${ARG1})',
+      ' same => n,Hangup(34)',
+      '',
+    );
+  }
+
   // Internal numbers: every enabled endpoint, plus the echo test.
   L.push('[bz-internal]', 'exten => 600,1,Answer()', ' same => n,Echo()', ' same => n,Hangup()');
   // Claimed incoming calls: the agent device dials bzjoin with its one-time token; the runtime verifies it and bridges.
@@ -282,9 +298,11 @@ function renderDialplan(input: RenderInput): string {
         `exten => ${pattern},1,Set(BZ_DEST=\${FILTER(+0123456789,${dest})})`,
         caller ? ` same => n,Set(CALLERID(num)=${caller})` : ' same => n,Hangup(21)',
         ' same => n,Set(CALLERID(name)=)',
+        ...(!controlled && out.maxConcurrent !== undefined ? [` same => n,Gosub(bz-eplimit,s,1(${e.username},${out.maxConcurrent}))`] : []),
         ` same => n,Goto(bz-out-${trunk.name},s,1)`,
       ];
-      for (const prefix of out.allowedPrefixes) {
+      const blocked = input.fraud?.blockedPrefixes ?? [];
+      for (const prefix of out.allowedPrefixes.filter((p) => !blocked.some((b) => p.startsWith(b)))) {
         for (const p of prefixPatterns(prefix)) L.push(...route(p, '${EXTEN}'));
         if (prefix === '+91') {
           // Indian national dialling: 0 + 10 digits, or 10 digits starting 6-9 (mobile).

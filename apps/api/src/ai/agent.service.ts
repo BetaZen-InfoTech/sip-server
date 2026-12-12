@@ -7,6 +7,7 @@ import type { Actor, PromptStore } from '../voice/contracts';
 import { MAX_CONFIG_BYTES, TranslatorConfigSchema, VoiceAgentConfigSchema, languagesOf, promptTexts, providerIdsOf, type AgentConfig, type TranslatorConfig, type VoiceAgentConfig } from './agent-model';
 import type { ResolvedAgent } from './contracts';
 import { aiCol, isDup } from './db';
+import type { DisclosureService } from './disclosure.service';
 import { AiError } from './errors';
 import type { ProviderService } from './provider.service';
 
@@ -38,6 +39,8 @@ export interface AiAgentVersionDoc {
   created_by: string;
   note: string;
   has_external_handover?: boolean;
+  /** Phase 13: the owner-approved disclosure template this version's texts came from (null: owner free text). */
+  disclosure_template?: { id: string; version: number } | null;
 }
 
 export interface Issue { severity: 'error' | 'warning'; code: string; nodeId: null; path: string; message: string }
@@ -87,9 +90,16 @@ export interface LoadedAgent {
   version: number | 'draft';
   config: AgentConfig;
   prompts: Record<string, Record<string, string>>;
+  /** The approved disclosure template behind the texts (null: owner free text). */
+  disclosureTemplate: { id: string; version: number } | null;
 }
 
 export class AgentService {
+  private disclosure: DisclosureService | null = null;
+  useDisclosure(d: DisclosureService): void {
+    this.disclosure = d;
+  }
+
   constructor(
     private readonly store: Store,
     private readonly audit: AuditLog,
@@ -193,7 +203,7 @@ export class AgentService {
     if (!parsed.success) {
       return parsed.error.issues.map((i) => ({ severity: 'error' as const, code: 'schema', nodeId: null, path: i.path.join('.'), message: i.message }));
     }
-    const c = parsed.data as AgentConfig;
+    const c = await this.effectiveConfig(parsed.data as AgentConfig, issues);
     // providers and capabilities
     const need: { path: string; id: string; cap: 'realtime' | 'stt' | 'tts' | 'llm' | 'translate' }[] = [];
     if (c.kind === 'translator') {
@@ -242,6 +252,20 @@ export class AgentService {
     return issues;
   }
 
+  /** With a disclosure template the template's texts are the disclosure (ADR-65); a missing, unapproved or too narrow template is an error. */
+  private async effectiveConfig(c: AgentConfig, issues: Issue[]): Promise<AgentConfig> {
+    if (!c.disclosureTemplateId) return c;
+    const t = this.disclosure ? await this.disclosure.findApproved(c.disclosureTemplateId) : null;
+    if (!t) {
+      issues.push({ nodeId: null, severity: 'error', code: 'disclosure_template_invalid', path: 'disclosureTemplateId', message: 'the disclosure template does not exist or is not approved' });
+      return c;
+    }
+    const need = c.kind === 'voice_agent' ? c.languages.supported : [c.agentLanguage, c.partyLanguage.mode === 'fixed' ? c.partyLanguage.lang : c.partyLanguage.default];
+    const missing = need.filter((l) => !t.texts[l]);
+    if (missing.length) issues.push({ nodeId: null, severity: 'error', code: 'disclosure_template_languages', path: 'disclosureTemplateId', message: `the template has no text for: ${missing.join(', ')}` });
+    return { ...c, disclosure: t.texts } as AgentConfig;
+  }
+
   private async checkTarget(t: NonNullable<VoiceAgentConfig['handover']['target']>, appId: string | null): Promise<Issue[]> {
     const bad = (code: string, message: string): Issue[] => [{ nodeId: null, severity: 'error', code, path: 'handover.target', message }];
     if (t.kind === 'external') {
@@ -282,10 +306,24 @@ export class AgentService {
     const issues = await this.validate(doc.draft, { appId: doc.app_id, kind: doc.kind, forPublish: true });
     const errors = issues.filter((i) => i.severity === 'error');
     if (errors.length) {
+      const tplIssue = errors.find((i) => i.code.startsWith('disclosure_template'));
+      if (tplIssue) throw new AiError('validation_failed', tplIssue.message, { path: 'disclosureTemplateId', issues });
       const key = errors.find((i) => i.code === 'provider_key_missing');
       throw new AiError(key ? 'provider_key_missing' : 'graph_invalid', key ? key.message : 'the configuration has errors', { issues });
     }
-    const config = (doc.kind === 'voice_agent' ? VoiceAgentConfigSchema : TranslatorConfigSchema).parse(doc.draft) as AgentConfig;
+    let config = (doc.kind === 'voice_agent' ? VoiceAgentConfigSchema : TranslatorConfigSchema).parse(doc.draft) as AgentConfig;
+    // Disclosure (ADR-65): a template's texts are copied into the version; an application agent may only speak approved wording.
+    let tpl: { id: string; version: number } | null = null;
+    if (config.disclosureTemplateId) {
+      const t = this.disclosure ? await this.disclosure.findApproved(config.disclosureTemplateId) : null;
+      if (!t) throw new AiError('validation_failed', 'the disclosure template does not exist or is not approved', { path: 'disclosureTemplateId' });
+      config = { ...config, disclosure: t.texts } as AgentConfig;
+      tpl = { id: t._id, version: t.version };
+    } else if (doc.app_id !== null && this.disclosure && (await this.disclosure.settings()).requireTemplateForApps) {
+      const m = await this.disclosure.approvedMatching(config.disclosure);
+      if (!m) throw new AiError('disclosure_not_approved', 'an application agent may only use an owner-approved disclosure template (or its exact text)', { path: 'disclosureTemplateId' });
+      tpl = { id: m._id, version: m.version };
+    }
     // Text-to-speech provider for the spoken notices.
     const tts = this.noticeVoice(config);
     const texts = promptTexts(config);
@@ -311,7 +349,7 @@ export class AgentService {
     const last = await this.versions().find({ agent_id: id }, { sort: { version: -1 }, limit: 1 }).next();
     const version = (last?.version ?? 0) + 1;
     const external = hasExternalHandover(config as unknown as Record<string, unknown>);
-    const vdoc: AiAgentVersionDoc = { _id: randomUUID(), agent_id: id, version, kind: doc.kind, config, prompts: manifest, provider_ids: providerIdsOf(config), created_at: this.now(), created_by: actor.id, note: (note ?? '').slice(0, 300), has_external_handover: external };
+    const vdoc: AiAgentVersionDoc = { _id: randomUUID(), agent_id: id, version, kind: doc.kind, config, prompts: manifest, provider_ids: providerIdsOf(config), created_at: this.now(), created_by: actor.id, note: (note ?? '').slice(0, 300), has_external_handover: external, disclosure_template: tpl };
     try {
       await this.versions().insertOne(vdoc);
     } catch (e) {
@@ -319,7 +357,7 @@ export class AgentService {
       throw e;
     }
     await this.agents().updateOne({ _id: id }, { $set: { published_version: version, published_at: this.now(), updated_at: this.now() } });
-    await this.audit.append({ actorType: actor.type, actorId: actor.id, action: 'ai.agent.published', targetType: 'ai_agent', targetId: id, result: 'success', ip: meta.ip, requestId: meta.requestId, details: { version, hasExternalHandover: external, sha: createHash('sha256').update(JSON.stringify(config)).digest('hex').slice(0, 16) } });
+    await this.audit.append({ actorType: actor.type, actorId: actor.id, action: 'ai.agent.published', targetType: 'ai_agent', targetId: id, result: 'success', ip: meta.ip, requestId: meta.requestId, details: { version, hasExternalHandover: external, disclosureTemplate: tpl, sha: createHash('sha256').update(JSON.stringify(config)).digest('hex').slice(0, 16) } });
     return AgentService.versionView(vdoc, version);
   }
 
@@ -374,15 +412,24 @@ export class AgentService {
     if (o.version === 'draft') {
       const parsed = (doc.kind === 'voice_agent' ? VoiceAgentConfigSchema : TranslatorConfigSchema).safeParse(doc.draft);
       if (!parsed.success) return null;
-      const texts = promptTexts(parsed.data as AgentConfig);
+      let cfg = parsed.data as AgentConfig;
+      let dt: { id: string; version: number } | null = null;
+      if (cfg.disclosureTemplateId && this.disclosure) {
+        const t = await this.disclosure.findApproved(cfg.disclosureTemplateId);
+        if (t) {
+          cfg = { ...cfg, disclosure: t.texts } as AgentConfig;
+          dt = { id: t._id, version: t.version };
+        }
+      }
+      const texts = promptTexts(cfg);
       const langs = [...new Set(Object.values(texts).flatMap((m) => Object.keys(m)))];
       const { manifest } = await this.prompts.manifest({ kind: 'ai_agent', id }, Object.keys(texts), langs);
-      return { doc, version: 'draft', config: parsed.data as AgentConfig, prompts: manifest };
+      return { doc, version: 'draft', config: cfg, prompts: manifest, disclosureTemplate: dt };
     }
     const n = o.version ?? doc.published_version;
     if (n === null || n === undefined) return null;
     const v = await this.versions().findOne({ agent_id: id, version: n });
-    return v ? { doc, version: v.version, config: v.config, prompts: v.prompts } : null;
+    return v ? { doc, version: v.version, config: v.config, prompts: v.prompts, disclosureTemplate: v.disclosure_template ?? null } : null;
   }
 
   async resolve(id: string, o: { appId: string | null; kind: 'voice_agent' | 'translator'; useDraft?: boolean }): Promise<ResolvedAgent | null> {

@@ -6,7 +6,7 @@ import type { SecretVault } from '../../security/secret-vault';
 import { RtcError, type PushMessage, type PushResult, type PushSender, type PushTarget } from '../contracts';
 import { ApnsClient, type ApnsOptions } from './apns';
 import { FcmClient, type FcmOptions } from './fcm';
-import { ApnsInput, FcmInput, PushInputError, checkApnsKey, parseFcmServiceAccount, type ApnsCredential, type FcmCredential, type PushStatusView } from './push-model';
+import { ApnsInput, FcmInput, PushInputError, checkApnsKey, parseFcmServiceAccount, type ApnsCredential, type FcmCredential, type PushStatusView, apnsVoipTopic } from './push-model';
 
 export interface PushServiceOptions {
   fcm?: FcmOptions;
@@ -71,7 +71,13 @@ export class PushService implements PushSender {
   }
 
   async status(appId: string): Promise<PushStatusView> {
-    return this.view(await this.meta(appId));
+    return this.withMismatch(appId, this.view(await this.meta(appId)));
+  }
+
+  private async withMismatch(appId: string, v: PushStatusView): Promise<PushStatusView> {
+    if (!v.apns) return { ...v, apnsTopicMismatch: 0 };
+    const n = await this.deps.store.col('devices').countDocuments({ app_id: appId, state: 'active', push_kind: 'apns_voip', push_topic: { $ne: apnsVoipTopic(v.apns.bundleId) } } as never);
+    return { ...v, apnsTopicMismatch: n };
   }
 
   async configured(appId: string): Promise<{ fcm: boolean; apns: boolean }> {
@@ -116,7 +122,7 @@ export class PushService implements PushSender {
     m.apns = { keyId: cred.keyId, teamId: cred.teamId, bundleId: cred.bundleId, environment: cred.environment, updatedAt: this.deps.now().toISOString() };
     await this.saveMeta(appId, m, actorId);
     await this.audit(actorId, 'push.apns.configured', appId, meta, { keyId: cred.keyId, teamId: cred.teamId, bundleId: cred.bundleId, environment: cred.environment });
-    return this.view(m);
+    return this.withMismatch(appId, this.view(m));
   }
 
   async remove(appId: string, kind: 'fcm' | 'apns', actorId: string, meta: RequestMeta = {}): Promise<PushStatusView> {

@@ -7,6 +7,7 @@ import { CreateVoiceAccountInput, UpdateVoiceAccountInput } from '../apps/tenanc
 import { RegisterDeviceInput, UpdateDeviceTokenInput } from '../rtc/device.service';
 import { AnswerCallInput, RejectCallInput } from '../rtc/ring-model';
 import { IceServerModel, WEBRTC_ROUTES } from '../rtc/rtc-contract';
+import { RTC_HARDENING_ROUTES } from '../rtc/rtc-hardening-contract';
 import { BILLING_ROUTES } from './billing-contract';
 import { COMPLIANCE_ROUTES } from './compliance-contract';
 
@@ -69,6 +70,9 @@ export const ERROR_CODES = [
   'transcript_not_available',
   'media_unavailable',
   'destination_opted_out',
+  'disclosure_not_approved',
+  'fraud_blocked',
+  'spend_cap_reached',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -246,6 +250,7 @@ export const MediaSessionModel = z
     state: z.enum(['claimed', 'connected', 'reconnecting']),
     join: z.object({ token: z.string(), header: z.literal('X-BZ-Join'), extension: z.literal('bzjoin'), expiresAt: stamp }),
     sip: z.object({ wssUrl: z.string().nullable(), domain: z.string(), username: z.string(), extension: z.string(), certificateTrusted: z.boolean() }),
+    wsTicket: z.object({ ticket: z.string(), url: z.string(), expiresAt: z.string().datetime({ offset: true }), ttlSeconds: z.number().int() }).optional().describe('Single-use WebSocket ticket (about a minute). Connect to `wsTicket.url`; `sip.wssUrl` alone is refused. Rejoin returns a fresh one.'),
     iceServers: z.array(IceServerModel),
     iceTransportPolicy: z.enum(['all', 'relay']),
     credentialsExpireAt: stamp,
@@ -524,6 +529,8 @@ export const ROUTES: readonly RouteSpec[] = [
       'voice_account_disabled',
       'outbound_not_allowed',
       'destination_not_allowed',
+      'fraud_blocked',
+      'spend_cap_reached',
       'outbound_blocked',
       'endpoint_offline',
       'call_rate_limited',
@@ -584,6 +591,7 @@ export const ROUTES: readonly RouteSpec[] = [
     idempotent: false,
   },
   ...WEBRTC_ROUTES,
+  ...RTC_HARDENING_ROUTES,
   {
     operationId: 'registerDevice',
     method: 'post',

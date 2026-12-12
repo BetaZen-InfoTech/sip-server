@@ -176,6 +176,12 @@ export class ApplicationService {
   }
 
   /** Owner decisions: activate, or disable (immediately revokes all tokens). */
+  /** Phase 13 (ADR-63): called after an application's status changed (endpoint suspension, ticket revocation). Errors never undo the change. */
+  private readonly statusListeners: ((appId: string, status: 'active' | 'disabled', actorId: string, meta: RequestMeta) => Promise<void>)[] = [];
+  addStatusListener(fn: (appId: string, status: 'active' | 'disabled', actorId: string, meta: RequestMeta) => Promise<void>): void {
+    this.statusListeners.push(fn);
+  }
+
   async setStatus(id: string, status: 'active' | 'disabled', actorId: string, meta: RequestMeta = {}) {
     const app = await this.get(id);
     if (status === 'active' && !(await this.creds().findOne({ app_id: id, revoked_at: null }))) {
@@ -199,6 +205,9 @@ export class ApplicationService {
         tx,
       );
     });
+    for (const fn of this.statusListeners) {
+      await fn(id, status, actorId, meta).catch((err) => console.error(`[api] error: application status listener failed: ${err instanceof Error ? err.message : String(err)}`));
+    }
     return this.get(id);
   }
 

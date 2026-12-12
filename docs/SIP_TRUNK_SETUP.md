@@ -133,3 +133,15 @@ Things to know:
 - **Recording.** Off by default. Choose on demand or always, keep the announcement on unless your legal advice says otherwise, and set the retention days. Playing or deleting a recording asks for verification.
 - **CDR.** Asterisk writes one line per call leg to a file, and the panel reads it every 15 seconds. A record appears within about 30 seconds after a call ends. The CDR tab shows the ingestion status; "not configured" means the file is not present on this server.
 - **Not automatic.** Real call audio needs a carrier trunk and its whitelisting of your server (see section 9). Until then the Live tab can only show test calls between your own phones.
+
+## 11. Fraud protection and address bans (Phase 13)
+
+**Destination policy (SIP security, Destinations).** By default only your home country (`+91`) can be called. Everything else is refused before the carrier sees it, whatever the application's or desk phone's own allowed prefixes say. Satellite, international premium-rate and shared-cost ranges (`+808`, `+870`, `+881`, `+882`, `+883`, `+979`) are on a block list that always wins. To call abroad, choose "Allow listed countries only" and list the prefixes. On upgrade the panel keeps every international prefix you had already allowed.
+
+**Default limits.** 1 call per second and 4 concurrent calls per desk phone, 20 inbound calls per second per trunk, no per-application cap. Override them per desk phone, application or trunk under Call limits. In direct mode the concurrent limit is rendered into the dialplan; the calls per second limit and spend caps need controlled mode (the call runtime).
+
+**Daily spend caps.** Need a cost rate card for every enabled trunk (Billing, rate cards). Without one the panel refuses to save a cap and says which trunk is missing. Calls that cannot be priced are refused while a cap is set (switchable). Live calls are ended when a cap is reached. Enforcement is estimated per call; the final amount is the rated usage, so a cap can be passed by the cost of the calls in progress.
+
+**Address bans (fail2ban).** One jail, `betazen-asterisk`, watches `/var/log/asterisk/security.log` and bans an address that fails SIP authentication repeatedly (default: 5 failures in 10 minutes, ban 60 minutes). Only ports 5060 and 5061 are blocked, never the admin panel. Your trunk addresses and loopback are always on the ignore list; add your office or VPN address under "Never ban these addresses". If a carrier address changes, apply the SIP configuration again and the ignore list follows. Bans and releases by hand are listed and audited.
+
+**What this does not do.** It cannot stop fraud that happens on the carrier side (ask the carrier for its own spend and destination limits), and it cannot verify trunk-side CPS limits without a live carrier trunk. The enforcement against real calls through a carrier is therefore verified in tests with a simulated carrier only.

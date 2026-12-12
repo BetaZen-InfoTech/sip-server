@@ -153,7 +153,7 @@ describe('IceService.apply', () => {
     writeEnv(INSTALLED);
     const job = await svc.apply({ enabled: true, relayMin: 49152, relayMax: 49999 }, 'owner-1');
     expect(job._id).toBe('job-1');
-    expect(jobs.start).toHaveBeenCalledWith('rtc.apply', { enabled: true, relayMin: 49152, relayMax: 49999 }, 'owner-1', {});
+    expect(jobs.start).toHaveBeenCalledWith('rtc.apply', { enabled: true, relayMin: 49152, relayMax: 49999, userQuota: 4, maxKbps: 64, capacityMbps: 100 }, 'owner-1', {}); // the saved TURN quotas travel with every apply
     await expect(svc.apply({ enabled: true, relayMin: 10000, relayMax: 10200 }, 'owner-1')).rejects.toThrow();
     await expect(svc.apply({ enabled: true, relayMin: 5000, relayMax: 5100 }, 'owner-1')).rejects.toThrow();
     // disabling is allowed even when installed state is unknown

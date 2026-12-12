@@ -21,9 +21,13 @@
 #                                                                runtime.env, (re)start or stop coturn, verify, sync the
 #                                                                ufw rules tagged "betazen-turn", restore on failure
 #   turn-status                                                  coturn state, listeners, relay range, TLS, egress rules (read-only)
+#   turn-apply also takes optional <user-quota 1-8> <max-kbps 32-512> <capacity-mbps 1-10000> (Phase 13 TURN limits)
+#   sipguard-apply <maxretry> <findtime-min> <bantime-min>       Phase 13: write the fail2ban jail betazen-asterisk (ignore list on stdin)
+#   sipguard-status | sipguard-ban <ban|unban> <ip>              Phase 13: banned SIP source addresses (read-only) / manual ban or unban
 #   asterisk-rollback <revision>                                 re-install a kept Asterisk revision (same validation as apply)
 #   firewall-status                                              read-only firewall summary (ops status directory)
 #   backup-configure|backup-start|backup-verify-start|backup-restore-start|backup-delete|backup-fetch|backup-index
+#   backup-hold|backup-offsite-policy                            Phase 13: hold a backup until it is off-site (never pruned)
 #   update-configure|update-inbox-scan|update-stage|update-apply-start|update-rollback-start|releases-index
 #                                                                Phase 12: age-encrypted backups, drills, restore, signed updates
 #   backup-create|backup-verify-run|backup-restore-run|update-apply-run|update-rollback-run   internal: started by systemd units only
@@ -219,7 +223,7 @@ op_tls_status() {
 # (apps/api/src/telephony/asterisk-render.ts) emits, and only then replace the live files.
 
 # --- BEGIN content validators (extracted by the local self-test; keep free of root-only code)
-PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout "
+PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout deny "
 PJSIP_TYPES=" endpoint aor auth transport identify registration "
 DIAL_APPS=" Answer Echo Hangup NoOp Dial Stasis Set GotoIf Goto Gosub Return "
 DIAL_FUNCS=" GROUP GROUP_COUNT CALLERID FILTER "
@@ -254,6 +258,8 @@ validate_pjsip() {
       if [ "$key" = bind ] && ! [[ "$val" =~ $re_bind ]]; then echo "pjsip line $n: invalid bind"; return 1; fi
       if [ "$key" = webrtc ] && [ "$val" != yes ]; then echo "pjsip line $n: webrtc must be yes"; return 1; fi
       if [ "$key" = rtp_timeout ] && ! [[ "$val" =~ ^[0-9]{1,3}$ ]]; then echo "pjsip line $n: invalid rtp_timeout"; return 1; fi
+      # Phase 13: the only ACL line is the refusal of the nginx WSS source address (desk phones cannot use the WebSocket path).
+      if [ "$key" = deny ] && [ "$val" != 127.0.0.2/32 ]; then echo "pjsip line $n: deny must be 127.0.0.2/32"; return 1; fi
       if [ "$key" = protocol ] && [[ "$val" != udp && "$val" != tcp && "$val" != ws ]]; then echo "pjsip line $n: protocol must be udp, tcp or ws"; return 1; fi
     else
       echo "pjsip line $n: not an allowed construct"; return 1
@@ -269,11 +275,11 @@ validate_dialplan() {
   local re_exten='^exten => ([]A-Za-z0-9_+[-]+),(1|n),(.+)$' re_same='^ same => n(\([a-z0-9_]+\))?,(.+)$'
   local re_app='^([A-Za-z]+)\((.*)\)$'
   local re_dial='^PJSIP/[A-Za-z0-9_.+@:${}-]+,[0-9]+$'
-  local re_set='^(GROUP\(bztrunk\)=\$\{ARG1\}|BZ_DEST=\$\{FILTER\(\+0123456789,[-A-Za-z0-9_+:${}]+\)\}|CALLERID\((num|name)\)=[0-9+]*)$'
-  local re_gotoif='^(\$\[\$\{GROUP_COUNT\(\$\{ARG1\}@bztrunk\)\} > \$\{ARG2\}\]\?full|\$\["\$\{BZ_DEST:0:3\}" != "\+91"\]\?reject)$' re_gotoif_stasis='^\$\["\$\{STASISSTATUS\}" = "FAILED"\]\?direct$'
+  local re_set='^(GROUP\((bztrunk|bzep)\)=\$\{ARG1\}|BZ_DEST=\$\{FILTER\(\+0123456789,[-A-Za-z0-9_+:${}]+\)\}|CALLERID\((num|name)\)=[0-9+]*)$'
+  local re_gotoif='^(\$\[\$\{GROUP_COUNT\(\$\{ARG1\}@(bztrunk|bzep)\)\} > \$\{ARG2\}\]\?full|\$\["\$\{BZ_DEST:0:3\}" != "\+91"\]\?reject)$' re_gotoif_stasis='^\$\["\$\{STASISSTATUS\}" = "FAILED"\]\?direct$'
   # Stasis(bz-calls,...): only the three argument forms the renderer writes; where each may appear is checked below.
   local re_stasis='^bz-calls,(ep,([a-z0-9][a-z0-9_.-]{2,31})|out,([a-z0-9][a-z0-9-]{1,30}),\$\{BZ_DEST\}|join)$'
-  local re_goto='^bz-out-[a-z0-9_.-]+,s,1$' re_gosub='^bz-limit,s,1\([a-z0-9_.-]+,[0-9]+\)$'
+  local re_goto='^bz-out-[a-z0-9_.-]+,s,1$' re_gosub='^(bz-limit|bz-eplimit),s,1\([a-z0-9_.-]+,[0-9]+\)$'
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n+1))
     if [[ "$line" =~ [^[:print:]] ]]; then echo "dialplan line $n: control or non-ASCII character"; return 1; fi
@@ -563,6 +569,7 @@ OPS_DIR=/var/lib/betazen-ops
 STATUS_DIR=$OPS_DIR/status
 BK_DIR=/var/lib/betazen-backups
 BK_ETC=/etc/betazen-sip/backup
+PROMPTS_DIR=/var/lib/betazen-prompts # Phase 13: IVR and AI prompt audio, part of every backup (ADR-64)
 BZ_ETC=/etc/betazen-sip
 UPD_DIR=/var/lib/betazen-sip/updates
 KEY_RUN=/run/betazen-sip-keys
@@ -659,16 +666,17 @@ st_done() { # <id> <succeeded|failed> <error|-> <result-json|->
 # Ids of the newest backups to keep: everything newer than keepDays, the newest keepLast, the newest
 # verified one, the last 3 pre_upgrade and pre_restore, pinned ones, and always at least the newest.
 # stdin: sidecars (JSON objects). Prints the ids to DELETE, one per line.
-bk_prune_candidates() { # <keepLast> <keepDays> <verifiedIds> <pinnedIds> <nowEpoch>
-  jq -rs --argjson kl "$1" --argjson kd "$2" --arg ver "$3" --arg pin "$4" --argjson now "$5" '
+bk_prune_candidates() { # <keepLast> <keepDays> <verifiedIds> <pinnedIds> <nowEpoch> [<heldIds>]
+  jq -rs --argjson kl "$1" --argjson kd "$2" --arg ver "$3" --arg pin "$4" --argjson now "$5" --arg held "${6:-}" '
     ([.[] | select(type == "object" and has("id"))] | sort_by(.createdAt) | reverse) as $all
-    | ($ver | split("\n")) as $V | ($pin | split("\n")) as $P
+    | ($ver | split("\n")) as $V | ($pin | split("\n")) as $P | ($held | split("\n")) as $H
     | ( [$all | to_entries[] | select(.key < $kl) | .value.id]
       + [$all[] | select(($now - (.finishedAt | fromdateiso8601)) < ($kd * 86400)) | .id]
       + [($all | map(select(.id | IN($V[]))) | .[0].id) // empty]
       + [($all | map(select(.kind == "pre_upgrade")) | .[:3][].id)]
       + [($all | map(select(.kind == "pre_restore")) | .[:3][].id)]
       + [$all[] | select(.id | IN($P[])) | .id]
+      + [$all[] | select(.id | IN($H[])) | .id]
       + [$all[0].id // empty] ) | unique as $keep
     | $all[] | select(.id | IN($keep[]) | not) | .id'
 }
@@ -704,14 +712,14 @@ note_removed() { # <id> <pruned|deleted>
 }
 
 op_backup_prune() {
-  local kl kd verified pinned m ids id metas=()
+  local kl kd verified pinned held m ids id metas=()
   kl="$(backup_conf_get keep_last)"; kd="$(backup_conf_get keep_days)"
   [[ "$kl" =~ ^[0-9]{1,2}$ ]] || kl=7
   [[ "$kd" =~ ^[0-9]{1,3}$ ]] || kd=14
-  verified="$(list_dir "$OPS_DIR/verified")"; pinned="$(list_dir "$OPS_DIR/pins")"
+  verified="$(list_dir "$OPS_DIR/verified")"; pinned="$(list_dir "$OPS_DIR/pins")"; held="$(list_dir "$OPS_DIR/holds")"
   for m in "$BK_DIR"/bk-*.meta.json; do [ -f "$m" ] && metas+=("$m"); done
   [ "${#metas[@]}" -gt 0 ] || return 0
-  ids="$(cat "${metas[@]}" | bk_prune_candidates "$kl" "$kd" "$verified" "$pinned" "$(date +%s)")" || { echo "WARNING: retention could not be evaluated" >&2; return 0; }
+  ids="$(cat "${metas[@]}" | bk_prune_candidates "$kl" "$kd" "$verified" "$pinned" "$(date +%s)" "$held")" || { echo "WARNING: retention could not be evaluated" >&2; return 0; }
   for id in $ids; do
     valid_backup_id "$id" || continue
     rm -f -- "$BK_DIR/$id.tar.age" "$BK_DIR/$id.meta.json"
@@ -808,7 +816,7 @@ op_backup_verify_start() {
 op_backup_restore_start() {
   [ "$#" -eq 3 ] || die "usage: backup-restore-start <backupId> <runId> <scope,csv>"
   valid_backup_id "$1" || die "invalid backup id"; valid_run_id "$2" || die "invalid run id"
-  local s; for s in ${3//,/ }; do case "$s" in database|asterisk|recordings|master_key) ;; *) die "invalid scope" ;; esac; done
+  local s; for s in ${3//,/ }; do case "$s" in database|asterisk|recordings|prompts|master_key) ;; *) die "invalid scope" ;; esac; done
   [ -f "$BK_DIR/$1.tar.age" ] || die "backup $1 is not on this server"
   read_identity_lines 2
   install -d -m 0700 -o root -g root "$KEY_RUN"
@@ -820,8 +828,10 @@ op_backup_restore_start() {
 }
 
 op_backup_delete() {
-  [ "$#" -eq 1 ] || die "usage: backup-delete <backupId>"
+  [ "$#" -eq 1 ] || [ "$#" -eq 2 ] || die "usage: backup-delete <backupId> [force]"
   valid_backup_id "$1" || die "invalid backup id"
+  [ "$#" -eq 1 ] || [ "$2" = force ] || die "usage: backup-delete <backupId> [force]"
+  if [ -e "$OPS_DIR/holds/$1" ] && [ "${2:-}" != force ]; then die "not_uploaded: the backup is not off-site yet"; fi
   [ -f "$BK_DIR/$1.tar.age" ] || [ -f "$BK_DIR/$1.meta.json" ] || die "backup $1 is not on this server"
   [ ! -e "$OPS_DIR/pins/$1" ] || die "backup $1 is in use by a running verify or restore"
   local count newest_verified="" m id
@@ -832,10 +842,30 @@ op_backup_delete() {
     if [ -e "$OPS_DIR/verified/$id" ]; then newest_verified="$id"; break; fi
   done
   [ "$newest_verified" != "$1" ] || die "last_verified_backup: this is the newest verified backup; verify another one first"
-  rm -f -- "$BK_DIR/$1.tar.age" "$BK_DIR/$1.meta.json" "$OPS_DIR/verified/$1"
+  rm -f -- "$BK_DIR/$1.tar.age" "$BK_DIR/$1.meta.json" "$OPS_DIR/verified/$1" "$OPS_DIR/holds/$1"
   note_removed "$1" deleted
   op_backup_index >/dev/null
   say "deleted $1"
+}
+
+# Off-site hold (ADR-64): a held backup is never pruned and is deleted only with "force".
+op_backup_hold() {
+  [ "$#" -eq 2 ] || die "usage: backup-hold <backupId> <hold|release>"
+  valid_backup_id "$1" || die "invalid backup id"
+  case "$2" in
+    hold) install -d -m 0750 "$OPS_DIR/holds"; [ "$(id -u)" -ne 0 ] || chown root:root "$OPS_DIR/holds"; : > "$OPS_DIR/holds/$1"; say "held $1" ;;
+    release) rm -f -- "$OPS_DIR/holds/$1"; say "released $1" ;;
+    *) die "usage: backup-hold <backupId> <hold|release>" ;;
+  esac
+}
+
+op_backup_offsite_policy() {
+  [ "$#" -eq 1 ] || die "usage: backup-offsite-policy <on|off>"
+  case "$1" in
+    on) install -d -m 0700 -o root -g root "$BK_ETC"; printf 'on\n' > "$BK_ETC/offsite.hold"; chmod 0600 "$BK_ETC/offsite.hold"; say "off-site hold policy on" ;;
+    off) rm -f -- "$BK_ETC/offsite.hold"; rm -f -- "$OPS_DIR"/holds/bk-* 2>/dev/null || true; say "off-site hold policy off" ;;
+    *) die "usage: backup-offsite-policy <on|off>" ;;
+  esac
 }
 
 op_backup_fetch() {
@@ -957,9 +987,10 @@ op_backup_create() {
   js='const c = new Mongo(process.env.BZ_MURI); const d = c.getDB(process.env.BZ_DB); print(JSON.stringify({size: Number(d.stats().dataSize), mig: d.getCollection("schema_migrations").find({}, {_id: 1}).sort({_id: 1}).toArray().map(x => x._id)}));'
   out="$(mongo_js "$uri" "$db" "$js" 2>/dev/null | tail -1)" || out=""
   if jq -e . >/dev/null 2>&1 <<<"$out"; then dbsize="$(jq -r '.size' <<<"$out")"; migs="$(jq -c '.mig' <<<"$out")"; else bk_fail "the database could not be read (check MongoDB)"; fi
-  local est=$((dbsize)) cfgdu recdu=0
+  local est=$((dbsize)) cfgdu recdu=0 prdu=0
   cfgdu="$(du -sb "$BZ_ETC/master.key" "$AST_DIR" "$AST_KEEP" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
   est=$((est + cfgdu))
+  [ ! -d "$PROMPTS_DIR" ] || { prdu="$(du -sb "$PROMPTS_DIR" 2>/dev/null | cut -f1)"; prdu="${prdu:-0}"; est=$((est + prdu)); }
   if [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ]; then recdu="$(du -sb /var/spool/asterisk/recording | cut -f1)"; est=$((est + recdu)); fi
   local avail total need
   avail="$(df -B1 --output=avail "$BK_DIR" | tail -1 | tr -d ' ')"; total="$(df -B1 --output=size "$BK_DIR" | tail -1 | tr -d ' ')"
@@ -989,6 +1020,13 @@ op_backup_create() {
     reclist="$BK_WORK/recordings.list"
     ( cd / && find var/spool/asterisk/recording -maxdepth 1 -type f -name '*.wav' -print0 ) > "$reclist"
   fi
+  # Prompt audio (content-addressed .sln16): listed one regular file at a time like the recordings.
+  local prlist="$BK_WORK/prompts.list" nprompts=0
+  : > "$prlist"
+  if [ -d "$PROMPTS_DIR" ]; then
+    ( cd / && find var/lib/betazen-prompts -mindepth 2 -maxdepth 2 -type f -regextype posix-extended -regex '.*/[0-9a-f]{2}/[0-9a-f]{64}\.sln16' -print0 ) > "$prlist"
+    nprompts="$(tr -cd '\0' < "$prlist" | wc -c)"
+  fi
   local nconf=3 nast=0 nrec=0
   [ -f "$BZ_ETC/domain.env" ] && nconf=4
   [ -d "$AST_DIR" ] && nast=$(( $(find "$AST_DIR" -type f | wc -l) + $( [ -d "$AST_KEEP" ] && find "$AST_KEEP" -type f | wc -l || echo 0) ))
@@ -1000,14 +1038,14 @@ op_backup_create() {
   recjson="$(grep '^# type=' "$BK_ETC/recipients.txt" | sed -E 's/^# type=([a-z_]+) fp=([0-9a-f]+)$/\1 \2/' | jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | {type: .[0], fingerprint: .[1], keyVersion: null})')"
   jq -nc --arg id "$id" --arg kind "$kind" --arg created "$started" --arg fin "$(now_utc)" --arg host "$(hostname)" --arg node "$(sed -n 's/^BETAZEN_NODE_ID=//p' "$BZ_ETC/api.env" | tail -1)" \
     --arg rel "$release" --argjson migs "$migs" --arg db "$db" --arg mode "$(mongo_mode)" --argjson counts "$counts" --argjson dbbytes "$dbbytes" \
-    --argjson nconf "$nconf" --argjson nast "$nast" --argjson nrec "$nrec" --argjson rec "$([ "$rec" = 1 ] && echo true || echo false)" --argjson recbytes "$recdu" --argjson recipients "$recjson" \
+    --argjson nconf "$nconf" --argjson nast "$nast" --argjson nrec "$nrec" --argjson npr "$nprompts" --argjson prbytes "$prdu" --argjson rec "$([ "$rec" = 1 ] && echo true || echo false)" --argjson recbytes "$recdu" --argjson recipients "$recjson" \
     '{v:1, id:$id, kind:$kind, createdAt:$created, finishedAt:$fin, hostname:$host, nodeId:(if $node == "" then "primary-node" else $node end), release:(if $rel == "" then null else $rel end), migrations:$migs,
       db:{name:$db, mode:(if $mode == "" then "local" else $mode end), collections:$counts},
-      components: ([{name:"database", bytes:$dbbytes, files:1}, {name:"config", files:$nconf}, {name:"asterisk", files:$nast}] + (if $rec then [{name:"recordings", files:$nrec, bytes:$recbytes}] else [] end)),
+      components: ([{name:"database", bytes:$dbbytes, files:1}, {name:"config", files:$nconf}, {name:"asterisk", files:$nast}, {name:"prompts", files:$npr, bytes:$prbytes}] + (if $rec then [{name:"recordings", files:$nrec, bytes:$recbytes}] else [] end)),
       recipients:$recipients, encryption:"age-x25519", includeRecordings:$rec}' > "$BK_WORK/manifest.json"
   # One stream: tar -> age (X25519 recipients) -> file. The identity is never needed to create a backup.
   ( set -o pipefail
-    tar --create --file=- --owner=0 --group=0 --numeric-owner -C "$BK_WORK" manifest.json mongo.archive.gz -C / "${paths[@]}" ${reclist:+--null -T "$reclist"} 2> "$BK_WORK/tar.log" \
+    tar --create --file=- --owner=0 --group=0 --numeric-owner -C "$BK_WORK" manifest.json mongo.archive.gz -C / "${paths[@]}" ${reclist:+--null -T "$reclist"} --null -T "$prlist" 2> "$BK_WORK/tar.log" \
       | age "${rargs[@]}" > "$BK_DIR/.$id.tar.age.tmp" 2>> "$BK_WORK/tar.log" ) || bk_fail "packaging failed: $(tail -n 2 "$BK_WORK/tar.log" | tr '\n' ' ' | cut -c1-200)"
   local bytes sha
   bytes="$(stat -c %s "$BK_DIR/.$id.tar.age.tmp")"; sha="$(sha256sum "$BK_DIR/.$id.tar.age.tmp" | cut -d' ' -f1)"
@@ -1016,6 +1054,8 @@ op_backup_create() {
   if [ "$(id -u)" -eq 0 ]; then chown "root:$BZ_GROUP" "$BK_DIR/.$id.tar.age.tmp" "$BK_DIR/.$id.meta.tmp"; fi
   mv -f "$BK_DIR/.$id.tar.age.tmp" "$BK_DIR/$id.tar.age"; mv -f "$BK_DIR/.$id.meta.tmp" "$BK_DIR/$id.meta.json"
   st_step "$id" files ok
+  # Off-site policy: a new backup is held until the API reports it uploaded (never pruned before).
+  if [ -f "$BK_ETC/offsite.hold" ]; then install -d -m 0750 "$OPS_DIR/holds"; : > "$OPS_DIR/holds/$id"; fi
   op_backup_index >/dev/null
   op_backup_prune || true
   st_done "$id" succeeded - "$(jq -nc --argjson bytes "$bytes" --arg sha "$sha" '{bytes: $bytes, sha256: $sha}')"
@@ -1173,6 +1213,24 @@ restore_scopes() { # <archive> <identity> <scopes csv> <workdir> <cfg>
           done < <(find "$work/var/spool/asterisk/recording" -maxdepth 1 -type f -print0)
         else
           echo "WARNING: the backup holds no recordings; the recordings scope was skipped" >&2
+        fi
+        ;;
+      prompts)
+        if [ -d "$work/var/lib/betazen-prompts" ]; then
+          local pf pbn pdir psha
+          while IFS= read -r -d '' pf; do
+            pbn="$(basename "$pf")"; pdir="$(basename "$(dirname "$pf")")"
+            [[ "$pf" =~ /[0-9a-f]{2}/[0-9a-f]{64}\.sln16$ ]] || continue
+            psha="${pbn%.sln16}"
+            [ "${psha:0:2}" = "$pdir" ] || continue
+            # The file name is the SHA-256 of its bytes (PromptStore); a file that does not match is not restored.
+            [ "$(sha256sum < "$pf" | cut -d' ' -f1)" = "$psha" ] || { echo "WARNING: prompt $psha does not match its hash; skipped" >&2; continue; }
+            [ -e "$PROMPTS_DIR/$pdir/$pbn" ] && continue
+            install -d -o betazen-api -g asterisk -m 2750 "$PROMPTS_DIR" "$PROMPTS_DIR/$pdir"
+            install -o betazen-api -g asterisk -m 0640 "$pf" "$PROMPTS_DIR/$pdir/$pbn"
+          done < <(find "$work/var/lib/betazen-prompts" -mindepth 2 -maxdepth 2 -type f -print0)
+        else
+          echo "WARNING: the backup holds no prompts; the prompts scope was skipped" >&2
         fi
         ;;
       master_key)
@@ -1662,22 +1720,23 @@ turn_valid_ipv4() {
   for o in $1; do [ "$o" -le 255 ] || return 1; done
 }
 
-# Relay port range: 1024-65535, 100..16384 ports, clear of the RTP range and every service port of this server.
+# Relay port range: 1024-65535, 100..16384 ports, clear of the RTP range in force (default 10000-20000, optional 3rd and 4th
+# argument) and every service port of this server (Phase 13: also the ws-auth listener 3002 and the metrics listener 9464).
 valid_turn_range() {
-  local a b p
-  [[ "${1:-}" =~ ^[0-9]{4,5}$ && "${2:-}" =~ ^[0-9]{4,5}$ ]] || return 1
-  a=$((10#$1)); b=$((10#$2))
+  local a b p rs="${3:-10000}" re="${4:-20000}"
+  [[ "${1:-}" =~ ^[0-9]{4,5}$ && "${2:-}" =~ ^[0-9]{4,5}$ && "$rs" =~ ^[0-9]{4,5}$ && "$re" =~ ^[0-9]{4,5}$ ]] || return 1
+  a=$((10#$1)); b=$((10#$2)); rs=$((10#$rs)); re=$((10#$re))
   if [ "$a" -lt 1024 ] || [ "$b" -gt 65535 ] || [ $((b - a)) -lt 99 ] || [ $((b - a)) -gt 16383 ]; then return 1; fi
-  if [ "$a" -le 20000 ] && [ "$b" -ge 10000 ]; then return 1; fi
-  for p in 3478 5349 5060 8088 3000 3001 27017 6379; do
+  if [ "$a" -le "$re" ] && [ "$b" -ge "$rs" ]; then return 1; fi
+  for p in 3478 5349 5060 8088 3000 3001 3002 9464 27017 6379; do
     if [ "$p" -ge "$a" ] && [ "$p" -le "$b" ]; then return 1; fi
   done
   return 0
 }
 
-# render_turnserver_conf <public-ipv4> <secret> <realm> <relay-min> <relay-max> <tls yes|no>
+# render_turnserver_conf <public-ipv4> <secret> <realm> <relay-min> <relay-max> <tls yes|no> [<user-quota> <max-kbps> <capacity-mbps>]
 render_turnserver_conf() {
-  local pub="$1" secret="$2" realm="$3" rmin="$4" rmax="$5" tls="$6"
+  local pub="$1" secret="$2" realm="$3" rmin="$4" rmax="$5" tls="$6" uq="${7:-4}" kbps="${8:-64}" cap="${9:-100}"
   cat <<EOF
 # Managed by BetaZen SIP Controller (bz-helper turn-apply). Do not edit: changes are overwritten.
 listening-ip=$pub
@@ -1701,9 +1760,11 @@ no-dtls
 no-tlsv1
 no-tlsv1_1
 stale-nonce=600
-user-quota=4
+user-quota=$uq
 total-quota=$((rmax - rmin + 1))
-max-bps=64000
+# coturn takes bytes per second here: kbit/s * 125 and Mbit/s * 125000.
+max-bps=$((kbps * 125))
+bps-capacity=$((cap * 125000))
 max-allocate-lifetime=3600
 channel-lifetime=600
 permission-lifetime=300
@@ -1731,8 +1792,10 @@ simple-log
 EOF
 }
 
-# render_turn_nft <public-ipv4> <relay-min> <relay-max>
+# render_turn_nft <public-ipv4> <relay-min> <relay-max> [<rtp-start> <rtp-end>]
+# Relayed media may only reach Asterisk's RTP range in force; a per-relay-port packet-rate meter drops floods (ADR-61).
 render_turn_nft() {
+  local rs="${4:-10000}" re="${5:-20000}"
   cat <<EOF
 #!/usr/sbin/nft -f
 # Managed by BetaZen SIP Controller (bz-helper turn-apply)
@@ -1742,7 +1805,8 @@ table inet betazen_turn {
   chain output {
     type filter hook output priority filter; policy accept;
     # Relayed media (source = a relay port) may only go to Asterisk RTP on this host.
-    meta skuid "turnserver" udp sport $2-$3 ip daddr $1 udp dport 10000-20000 accept
+    meta skuid "turnserver" udp sport $2-$3 ip daddr $1 udp dport $rs-$re meter bz_turn_pps { udp sport limit rate over 400/second burst 200 packets } drop
+    meta skuid "turnserver" udp sport $2-$3 ip daddr $1 udp dport $rs-$re accept
     meta skuid "turnserver" udp sport $2-$3 drop
     meta skuid "turnserver" tcp sport $2-$3 drop
   }
@@ -1830,13 +1894,35 @@ turn_put() { # <content file> <dest> <owner:group> <mode>
   cat "$1" > "$tmp"; chown "$3" "$tmp"; chmod "$4" "$tmp"; mv -f "$tmp" "$2"
 }
 
+# The RTP range in force: RTP_START/RTP_END of runtime.env (written by the installer next to rtp.conf), else rtp.conf, else 10000-20000.
+turn_rtp_range() { # <var-start> <var-end>
+  local s e f=/etc/asterisk/rtp.conf
+  s="$(renv_get RTP_START)"; e="$(renv_get RTP_END)"
+  if ! { [[ "$s" =~ ^[0-9]{4,5}$ && "$e" =~ ^[0-9]{4,5}$ ]] && [ "$((10#$s))" -ge 1024 ] && [ "$((10#$e))" -le 65535 ] && [ "$((10#$s))" -lt "$((10#$e))" ] && [ $((10#$e - 10#$s)) -ge 1000 ]; }; then
+    s=""; e=""
+    if [ -f "$f" ]; then
+      s="$(sed -n 's/^[[:space:]]*rtpstart[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$f" | tail -1)"
+      e="$(sed -n 's/^[[:space:]]*rtpend[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$f" | tail -1)"
+    fi
+    if ! { [[ "$s" =~ ^[0-9]{4,5}$ && "$e" =~ ^[0-9]{4,5}$ ]] && [ "$((10#$s))" -ge 1024 ] && [ "$((10#$e))" -le 65535 ] && [ "$((10#$s))" -lt "$((10#$e))" ] && [ $((10#$e - 10#$s)) -ge 1000 ]; }; then s=10000; e=20000; fi
+  fi
+  printf -v "$1" '%s' "$((10#$s))"; printf -v "$2" '%s' "$((10#$e))"
+}
+
 op_turn_apply() {
-  [ "$#" -eq 3 ] || die "usage: turn-apply <enabled|disabled> <relay-min> <relay-max>"
-  local mode="$1" rmin="$2" rmax="$3"
+  [ "$#" -eq 3 ] || [ "$#" -eq 6 ] || die "usage: turn-apply <enabled|disabled> <relay-min> <relay-max> [<user-quota> <max-kbps> <capacity-mbps>]"
+  local mode="$1" rmin="$2" rmax="$3" uq=4 kbps=64 cap=100
+  if [ "$#" -eq 6 ]; then
+    [[ "$4" =~ ^[1-8]$ ]] || die "user-quota must be 1-8"
+    [[ "$5" =~ ^[0-9]{2,3}$ ]] && [ "$((10#$5))" -ge 32 ] && [ "$((10#$5))" -le 512 ] || die "max-kbps must be 32-512"
+    [[ "$6" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$6))" -ge 1 ] && [ "$((10#$6))" -le 10000 ] || die "capacity-mbps must be 1-10000"
+    uq=$4; kbps=$((10#$5)); cap=$((10#$6))
+  fi
   [ "$mode" = enabled ] || [ "$mode" = disabled ] || die "mode must be enabled or disabled"
-  valid_turn_range "$rmin" "$rmax" || die "invalid relay port range (1024-65535, 100-16384 ports, not overlapping 10000-20000 or this server's service ports)"
-  rmin=$((10#$rmin)); rmax=$((10#$rmax))
   [ -f "$RUNTIME_ENV" ] || die "$RUNTIME_ENV missing: re-run the installer"
+  local rtp_s rtp_e; turn_rtp_range rtp_s rtp_e
+  valid_turn_range "$rmin" "$rmax" "$rtp_s" "$rtp_e" || die "invalid relay port range (1024-65535, 100-16384 ports, not overlapping the RTP range $rtp_s-$rtp_e or this server's service ports)"
+  rmin=$((10#$rmin)); rmax=$((10#$rmax))
 
   if [ "$mode" = disabled ]; then
     if systemctl cat coturn >/dev/null 2>&1; then systemctl disable --now coturn >/dev/null 2>&1 || true; fi
@@ -1864,8 +1950,8 @@ op_turn_apply() {
   # shellcheck disable=SC2064
   trap "rm -rf -- '${stage:?}'" EXIT
   install -d -m 0700 "$stage/prev" "$TURN_PREV"
-  render_turnserver_conf "$pub" "$secret" "$realm" "$rmin" "$rmax" "$tls" > "$stage/turnserver.conf"
-  render_turn_nft "$pub" "$rmin" "$rmax" > "$stage/turn-egress.nft"
+  render_turnserver_conf "$pub" "$secret" "$realm" "$rmin" "$rmax" "$tls" "$uq" "$kbps" "$cap" > "$stage/turnserver.conf"
+  render_turn_nft "$pub" "$rmin" "$rmax" "$rtp_s" "$rtp_e" > "$stage/turn-egress.nft"
   render_turn_egress_unit > "$stage/egress.service"
   render_turn_dropin > "$stage/dropin.conf"
   unset secret
@@ -1961,6 +2047,120 @@ op_turn_status() {
   ufw status numbered 2>/dev/null | grep -E "#[[:space:]]*$TURN_TAG[[:space:]]*\$" | sed 's/^/  /' || true
 }
 
+# ---------------------------------------------------------------------- SIP guard: fail2ban on the Asterisk security log (ADR-62)
+# One jail, betazen-asterisk, bans an address after repeated failed SIP authentication or ACL hits. Only the SIP ports are banned
+# (the admin panel stays reachable). Loopback is always ignored, so WebSocket clients (nginx connects from 127.0.0.2) are never
+# banned here; they are covered by single-use tickets and the ws-auth lockout. Trunk addresses are in ignoreip (passed on stdin).
+SIPGUARD_JAIL=/etc/fail2ban/jail.d/betazen-sip.local
+SIPGUARD_NAME=betazen-asterisk
+
+# --- BEGIN sipguard renderers (extracted by the local self-test; keep free of root-only code)
+# render_sip_jail <maxretry> <findtime-min> <bantime-min> [<ignore entry>...]
+render_sip_jail() {
+  local mr="$1" ft="$2" bt="$3"; shift 3
+  cat <<EOF
+# Managed by BetaZen SIP Controller (bz-helper sipguard-apply)
+[betazen-asterisk]
+enabled   = true
+filter    = asterisk
+logpath   = /var/log/asterisk/security.log
+backend   = auto
+port      = 5060,5061
+protocol  = udp,tcp
+banaction = nftables[type=multiport]
+maxretry  = $mr
+findtime  = ${ft}m
+bantime   = ${bt}m
+ignoreip  = 127.0.0.1/8 ::1${*:+ $*}
+EOF
+}
+
+# IPv4 address to a number, and CIDR membership (no output; return status).
+sipguard_ip_int() {
+  local a b c d IFS=.
+  read -r a b c d <<<"$1"
+  echo $(( (a << 24) | (b << 16) | (c << 8) | d ))
+}
+sipguard_ip_in() { # <ip> <cidr-or-ip>
+  local ip="$1" net="${2%%/*}" bits=32 i n mask
+  [[ "$2" == */* ]] && bits="${2#*/}"
+  i="$(sipguard_ip_int "$ip")"; n="$(sipguard_ip_int "$net")"
+  mask=$(( bits == 0 ? 0 : (0xffffffff << (32 - bits)) & 0xffffffff ))
+  [ $(( i & mask )) -eq $(( n & mask )) ]
+}
+# --- END sipguard renderers
+
+sipguard_ignore_entries() { # prints the ignoreip entries of the live jail, one per line (loopback excluded)
+  [ -f "$SIPGUARD_JAIL" ] || return 0
+  sed -n 's/^ignoreip[[:space:]]*=[[:space:]]*//p' "$SIPGUARD_JAIL" | tr ' ' '\n' | grep -vE '^(127\.0\.0\.1/8|::1|)$' || true
+}
+
+op_sipguard_apply() {
+  [ "$#" -eq 3 ] || die "usage: sipguard-apply <maxretry 3-50> <findtime-min 1-1440> <bantime-min 5-10080>   (ignore list on stdin, one address or CIDR per line)"
+  [[ "$1" =~ ^[0-9]{1,2}$ ]] && [ "$((10#$1))" -ge 3 ] && [ "$((10#$1))" -le 50 ] || die "maxretry must be 3-50"
+  [[ "$2" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$2))" -ge 1 ] && [ "$((10#$2))" -le 1440 ] || die "findtime must be 1-1440 minutes"
+  [[ "$3" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$3))" -ge 5 ] && [ "$((10#$3))" -le 10080 ] || die "bantime must be 5-10080 minutes"
+  command -v fail2ban-client >/dev/null || die "fail2ban is not installed: re-run the installer"
+  local mr=$((10#$1)) ft=$((10#$2)) bt=$((10#$3)) line count=0
+  local -a ign=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line//[[:space:]]/}"
+    [ -n "$line" ] || continue
+    case "$line" in 127.*|::1) continue ;; esac
+    valid_cidr "$line" || die "invalid ignore entry"
+    count=$((count + 1)); [ "$count" -le 200 ] || die "at most 200 ignore entries"
+    ign+=("$line")
+  done
+  install -d -m 0755 -o root -g root "$(dirname "$SIPGUARD_JAIL")"
+  install -d -m 0700 -o root -g root "$AST_STATE"
+  local stage prev=""; stage="$(mktemp "$SIPGUARD_JAIL.XXXXXX")"
+  render_sip_jail "$mr" "$ft" "$bt" "${ign[@]}" > "$stage"
+  chmod 0644 "$stage"
+  if [ -f "$SIPGUARD_JAIL" ]; then prev="$(mktemp "$AST_STATE/sipguard-prev.XXXXXX")"; cp -a "$SIPGUARD_JAIL" "$prev"; fi
+  mv -f "$stage" "$SIPGUARD_JAIL"
+  if fail2ban-client -t >/dev/null 2>&1 && fail2ban-client reload >/dev/null 2>&1 && fail2ban-client status "$SIPGUARD_NAME" >/dev/null 2>&1; then
+    [ -z "$prev" ] || rm -f "$prev"
+    say "jail $SIPGUARD_NAME active: $mr failures in $ft min = ban for $bt min; ${#ign[@]} ignore entries plus loopback"
+    return 0
+  fi
+  echo "ERROR: fail2ban rejected the jail: restoring the previous file" >&2
+  if [ -n "$prev" ]; then mv -f "$prev" "$SIPGUARD_JAIL"; else rm -f "$SIPGUARD_JAIL"; fi
+  fail2ban-client reload >/dev/null 2>&1 || true
+  die "sipguard-apply failed; the previous jail configuration was restored"
+}
+
+op_sipguard_status() {
+  [ "$#" -eq 0 ] || die "usage: sipguard-status"
+  command -v fail2ban-client >/dev/null || { say "[jail] off"; say "[failed] 0"; say "[banned]"; return 0; }
+  local out; out="$(fail2ban-client status "$SIPGUARD_NAME" 2>/dev/null)" || { say "[jail] off"; say "[failed] 0"; say "[banned]"; return 0; }
+  say "[jail] on"
+  say "[failed] $(sed -n 's/.*Currently failed:[[:space:]]*\([0-9]*\).*/\1/p' <<<"$out" | head -1)"
+  local ips; ips="$(sed -n 's/.*Banned IP list:[[:space:]]*//p' <<<"$out" | head -1 | tr -s ' ' '\n' | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | head -n 1000 | tr '\n' ' ' || true)"
+  say "[banned] ${ips% }"
+}
+
+op_sipguard_ban() {
+  [ "$#" -eq 2 ] || die "usage: sipguard-ban <ban|unban> <ipv4>"
+  local action="$1" ip="$2" e
+  [ "$action" = ban ] || [ "$action" = unban ] || die "action must be ban or unban"
+  valid_cidr "$ip" && [[ "$ip" != */* ]] || die "invalid IPv4 address"
+  case "$ip" in 127.*|0.*|255.255.255.255) die "this address cannot be banned" ;; esac
+  command -v fail2ban-client >/dev/null || die "fail2ban is not installed: re-run the installer"
+  fail2ban-client status "$SIPGUARD_NAME" >/dev/null 2>&1 || die "the jail $SIPGUARD_NAME is not active: apply the ban settings first"
+  if [ "$action" = ban ]; then
+    while IFS= read -r e; do
+      [ -n "$e" ] || continue
+      case "$e" in *:*) continue ;; esac # an IPv6 ignore entry can never contain an IPv4 ban target
+      if sipguard_ip_in "$ip" "$e"; then die "this address is in the ignore list (a carrier or an owner network) and cannot be banned"; fi
+    done < <(sipguard_ignore_entries)
+    fail2ban-client set "$SIPGUARD_NAME" banip "$ip" >/dev/null || die "ban failed"
+    say "banned $ip"
+  else
+    fail2ban-client set "$SIPGUARD_NAME" unbanip "$ip" >/dev/null 2>&1 || die "unban failed (the address is not banned)"
+    say "unbanned $ip"
+  fi
+}
+
 op="${1:-}"; [ "$#" -gt 0 ] && shift
 case "$op" in
   tls-issue) op_tls_issue "$@" ;;
@@ -1972,6 +2172,9 @@ case "$op" in
   firewall-sip) op_firewall_sip "$@" ;;
   turn-apply) op_turn_apply "$@" ;;
   turn-status) op_turn_status "$@" ;;
+  sipguard-apply) op_sipguard_apply "$@" ;;
+  sipguard-status) op_sipguard_status "$@" ;;
+  sipguard-ban) op_sipguard_ban "$@" ;;
   backup-configure) op_backup_configure "$@" ;;
   backup-start) op_backup_start "$@" ;;
   backup-create) op_backup_create "$@" ;;
@@ -1982,6 +2185,8 @@ case "$op" in
   backup-delete) op_backup_delete "$@" ;;
   backup-fetch) op_backup_fetch "$@" ;;
   backup-index) op_backup_index "$@" ;;
+  backup-hold) op_backup_hold "$@" ;;
+  backup-offsite-policy) op_backup_offsite_policy "$@" ;;
   update-configure) op_update_configure "$@" ;;
   update-inbox-scan) op_update_inbox_scan "$@" ;;
   update-stage) op_update_stage "$@" ;;

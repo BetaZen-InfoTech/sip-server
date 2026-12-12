@@ -1,7 +1,7 @@
 import { createSign } from 'node:crypto';
 import { connect, type ClientHttp2Session } from 'node:http2';
 import type { PushMessage, PushResult } from '../contracts';
-import { payloadFields, type ApnsCredential } from './push-model';
+import { apnsVoipTopic, payloadFields, type ApnsCredential } from './push-model';
 
 const b64u = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 const JWT_TTL_MS = 50 * 60_000; // Apple: refresh no more than every 20 min and no less than every 60 min
@@ -51,7 +51,9 @@ export class ApnsClient {
     if (msg.type === 'bz.call_cancelled') return { deviceId, ok: false, status: null, error: 'skipped_voip_cancel', tokenInvalid: false };
     const env = target.environment ?? cred.environment;
     const url = env === 'sandbox' ? (this.opts.sandboxUrl ?? 'https://api.development.push.apple.com') : (this.opts.productionUrl ?? 'https://api.push.apple.com');
-    const topic = target.topic ?? `${cred.bundleId}.voip`;
+    // The topic is the app's bundle id + .voip. A stored topic that no longer matches (bundle id changed) is never sent (ADR-65).
+    if (target.topic && target.topic !== apnsVoipTopic(cred.bundleId)) return { deviceId, ok: false, status: null, error: 'topic_mismatch', tokenInvalid: false };
+    const topic = apnsVoipTopic(cred.bundleId);
     const sentAt = this.now().toISOString();
     const fields = payloadFields(msg, sentAt);
     const body = JSON.stringify({ aps: {}, bz: fields });

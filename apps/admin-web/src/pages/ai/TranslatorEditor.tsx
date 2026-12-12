@@ -1,4 +1,5 @@
 import type { TranslatorConfig } from '../../api-voice';
+import { TemplatePicker } from './TemplatePicker';
 import { Field } from '../../ui';
 import { LANG_RE } from '../voice/common';
 import { Check, LangTexts, Num, Pick, Text } from './form';
@@ -110,6 +111,7 @@ export function TranslatorEditor({ config, onChange, data }: { config: Translato
 
       <section className="mb-6">
         <h3 className="mb-2 font-medium">Disclosure and limits</h3>
+        <TemplatePicker value={c.disclosureTemplateId} onChange={(v) => set({ disclosureTemplateId: v })} />
         <LangTexts title="AI disclosure" languages={langs} required value={c.disclosure} onChange={(v) => set({ disclosure: v })} hint="Played to each party in their language when translation starts. It cannot be switched off. Speech is generated when you publish." />
         <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-3">
           <Num label="Longest translated call (seconds)" value={c.limits.maxSessionSec} min={30} max={3600} onChange={(v) => set({ limits: { ...c.limits, maxSessionSec: v ?? 600 } })} />

@@ -5,6 +5,7 @@ import { callRuntimeEnabled, loadConfig } from './config';
 import { assertSchemaCurrent, migrate } from './database/migrator';
 import { createAdminApp } from './http/admin-app';
 import { createPublicApp } from './public-api/public-app';
+import { startWsAuthServer } from './security/ws-auth-server';
 
 /**
  * Controller API process. Both listeners are loopback only; Nginx terminates TLS and is the only
@@ -30,6 +31,9 @@ async function bootstrap() {
   const pub = await createPublicApp(ctx);
   await pub.listen(config.PUBLIC_LISTEN_PORT, config.PUBLIC_LISTEN_HOST);
   log.log(`application API listening on ${config.PUBLIC_LISTEN_HOST}:${config.PUBLIC_LISTEN_PORT}`);
+  // Phase 13: loopback-only ticket check for nginx auth_request on /rtc/ws (0 = off).
+  const wsAuth = config.BETAZEN_WS_AUTH_PORT === 0 ? null : await startWsAuthServer(ctx.wsTickets, { host: config.BETAZEN_WS_AUTH_HOST, port: config.BETAZEN_WS_AUTH_PORT, log: (m) => log.warn(m) });
+  if (wsAuth) log.log(`WebSocket ticket check listening on ${config.BETAZEN_WS_AUTH_HOST}:${wsAuth.port}`);
   // Phase 8: WebSocket stream on the public listener, webhook delivery worker, usage flush, originate sweeper.
   ctx.events.stream.attach(pub.getHttpServer());
   ctx.events.worker.start();
@@ -46,12 +50,19 @@ async function bootstrap() {
     ctx.ai.start();
     ctx.cdr.start();
     ctx.recordings.startSweeper();
+    ctx.spendWatcher.start(); // Phase 13
+    void ctx.fraud.warm().catch(() => undefined);
     log.log('call runtime started (Stasis application bz-calls)');
   } else {
     log.log('call runtime is off (BETAZEN_CALL_RUNTIME=off)');
   }
 
+  ctx.orphans.start(); // Phase 13: flags and disables, never deletes
   const shutdown = async () => {
+    ctx.orphans.stop();
+    ctx.spendWatcher.stop();
+    await ctx.fraud.flush().catch(() => undefined);
+    await wsAuth?.close().catch(() => undefined);
     // Reverse order of start: stream, worker (waits for in-flight deliveries), usage flush, sweepers.
     await ctx.events.stream.close().catch(() => undefined);
     await ctx.events.worker.stop().catch(() => undefined);

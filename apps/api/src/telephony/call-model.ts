@@ -16,7 +16,7 @@ export const RECORDING_PROMPT_SOUND = 'custom/bz-recording-notice';
 // ---------------------------------------------------------------------------- API types
 
 export type CallState = 'created' | 'routing' | 'ringing' | 'answered' | 'active' | 'held' | 'transferring' | 'conference' | 'completed' | 'failed' | 'canceled';
-export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out';
+export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out' | 'fraud_blocked' | 'spend_cap' | 'app_disabled';
 export interface CallLegView {
   id: string;
   role: 'caller' | 'callee' | 'participant' | 'transfer_target';
@@ -547,7 +547,9 @@ export type CallErrorCode =
   | 'outbound_blocked' // 409
   | 'recording_disabled' // 409
   | 'mode_conflict' // 409 (Phase 10: the call is run by an IVR, an AI agent or the translator)
-  | 'media_unavailable'; // 503 (Phase 10)
+  | 'media_unavailable' // 503 (Phase 10)
+  | 'fraud_blocked' // 403 (Phase 13: destination class, CPS or concurrency refused by fraud protection)
+  | 'spend_cap_reached'; // 403 (Phase 13)
 
 export class CallError extends Error {
   override readonly name = 'CallError';
@@ -573,4 +575,6 @@ export const CALL_ERROR_STATUS: Record<CallErrorCode, number> = {
   recording_disabled: 409,
   mode_conflict: 409,
   media_unavailable: 503,
+  fraud_blocked: 403,
+  spend_cap_reached: 403,
 };

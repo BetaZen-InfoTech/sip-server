@@ -56,10 +56,20 @@ export const OP_SCHEMAS = {
    * rules (WebRTC media relay). The secret and the public address are read by the helper from runtime.env, never sent.
    */
   'rtc.apply': z
-    .object({ enabled: z.boolean(), relayMin: z.number().int(), relayMax: z.number().int() })
+    .object({
+      enabled: z.boolean(),
+      relayMin: z.number().int(),
+      relayMax: z.number().int(),
+      // Phase 13 (ADR-61): coturn limits; all three or none (none keeps the previous defaults 4 / 64 / 100).
+      userQuota: z.number().int().min(1).max(8).optional(),
+      maxKbps: z.number().int().min(32).max(512).optional(),
+      capacityMbps: z.number().int().min(1).max(10_000).optional(),
+    })
     .strict()
     .superRefine((v, ctx) => {
       if (!validTurnRange(v.relayMin, v.relayMax)) ctx.addIssue({ code: 'custom', path: ['relayMin'], message: 'relay ports: 1024-65535, 100-16384 ports, not overlapping the RTP range 10000-20000 or a service port of this server' });
+      const given = [v.userQuota, v.maxKbps, v.capacityMbps].filter((x) => x !== undefined).length;
+      if (given !== 0 && given !== 3) ctx.addIssue({ code: 'custom', path: ['userQuota'], message: 'userQuota, maxKbps and capacityMbps are given together or not at all' });
     }),
   /** coturn state, listeners, relay range, TLS and egress rules; read-only. */
   'rtc.status': z.object({}).strict(),
@@ -70,8 +80,8 @@ export const OP_SCHEMAS = {
   'backup.configure': z.object({ keepLast: z.number().int().min(1).max(90), keepDays: z.number().int().min(1).max(365), schedule: z.string().regex(HHMM_OR_OFF), includeRecordings: z.boolean() }).strict(),
   'backup.start': z.object({ kind: z.enum(['manual', 'pre_upgrade', 'pre_restore']), backupId: z.string().regex(BACKUP_ID), includeRecordings: z.boolean() }).strict(),
   'backup.verify': z.object({ backupId: z.string().regex(BACKUP_ID), runId: z.string().regex(RUN_ID) }).strict(),
-  'backup.restore': z.object({ backupId: z.string().regex(BACKUP_ID), runId: z.string().regex(RUN_ID), scope: z.array(z.enum(['database', 'asterisk', 'recordings', 'master_key'])).min(1).max(4) }).strict(),
-  'backup.delete': z.object({ backupId: z.string().regex(BACKUP_ID) }).strict(),
+  'backup.restore': z.object({ backupId: z.string().regex(BACKUP_ID), runId: z.string().regex(RUN_ID), scope: z.array(z.enum(['database', 'asterisk', 'recordings', 'prompts', 'master_key'])).min(1).max(5) }).strict(),
+  'backup.delete': z.object({ backupId: z.string().regex(BACKUP_ID), force: z.boolean().optional() }).strict(),
   'backup.fetch': z.object({ backupId: z.string().regex(BACKUP_ID), bytes: z.number().int().min(1).max(1_073_741_824 * 64), sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
   'backup.index': z.object({}).strict(),
   'update.configure': z.object({ baseUrl: z.string().regex(HTTPS_URL).nullable(), channel: z.enum(['stable', 'beta']) }).strict(),
@@ -80,14 +90,24 @@ export const OP_SCHEMAS = {
   'update.apply': z.object({ version: z.string().regex(VERSION), runId: z.string().regex(RUN_ID) }).strict(),
   'update.rollback': z.object({ runId: z.string().regex(RUN_ID), releaseDir: z.string().regex(RELEASE_DIR), mode: z.enum(['code', 'restore']), backupId: z.string().regex(BACKUP_ID).nullable() }).strict(),
   'releases.index': z.object({}).strict(),
+  /** Phase 13 (ADR-64): a held backup is never pruned or deleted before it is off-site. */
+  'backup.hold': z.object({ backupId: z.string().regex(BACKUP_ID), action: z.enum(['hold', 'release']) }).strict(),
+  'backup.offsite_policy': z.object({ enabled: z.boolean() }).strict(),
   /** Re-installs a kept Asterisk revision through the same validate/install/verify path as asterisk.apply. */
   'asterisk.rollback': z.object({ revision: z.number().int().min(1).max(999_999_999) }).strict(),
   /** Read-only firewall summary written to the ops status directory. */
   'firewall.status': z.object({}).strict(),
+  /**
+   * Phase 13 (ADR-62): the fail2ban jail on the Asterisk security log. The ignore list (carrier addresses and owner networks)
+   * travels as the payload; the helper validates every entry again and never bans loopback.
+   */
+  'sipguard.apply': z.object({ maxRetry: z.number().int().min(3).max(50), findTimeMin: z.number().int().min(1).max(1440), banTimeMin: z.number().int().min(5).max(10_080) }).strict(),
+  'sipguard.status': z.object({}).strict(),
+  'sipguard.ban': z.object({ action: z.enum(['ban', 'unban']), ip: z.string().refine((v) => isIPv4(v), 'IPv4 address') }).strict(),
 } as const;
 
 /** Ports of this server's own services the TURN relay range must never cover (mirrors bz-helper valid_turn_range). */
-const TURN_RESERVED_PORTS = [3478, 5349, 5060, 8088, 3000, 3001, 27017, 6379];
+const TURN_RESERVED_PORTS = [3478, 5349, 5060, 8088, 3000, 3001, 3002, 9464, 27017, 6379];
 export function validTurnRange(min: number, max: number): boolean {
   if (!Number.isInteger(min) || !Number.isInteger(max)) return false;
   if (min < 1024 || max > 65535 || max - min < 99 || max - min > 16383) return false;
@@ -110,6 +130,7 @@ export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>
       meta: z.record(z.string(), z.unknown()),
     })
     .strict(),
+  'sipguard.apply': z.object({ ignore: z.array(z.string().refine(isCidr, 'IPv4 address or CIDR')).max(200) }).strict(),
   'update.rollback': z.object({ identities: z.array(z.string().regex(AGE_IDENTITY)).max(2) }).strict(),
 };
 
@@ -171,7 +192,7 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       return [{ argv: ['asterisk-status'] }];
     case 'rtc.apply': {
       const p = OP_SCHEMAS['rtc.apply'].parse(raw);
-      return [{ argv: ['turn-apply', p.enabled ? 'enabled' : 'disabled', String(p.relayMin), String(p.relayMax)] }];
+      return [{ argv: ['turn-apply', p.enabled ? 'enabled' : 'disabled', String(p.relayMin), String(p.relayMax), ...(p.userQuota !== undefined ? [String(p.userQuota), String(p.maxKbps), String(p.capacityMbps)] : [])] }];
     }
     case 'rtc.status':
       OP_SCHEMAS['rtc.status'].parse(raw);
@@ -197,7 +218,10 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       return [{ argv: ['backup-restore-start', p.backupId, p.runId, [...new Set(p.scope)].join(',')], stdin: `${body.restoreIdentity}\n${body.serverIdentity}\n` }];
     }
     case 'backup.delete':
-      return [{ argv: ['backup-delete', OP_SCHEMAS['backup.delete'].parse(raw).backupId] }];
+    {
+      const p = OP_SCHEMAS['backup.delete'].parse(raw);
+      return [{ argv: ['backup-delete', p.backupId, ...(p.force ? ['force'] : [])] }];
+    }
     case 'backup.fetch': {
       const p = OP_SCHEMAS['backup.fetch'].parse(raw);
       const body = PAYLOAD_SCHEMAS['backup.fetch']!.parse(payload);
@@ -231,11 +255,29 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
     case 'releases.index':
       OP_SCHEMAS['releases.index'].parse(raw);
       return [{ argv: ['releases-index'] }];
+    case 'backup.hold': {
+      const p = OP_SCHEMAS['backup.hold'].parse(raw);
+      return [{ argv: ['backup-hold', p.backupId, p.action] }];
+    }
+    case 'backup.offsite_policy':
+      return [{ argv: ['backup-offsite-policy', OP_SCHEMAS['backup.offsite_policy'].parse(raw).enabled ? 'on' : 'off'] }];
     case 'asterisk.rollback':
       return [{ argv: ['asterisk-rollback', String(OP_SCHEMAS['asterisk.rollback'].parse(raw).revision)] }];
     case 'firewall.status':
       OP_SCHEMAS['firewall.status'].parse(raw);
       return [{ argv: ['firewall-status'] }];
+    case 'sipguard.apply': {
+      const p = OP_SCHEMAS['sipguard.apply'].parse(raw);
+      const body = PAYLOAD_SCHEMAS['sipguard.apply']!.parse(payload ?? { ignore: [] }) as { ignore: string[] };
+      return [{ argv: ['sipguard-apply', String(p.maxRetry), String(p.findTimeMin), String(p.banTimeMin)], stdin: body.ignore.length ? `${[...new Set(body.ignore)].join('\n')}\n` : '\n' }];
+    }
+    case 'sipguard.status':
+      OP_SCHEMAS['sipguard.status'].parse(raw);
+      return [{ argv: ['sipguard-status'] }];
+    case 'sipguard.ban': {
+      const p = OP_SCHEMAS['sipguard.ban'].parse(raw);
+      return [{ argv: ['sipguard-ban', p.action, p.ip] }];
+    }
   }
 }
 

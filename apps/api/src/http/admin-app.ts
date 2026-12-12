@@ -13,6 +13,7 @@ import { BackupsController } from './backups.controller';
 import { ComplianceController } from './compliance.controller';
 import { RecoveryController } from './recovery.controller';
 import { UpdatesController } from './updates.controller';
+import { AiHardeningController } from './ai-hardening.controller';
 import { EmailController } from './email.controller';
 import { MonitoringController } from './monitoring.controller';
 import { AuthController } from './auth.controller';
@@ -21,6 +22,8 @@ import { EventsController } from './events.controller';
 import { OperationsController } from './operations.controller';
 import { RingAdminController } from './ring.controller';
 import { RtcAdminController, PushAdminController } from './rtc.controller';
+import { RtcHardeningController } from './rtc-hardening.controller';
+import { SecurityController } from './security.controller';
 import { SipController } from './sip.controller';
 import { TenancyController } from './tenancy.controller';
 import { AiController, AppAiPolicyController, CallAiController } from './ai.controller'; // Phase 10
@@ -46,7 +49,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController, AiHardeningController, RtcHardeningController, SecurityController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }

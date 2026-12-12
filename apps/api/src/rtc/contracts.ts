@@ -27,7 +27,7 @@ export interface RtcProvider {
   /** false when TURN is not installed, NAT-unsupported, or disabled by the owner. */
   enabled(): Promise<boolean>;
   /** Throws RtcError(503, 'webrtc_unavailable') when !enabled(). */
-  issue(subject: IceSubject): Promise<IceGrant>;
+  issue(subject: IceSubject, ctx?: { appId: string | null }): Promise<IceGrant>;
   /** null when no public address or hostname is known. */
   wss(): Promise<WssInfo | null>;
 }

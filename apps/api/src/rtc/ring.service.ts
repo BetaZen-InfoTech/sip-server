@@ -54,6 +54,13 @@ export interface MediaSession {
   iceServers: IceGrant['iceServers'];
   iceTransportPolicy: 'all' | 'relay';
   credentialsExpireAt: string;
+  /** Phase 13: single-use WebSocket ticket; connect to `wsTicket.url`. Absent when WebRTC is not available. */
+  wsTicket?: { ticket: string; url: string; expiresAt: string; ttlSeconds: number };
+}
+
+/** Issues WebSocket tickets (WsTicketService). */
+export interface RingTicketIssuer {
+  issue(sub: { kind: 'voice_account'; appId: string; voiceAccountId: string }, o: { boundIp: string | null }): Promise<{ ticket: string; url: string; expiresAt: string; ttlSeconds: number }>;
 }
 
 /**
@@ -76,6 +83,11 @@ export class RingService implements RingCoordinator {
       log?: (level: 'warn' | 'error', msg: string) => void;
     },
   ) {}
+
+  private tickets: RingTicketIssuer | null = null;
+  useTickets(t: RingTicketIssuer): void {
+    this.tickets = t;
+  }
 
   private rings() {
     return this.deps.store.col<RingSessionDoc>('ring_sessions');
@@ -348,7 +360,7 @@ export class RingService implements RingCoordinator {
     let wss: Awaited<ReturnType<RtcProvider['wss']>> = null;
     try {
       if (await rtc.enabled()) {
-        grant = await rtc.issue({ kind: 'voice_account', id: va._id });
+        grant = await rtc.issue({ kind: 'voice_account', id: va._id }, { appId: app._id });
         wss = await rtc.wss();
       }
     } catch (err) {
@@ -357,6 +369,14 @@ export class RingService implements RingCoordinator {
       wss = null;
     }
     const domain = wss?.domain ?? (await tenancy.connectionDetails()).domain ?? '';
+    let wsTicket: MediaSession['wsTicket'];
+    if (wss && this.tickets) {
+      try {
+        wsTicket = await this.tickets.issue({ kind: 'voice_account', appId: app._id, voiceAccountId: va._id }, { boundIp: null });
+      } catch (err) {
+        if (!(err instanceof RtcError)) throw err; // the ticket policy refused: the device sees no ticket and the connection is refused, never silently allowed
+      }
+    }
     return {
       callId,
       state,
@@ -365,6 +385,7 @@ export class RingService implements RingCoordinator {
       iceServers: grant?.iceServers ?? [],
       iceTransportPolicy: grant?.iceTransportPolicy ?? 'all',
       credentialsExpireAt: grant?.expiresAt ?? joinExpiresAt.toISOString(),
+      ...(wsTicket ? { wsTicket } : {}),
     };
   }
 

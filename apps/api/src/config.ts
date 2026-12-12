@@ -48,6 +48,9 @@ const schema = z.object({
   BETAZEN_OPS_STATUS_DIR: z.string().default('/var/lib/betazen-ops'),
   BETAZEN_BACKUPS_DIR: z.string().default('/var/lib/betazen-backups'),
   BETAZEN_RELEASE_KEY_FILE: z.string().default('/etc/betazen-sip/release-signing.pub'),
+  /** Phase 13: loopback listener nginx's auth_request asks before a WebRTC WebSocket upgrade (0 = off). */
+  BETAZEN_WS_AUTH_HOST: z.string().default('127.0.0.1'),
+  BETAZEN_WS_AUTH_PORT: z.coerce.number().int().min(0).max(65535).default(3002),
   /** Cookies carry the Secure flag and the __Host- prefix unless explicitly disabled (local HTTP dev only). */
   COOKIE_SECURE: z
     .enum(['true', 'false'])
@@ -80,7 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (cfg.NODE_ENV === 'production') {
     // Both listeners sit behind Nginx (and the VPN restriction): never reachable on a public interface.
-    for (const [name, host] of [['ADMIN_LISTEN_HOST', cfg.ADMIN_LISTEN_HOST], ['PUBLIC_LISTEN_HOST', cfg.PUBLIC_LISTEN_HOST]] as const) {
+    for (const [name, host] of [['ADMIN_LISTEN_HOST', cfg.ADMIN_LISTEN_HOST], ['PUBLIC_LISTEN_HOST', cfg.PUBLIC_LISTEN_HOST], ['BETAZEN_WS_AUTH_HOST', cfg.BETAZEN_WS_AUTH_HOST]] as const) {
       if (!/^(127\.\d+\.\d+\.\d+|::1|\[::1\]|localhost)$/i.test(host)) throw new Error(`${name} must be a loopback address in production (found a non-loopback value)`);
     }
     if (cfg.MONGODB_URI) assertSafeMongoUri(cfg.MONGODB_URI);

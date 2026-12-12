@@ -1,11 +1,14 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import type { AppContext } from '../app-context';
-import { PassphraseInput, RecipientInput, StartBackupInput } from '../ops/backup.service';
+import { DeleteBackupInput, PassphraseInput, RecipientInput, StartBackupInput } from '../ops/backup.service';
+import { z } from 'zod';
 import { ApiError, metaOf, type AppRequest } from './http-support';
 import { OwnerSessionGuard, RequireStepUp } from './owner-session.guard';
 import { PageQuery, jobOut, opsGuard } from './ops-support';
 import { APP_CONTEXT } from './tokens';
+
+const FetchInput = z.object({ acceptUnauthenticated: z.boolean().optional(), confirm: z.string().max(100).optional() }).strict();
 
 /** Backups, off-site copies, restore drills and restores (blueprint: backup and recovery). Route order matters: fixed paths before `:id`. */
 @Controller()
@@ -112,8 +115,9 @@ export class BackupsController {
   @Post('backups/offsite/:id/fetch')
   @HttpCode(202)
   @RequireStepUp()
-  async fetch(@Param('id') id: string, @Req() req: AppRequest) {
-    const r = await opsGuard(this.ops.offsite.fetch(id, ...this.actor(req)));
+  async fetch(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const p = FetchInput.parse(body ?? {});
+    const r = await opsGuard(this.ops.offsite.fetch(id, ...this.actor(req), { acceptUnauthenticated: p.acceptUnauthenticated, confirm: p.confirm, stepUpFresh: this.ctx.auth.isStepUpFresh(req.ownerSession!) }));
     return { job: jobOut(r.job) };
   }
 
@@ -127,9 +131,9 @@ export class BackupsController {
   @Delete('backups/:id')
   @HttpCode(202)
   @RequireStepUp()
-  async remove(@Param('id') id: string, @Body() body: { confirm?: unknown } | undefined, @Req() req: AppRequest) {
-    const confirm = typeof body?.confirm === 'string' ? body.confirm : '';
-    const r = await opsGuard(this.ops.backups.delete(id, confirm, ...this.actor(req)));
+  async remove(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const p = DeleteBackupInput.partial({ confirm: true }).parse(body ?? {});
+    const r = await opsGuard(this.ops.backups.delete(id, p.confirm ?? '', ...this.actor(req), { force: p.force === true }));
     return { job: jobOut(r.job) };
   }
 

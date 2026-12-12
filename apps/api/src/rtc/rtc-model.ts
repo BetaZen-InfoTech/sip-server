@@ -17,9 +17,19 @@ export const RtcSettingsInput = z
   .strict();
 
 export const RtcApplyInput = z
-  .object({ enabled: z.boolean(), relayMin: z.number().int(), relayMax: z.number().int() })
+  .object({
+    enabled: z.boolean(),
+    relayMin: z.number().int(),
+    relayMax: z.number().int(),
+    // Phase 13 (ADR-61): coturn limits, all three or none (none = the saved quotas are used).
+    userQuota: z.number().int().min(1).max(8).optional(),
+    maxKbps: z.number().int().min(32).max(512).optional(),
+    capacityMbps: z.number().int().min(1).max(10_000).optional(),
+  })
   .strict()
   .superRefine((v, ctx) => {
+    const given = [v.userQuota, v.maxKbps, v.capacityMbps].filter((x) => x !== undefined).length;
+    if (given !== 0 && given !== 3) ctx.addIssue({ code: 'custom', path: ['userQuota'], message: 'userQuota, maxKbps and capacityMbps are given together or not at all' });
     if (!validTurnRange(v.relayMin, v.relayMax)) {
       ctx.addIssue({ code: 'custom', path: ['relayMin'], message: 'relay ports: 1024-65535, 100-16384 ports, not overlapping the RTP range 10000-20000 or a service port of this server' });
     }

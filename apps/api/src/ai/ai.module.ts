@@ -1,6 +1,7 @@
 import type { Actor, AiAgentSpec, ManagedOriginateSpec, ModeHandler, TranslationSpec } from '../voice/contracts';
 import type { RequestMeta } from '../jobs/job.service';
 import { AgentService } from './agent.service';
+import { DisclosureService } from './disclosure.service';
 import type { AiModule, AiModuleDeps, AiOutboundHook, Pcm16, ResolvedAgent, TtsRequest } from './contracts';
 import { aiCol } from './db';
 import { AiError } from './errors';
@@ -31,6 +32,10 @@ export interface AiModuleImpl extends AiModule {
   transcripts: TranscriptService;
   jobs: AiJobsService;
   media: MediaHost;
+  /** Phase 13: owner-approved AI disclosure templates (ADR-65). */
+  disclosure: DisclosureService;
+  /** Phase 13: provider circuits that are open now. */
+  circuits(): ReturnType<ProviderService['openCircuits']>;
   modes: { aiAgent: AiAgentMode; translation: TranslationMode } & AiModule['modes'];
   selfTest(actor: string): Promise<MediaSelfTestResult>;
   overview(runtimeConnected: boolean): Promise<AiOverviewView>;
@@ -71,8 +76,12 @@ export function createAiModule(deps: AiModuleDeps): AiModuleImpl {
   const transcripts = new TranscriptService(store, audit, now);
   const agents = new AgentService(store, audit, providers, deps.prompts, now);
   const media = new MediaHost({ inline: deps.options?.media?.inline, log });
+  const disclosure = new DisclosureService(store, audit, now);
+  agents.useDisclosure(disclosure);
+  // The worker reports every provider stage outcome; the shared breaker (ADR-65) decides at the next session start.
+  media.setProviderHandler((m) => (m.ok ? providers.noteSuccess(m.providerId, m.capability) : providers.noteFailure(m.providerId, m.capability)));
   const jobs = new AiJobsService(store, settings, providers, transcripts, runtime, now, log, deps.options?.jobs?.pollMs);
-  const modeDeps = { store, audit, now, settings, providers, agents, usage, policies, transcripts, media, voiceHost: deps.voiceHost, prompts: deps.prompts, runtime, testing, log };
+  const modeDeps = { store, audit, now, settings, providers, agents, disclosure, usage, policies, transcripts, media, voiceHost: deps.voiceHost, prompts: deps.prompts, runtime, testing, log };
   const aiAgent = new AiAgentMode(modeDeps);
   const translation = new TranslationMode(modeDeps);
   let lastSelfTest = 0;
@@ -157,7 +166,8 @@ export function createAiModule(deps: AiModuleDeps): AiModuleImpl {
   };
 
   return {
-    settings, providers, agents, policies, usage, transcripts, jobs, media,
+    settings, providers, agents, policies, usage, transcripts, jobs, media, disclosure,
+    circuits: () => providers.openCircuits(),
     modes: { aiAgent, translation } as AiModuleImpl['modes'],
     synthesize,
     resolveAgent,

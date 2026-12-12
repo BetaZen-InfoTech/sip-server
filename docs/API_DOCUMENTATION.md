@@ -353,3 +353,32 @@ Every billing query is filtered by the calling application; cost, margin and tru
 New error code `destination_opted_out` (HTTP 403): `POST /v1/calls` refuses a destination on the opt-out list.
 
 The owner-facing routes of Phase 12 live under `/admin/v1`: `monitoring/*`, `alerts/*`, `email/smtp`, `billing/*`, `backups/*`, `restore-runs/*`, `updates/*`, `recovery/*`, `compliance/*`. They need the owner session; routes that change settings, keys, cards, statements, restores, upgrades or opt-outs additionally need a fresh MFA verification, and destructive ones a typed confirmation phrase.
+
+## Phase 13 additions: WebSocket tickets, fraud protection
+
+WebSocket access to SIP signalling (`/rtc/ws`) now needs a single-use ticket. The check runs in nginx before the connection reaches Asterisk; a connection without a valid ticket gets 401, a locked address or a disabled subject gets 403.
+
+| Route | Scope | Idempotent | Purpose |
+|---|---|---|---|
+| `POST /v1/webrtc/ws-ticket` `{ voiceAccountId }` | `webrtc:session` | no | Returns `WsTicket { ticket, url, expiresAt, ttlSeconds }`. Connect to `url` (it already carries `?bzt=<ticket>`). Valid once, for about 60 seconds (owner setting 30 to 300). 60 per minute per voice account |
+| `POST /v1/webrtc/session` | `webrtc:session` | no | Response gains `wsTicket` (same shape). `sip.wssUrl` alone is refused by the server |
+| `POST /v1/calls/:id/answer`, `/rejoin` | `calls:control` | no | `MediaSession` gains an optional `wsTicket` for the join connection; `rejoin` returns a fresh one |
+
+The same ticket check applies to every client: request a new ticket for every connection attempt, never reuse one, never log it. Reconnect logic must not retry the old URL.
+
+New error codes on `POST /v1/calls`: `fraud_blocked` (403, the destination is a blocked or non-allowed country, or the endpoint exceeded its calls per second or concurrent calls), `spend_cap_reached` (403, a daily spend cap is used up or the call cannot be priced while a cap is set; a cap is not a rate limit, so retry only after the UTC day rolls over or the owner raises the cap). `POST /v1/webrtc/session` answers 429 `rate_limited` with `Retry-After` when an hourly TURN credential quota (per application, per voice account) is used up. Calls ended by policy carry the end reasons `fraud_blocked`, `spend_cap` and `app_disabled`.
+
+Owner routes (`/admin/v1`, owner session; every change needs step-up and is audited):
+
+| Route | Purpose |
+|---|---|
+| `POST /rtc/ws-ticket` `{ endpointId }` | Ticket for an owner endpoint (bound to the requesting address), 30 per minute |
+| `GET`/`PUT /rtc/ws-ticket/settings` | Mode (`enforce`, or `monitor` for a limited time while old apps are updated), lifetime, hourly caps |
+| `GET`/`PUT /rtc/quotas` | TURN credential quotas and the relay limits applied to coturn; `PUT` returns `{ settings, jobId }` |
+| `POST /rtc/ice-servers` | Response gains `wsTicket` |
+| `GET /security/sip` | Overview of fraud refusals, bans, orphans, suspended endpoints, WebSocket refusals |
+| `GET`/`PUT /security/fraud-policy` | Home country, international mode and allow list, blocked prefixes, default limits, spend caps. 422 `spend_needs_cost_card` when a cap is set but a trunk has no cost rate card |
+| `GET /security/fraud-limits`, `PUT`/`DELETE /security/fraud-limits/:key` | Overrides per `endpoint:<name>`, `app:<id>`, `trunk:<name>` |
+| `GET /security/fraud-events`, `GET /security/spend` | Refusals (paged, filtered) and today's spend against the caps |
+| `GET`/`POST /security/bans`, `DELETE /security/bans/:ip`, `GET`/`PUT /security/ban-settings` | Address bans and fail2ban rules (privileged jobs) |
+| `GET /security/orphans`, `POST /security/orphans/sweep`, `DELETE /security/orphans/:endpointId` `{ confirm: "DELETE ORPHAN" }` | Orphan endpoints; deleting needs the typed phrase and step-up |

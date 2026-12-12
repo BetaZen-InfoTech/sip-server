@@ -7,6 +7,7 @@ import { isDuplicateKey, type Store } from '../database/mongo';
 import type { JobDoc, JobService, RequestMeta } from '../jobs/job.service';
 import type { AuditLog } from '../security/audit-log';
 import type { SecretVault } from '../security/secret-vault';
+import { fraudPolicyOf } from '../security/security-model';
 import { SETTING_APPLIED_RUNTIME_MODE, SETTING_RUNTIME_MODE } from './call-model';
 import { renderAsterisk, passwordMd5, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
 import { DidInput, EndpointInput, NUMBER_FORMATS, OPERATORS, SipClientNetworks, TrunkInput, TrunkPassword, type Codec, type NumberFormat, type OperatorId } from './sip-model';
@@ -42,6 +43,10 @@ export interface EndpointDoc {
   app_id?: string | null;
   /** WebRTC endpoint (webrtc = yes in PJSIP); missing = false. */
   webrtc?: boolean;
+  /** Phase 13 (ADR-63): why an endpoint was switched off by the system (its application is disabled, or it is an orphan). */
+  suspended_by?: 'app_disabled' | 'orphan' | null;
+  suspended_at?: Date | null;
+  orphan?: { detected_at: Date; reason: 'app_missing' | 'account_missing' } | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -417,6 +422,24 @@ export class SipService {
     await this.log(actor.id, meta, { action: 'sip.endpoint.updated', targetType: 'sip_endpoint', targetId: id, details: { username: cur.username, changed: ['enabled'] } }, 'success', actor.type);
   }
 
+  /**
+   * Phase 13 (ADR-63): switches application endpoints off (their application was disabled) or back on, through the one place that
+   * writes the endpoint, so the pending-configuration logic sees it. Returns how many endpoints changed.
+   */
+  async setEndpointsSuspended(ids: string[], suspended: boolean, actor: { id: string; type: 'owner' | 'system' }, meta: RequestMeta = {}, by: 'app_disabled' | 'orphan' = 'app_disabled'): Promise<number> {
+    if (!ids.length) return 0;
+    const now = this.now();
+    const filter = suspended ? { _id: { $in: ids }, enabled: true } : { _id: { $in: ids }, suspended_by: by };
+    const rows = await this.endpoints().find(filter).toArray();
+    if (!rows.length) return 0;
+    const set = suspended ? { enabled: false, suspended_by: by, suspended_at: now, updated_at: now } : { enabled: true, updated_at: now };
+    await this.endpoints().updateMany({ _id: { $in: rows.map((r) => r._id) } }, suspended ? { $set: set } : { $set: set, $unset: { suspended_by: '', suspended_at: '' } });
+    for (const r of rows) {
+      await this.log(actor.id, meta, { action: suspended ? 'sip.endpoint.suspended' : 'sip.endpoint.restored', targetType: 'sip_endpoint', targetId: r._id, details: { username: r.username, by } }, 'success', actor.type === 'system' ? 'system' : 'owner');
+    }
+    return rows.length;
+  }
+
   async deleteEndpoint(id: string, actorId: string, meta: RequestMeta = {}, opts: { allowAppOwned?: boolean } = {}) {
     const cur = await this.endpoints().findOne({ _id: id });
     if (!cur) throw new SipError('not_found', 'endpoint not found');
@@ -626,6 +649,7 @@ export class SipService {
 
     // A DID the owner took out of service is no longer presented as caller ID either.
     const didEnabled = new Map(dids.map((d) => [d._id, d.enabled]));
+    const fraudCfg = await this.fraudRenderConfig();
     const endpoints: RenderEndpoint[] = [];
     for (const e of enabledEps) {
       const pw = await this.vault.getById(e.secret_id);
@@ -640,7 +664,7 @@ export class SipService {
         passwordMd5: passwordMd5(e.username, pw),
         webrtc: e.webrtc === true,
         // A disabled trunk (or no caller ID) means no outbound calling, never a half-configured route.
-        outbound: trunk && e.outbound_did && didEnabled.get(e.outbound_did) !== false ? { trunkName: trunk.name, callerE164: e.outbound_did, allowedPrefixes: e.allowed_prefixes } : null,
+        outbound: trunk && e.outbound_did && didEnabled.get(e.outbound_did) !== false ? { trunkName: trunk.name, callerE164: e.outbound_did, allowedPrefixes: e.allowed_prefixes, maxConcurrent: fraudCfg.maxConcurrentOf(e.username) } : null,
       });
     }
 
@@ -675,7 +699,18 @@ export class SipService {
     const mode = (await this.settings().findOne({ _id: 'calls.runtime_mode' }))?.value;
     const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
     const join = callRuntime === 'controlled' && enabledEps.some((e) => !!e.app_id);
-    return { revision, endpoints, trunks, callRuntime, join };
+    return { revision, endpoints, trunks, callRuntime, join, fraud: { blockedPrefixes: fraudCfg.blockedPrefixes } };
+  }
+
+  /** Phase 13 (ADR-62): what the dialplan needs from the fraud policy: blocked prefixes and the per-endpoint concurrency limit (direct mode). */
+  private async fraudRenderConfig(): Promise<{ blockedPrefixes: string[]; maxConcurrentOf: (username: string) => number }> {
+    const [policyRow, limits] = await Promise.all([
+      this.settings().findOne({ _id: 'fraud.policy' }),
+      this.store.col<{ _id: string; max_concurrent: number | null }>('fraud_limits').find({ kind: 'endpoint' } as never, { limit: 5000 }).toArray().catch(() => []),
+    ]);
+    const policy = fraudPolicyOf(policyRow?.value);
+    const byName = new Map(limits.map((l) => [l._id.slice('endpoint:'.length), l.max_concurrent]));
+    return { blockedPrefixes: policy.blockedPrefixes, maxConcurrentOf: (u) => byName.get(u) ?? policy.endpointDefaults.maxConcurrent };
   }
 
   /** Enabled trunks' signalling networks and IPv4 hosts, plus the owner's client networks. */

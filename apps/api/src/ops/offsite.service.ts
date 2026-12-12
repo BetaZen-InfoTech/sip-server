@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { backoffMs } from '../events/backoff';
 import { jobGuard, SETTING_OFFSITE, type BackupService } from './backup.service';
+import { verifyBackupMac } from './backup-mac';
 import {
   BACKUP_ID_RE,
   OpsError,
@@ -137,6 +138,7 @@ export class OffsiteService {
     await putSetting(this.d.store, SETTING_OFFSITE, value, actorId, this.d.now());
     // Backups that were waiting with "disabled" now go to the queue.
     await this.rows().updateMany({ state: 'local_ok', 'offsite.state': 'disabled' }, { $set: { 'offsite.state': 'pending', 'offsite.attempts': 0, 'offsite.error': null, updated_at: this.d.now() } });
+    await this.setPolicy(true, actorId, meta);
     await this.d.audit.append({
       actorType: 'owner',
       actorId,
@@ -156,6 +158,8 @@ export class OffsiteService {
     await this.d.vault.delete(VAULT_AKID);
     await this.d.vault.delete(VAULT_SECRET);
     await this.rows().updateMany({ 'offsite.state': { $in: ['pending', 'failed', 'uploading'] } }, { $set: { 'offsite.state': 'disabled', 'offsite.error': null, updated_at: this.d.now() } });
+    await this.rows().updateMany({ 'offsite.hold': true }, { $set: { 'offsite.hold': false } });
+    await this.setPolicy(false, actorId, meta);
     await this.d.audit.append({ actorType: 'owner', actorId, action: 'backup.offsite.deleted', targetType: 'setting', targetId: SETTING_OFFSITE, result: 'success', ip: meta.ip, requestId: meta.requestId });
   }
 
@@ -199,6 +203,7 @@ export class OffsiteService {
         .find({ state: 'local_ok', 'offsite.state': { $in: ['pending', 'failed'] }, 'offsite.attempts': { $lt: MAX_ATTEMPTS } }, { sort: { started_at: 1 }, limit: 10 })
         .toArray();
       for (const r of rows) if (this.due(r)) await this.upload(r);
+      await this.syncHolds().catch((err) => this.d.log('warn', `off-site hold sync failed: ${shortError(err)}`));
       await this.retention().catch((err) => this.d.log('warn', `off-site retention failed: ${shortError(err)}`));
     } catch (err) {
       this.d.log('warn', `off-site upload loop failed: ${shortError(err)}`);
@@ -221,6 +226,7 @@ export class OffsiteService {
       const head = await s3.head(k);
       if (!head || head.bytes !== r.bytes || (head.sha256 !== null && head.sha256 !== r.sha256)) throw new Error('the uploaded object does not match (size or sha256)');
       await this.rows().updateOne({ _id: r._id }, { $set: { 'offsite.state': 'uploaded', 'offsite.key': k, 'offsite.at': this.d.now(), 'offsite.error': null, updated_at: this.d.now() } });
+      await this.releaseHold(r._id);
     } catch (err) {
       const msg = err instanceof OpsError ? err.message : err instanceof S3Error || err instanceof SafeRequestError ? shortError(err, 200) : shortError(err, 200);
       await this.rows().updateOne({ _id: r._id }, { $set: { 'offsite.state': 'failed', 'offsite.at': this.d.now(), 'offsite.error': msg, updated_at: this.d.now() } });
@@ -231,7 +237,7 @@ export class OffsiteService {
   private async sidecar(r: BackupJobDoc): Promise<BackupMeta> {
     const index = await this.backups.status.backupsIndex();
     const m = index.find((x) => x.id === r._id);
-    if (m) return m;
+    if (m) return { ...m, ...(r.mac ? { mac: r.mac } : {}) };
     return {
       v: 1,
       id: r._id,
@@ -245,6 +251,7 @@ export class OffsiteService {
       encryption: 'age-x25519',
       bytes: r.bytes ?? 0,
       sha256: r.sha256 ?? '',
+      ...(r.mac ? { mac: r.mac } : {}),
     };
   }
 
@@ -294,7 +301,7 @@ export class OffsiteService {
     return { items: out };
   }
 
-  async fetch(id: string, actorId: string, meta: RequestMeta) {
+  async fetch(id: string, actorId: string, meta: RequestMeta, opts: { acceptUnauthenticated?: boolean; confirm?: string; stepUpFresh?: boolean } = {}) {
     if (!BACKUP_ID_RE.test(id)) throw new OpsError(404, 'not_found', 'backup not found');
     const { s3, cfg } = await this.client();
     const local = await this.rows().findOne({ _id: id });
@@ -315,11 +322,22 @@ export class OffsiteService {
     if (metaDoc.id !== id || metaDoc.v !== 1 || typeof metaDoc.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(metaDoc.sha256) || !Number.isInteger(metaDoc.bytes) || metaDoc.bytes < 1) {
       throw new OpsError(422, 'manifest_invalid', 'the remote sidecar does not describe this backup');
     }
+    // Phase 13 (ADR-64): the sidecar must carry a valid MAC made with this server's keyring; anything else is an explicit owner decision.
+    const authentic = verifyBackupMac(this.backups.macKey(), metaDoc);
+    if (!authentic) {
+      if (opts.acceptUnauthenticated !== true) {
+        throw new OpsError(409, 'archive_unauthenticated', 'the remote sidecar has no valid authenticity MAC for this server (it was made elsewhere or altered). For disaster recovery on a new server, accept it explicitly.');
+      }
+      if (opts.confirm !== 'IMPORT UNAUTHENTICATED') throw new OpsError(422, 'confirmation_mismatch', 'type IMPORT UNAUTHENTICATED to confirm');
+      if (opts.stepUpFresh === false) throw new OpsError(403, 'step_up_required', 'confirm your identity again to continue');
+    }
     if (!cfg.allowPrivateEndpoint) await resolveSafe(new URL(cfg.endpoint).hostname, false).catch(() => {
       throw new OpsError(422, 'validation_failed', 'the storage endpoint resolves to a private address');
     });
     const [akid, secret] = await Promise.all([this.d.vault.getByName(VAULT_AKID), this.d.vault.getByName(VAULT_SECRET)]);
     const url = s3.target(this.key(cfg, `${id}.tar.age`)).url;
+    // The verdict is recorded BEFORE the archive can land on disk: a failed write aborts the fetch, so an archive never exists without its marker.
+    await this.backups.recordImport(id, authentic ? 'verified' : 'unverified', actorId);
     let job;
     try {
       job = await this.d.jobs.start('backup.fetch', { backupId: id, bytes: metaDoc.bytes, sha256: metaDoc.sha256 }, actorId, meta, {
@@ -332,8 +350,48 @@ export class OffsiteService {
     } catch (err) {
       return jobGuard(err);
     }
-    await this.d.audit.append({ actorType: 'owner', actorId, action: 'backup.offsite.fetched', targetType: 'backup', targetId: id, result: 'success', ip: meta.ip, requestId: meta.requestId, details: { bytes: metaDoc.bytes } });
+    await this.d.audit.append({ actorType: 'owner', actorId, action: authentic ? 'backup.offsite.fetched' : 'backup.offsite.fetched_unauthenticated', targetType: 'backup', targetId: id, result: 'success', ip: meta.ip, requestId: meta.requestId, details: { bytes: metaDoc.bytes, authentic } });
     return { job };
+  }
+
+  // ------------------------------------------------------------------------ holds (ADR-64)
+
+  /** Turns the helper's "hold new backups until off-site" policy on or off and holds what is waiting. Failures retry on the next tick. */
+  private async setPolicy(enabled: boolean, actorId: string, meta: RequestMeta): Promise<void> {
+    try {
+      await this.d.jobs.start('backup.offsite_policy', { enabled }, actorId, meta);
+    } catch (err) {
+      this.d.log('warn', `off-site hold policy could not be applied now (retried by the uploader): ${shortError(err)}`);
+    }
+    if (enabled) void this.syncHolds().catch(() => undefined);
+  }
+
+  private async releaseHold(id: string): Promise<void> {
+    try {
+      await this.d.jobs.start('backup.hold', { backupId: id, action: 'release' }, 'ops', {});
+      await this.rows().updateOne({ _id: id }, { $set: { 'offsite.hold': false, updated_at: this.d.now() } });
+    } catch (err) {
+      this.d.log('warn', `could not release the hold of ${id} yet: ${shortError(err)}`);
+    }
+  }
+
+  /** Holds local backups that are not off-site yet and releases the ones that are (or no longer need it). Idempotent. */
+  async syncHolds(): Promise<void> {
+    const cfg = await this.settings();
+    if (cfg) {
+      const toHold = await this.rows().find({ state: 'local_ok', 'offsite.state': { $in: ['pending', 'failed', 'uploading'] }, 'offsite.hold': { $ne: true } }, { limit: 50 }).toArray();
+      for (const r of toHold) {
+        try {
+          await this.d.jobs.start('backup.hold', { backupId: r._id, action: 'hold' }, 'ops', {});
+          await this.rows().updateOne({ _id: r._id }, { $set: { 'offsite.hold': true, updated_at: this.d.now() } });
+        } catch (err) {
+          this.d.log('warn', `could not hold ${r._id} yet: ${shortError(err)}`);
+          break;
+        }
+      }
+    }
+    const toRelease = await this.rows().find({ 'offsite.hold': true, $or: [{ state: { $ne: 'local_ok' } }, { 'offsite.state': { $in: ['uploaded', 'disabled', 'deleted'] } }] }, { limit: 50 }).toArray();
+    for (const r of toRelease) await this.releaseHold(r._id);
   }
 
   start(everyMs = 5 * 60_000): void {

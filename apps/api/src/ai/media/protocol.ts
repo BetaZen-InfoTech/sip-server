@@ -1,4 +1,4 @@
-import type { ProviderKind } from '../contracts';
+import type { AiCapability, ProviderKind } from '../contracts';
 import type { ChatMessage } from '../providers/types';
 
 /** Messages between the main thread and the media worker (everything here is structured-clone safe; keys travel only in memory). */
@@ -80,4 +80,6 @@ export type WorkerToMain =
   | { t: 'metrics'; key: string; lagMaxMs: number; lagP99Ms: number; underruns: number }
   | { t: 'closed'; key: string; stats: SessionStats }
   | { t: 'state'; key: string; state: 'speaking' | 'listening'; ai: boolean }
+  /** Phase 13 (ADR-65): outcome of a provider stage call (failures always, successes at most every 10 s) for the shared circuit breaker. */
+  | { t: 'provider'; key: string; providerId: string; capability: AiCapability; ok: boolean; code?: string }
   | { t: 'selftest'; key: string; ok: boolean; byteOrder: 'be' | 'le' | null; toneRatio: number; latencyMs: number | null; error?: string };

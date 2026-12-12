@@ -7,6 +7,7 @@ import type { CallRuntime } from '../telephony/call-runtime';
 import type { CdrIngestor } from '../telephony/cdr-ingest';
 import { FINAL_STATES } from '../telephony/call-model';
 import { HostMetricsReader, readDisks, DISK_MOUNTS } from './host-metrics';
+import { hardeningGauges } from './hardening-gauges';
 import { DISK_MOUNT_BY_SLUG } from './prometheus';
 import { MAX_SERIES_POINTS, METRIC_RANGES, sampleId, type MetricRange } from './model';
 import { probeCertExpiry } from './tls-probe';
@@ -35,6 +36,8 @@ export interface CollectorDeps {
   probeTls?: (host: string) => Promise<number | null>;
   services?: () => Promise<Record<string, string>>;
   mounts?: readonly string[];
+  /** Phase 13: sources that live in other modules (late bound; see hardening-gauges.ts). */
+  hardening?: { aiCircuits?: () => number; wsAuth?: () => { denied401: number; denied403: number } };
 }
 
 interface SettingDoc {
@@ -427,6 +430,12 @@ export class MetricsCollector {
           const cur = await setting<{ sessions?: { t?: string | Date | null } }>('billing.cursor');
           const t = cur?.sessions?.t ? new Date(cur.sessions.t) : null;
           if (t && Number.isFinite(t.getTime())) g['billing.lag_s'] = Math.max(0, (now().getTime() - t.getTime()) / 1000);
+        },
+      ],
+      [
+        'hardening',
+        async (g) => {
+          Object.assign(g, await hardeningGauges({ store: d.store, now, aiCircuits: d.hardening?.aiCircuits, wsAuth: d.hardening?.wsAuth }));
         },
       ],
       [

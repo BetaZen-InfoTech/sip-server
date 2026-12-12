@@ -253,6 +253,7 @@ export interface VoiceAgentConfig {
   greeting: string;
   languages: { default: string; supported: string[]; respondInCallerLanguage: boolean };
   disclosure: Record<string, string>;
+  disclosureTemplateId?: string;
   holdText?: Record<string, string>;
   unavailableText?: Record<string, string>;
   limitText?: Record<string, string>;
@@ -272,6 +273,7 @@ export interface TranslatorConfig {
   glossary: { source: string; target: string }[];
   originalAudio: { gainDb: number; duckWhileSpeaking: boolean };
   disclosure: Record<string, string>;
+  disclosureTemplateId?: string;
   limits: { maxSessionSec: number; maxConcurrent: number; daily?: { sessions?: number; audioMinutes?: number; translateChars?: number } };
 }
 
