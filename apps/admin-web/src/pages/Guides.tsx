@@ -6,6 +6,7 @@ import { DomainSetup } from './Domains';
 import { AiIvrGuide } from './guides/AiIvrGuide';
 import { SecurityGuide } from './guides/SecurityGuide'; // Phase 13
 import { isOpsGuide, OPS_GUIDES, OpsGuide } from './guides-ops';
+import { isNetworkGuide, NETWORK_GUIDES, NetworkGuide } from './guides/NetworkGuides';
 
 const GUIDES = [
   { id: 'dns', title: 'Domain & SSL setup' },
@@ -19,6 +20,7 @@ const GUIDES = [
   { id: 'ai', title: 'IVR, AI agents and translation' },
   { id: 'security', title: 'Security and testing' }, // Phase 13
   ...OPS_GUIDES,
+  ...NETWORK_GUIDES,
 ] as const;
 type GuideId = (typeof GUIDES)[number]['id'];
 
@@ -356,6 +358,7 @@ export function Guides() {
           {id === 'ai' && <AiIvrGuide />}
           {id === 'security' && <SecurityGuide />}
           {isOpsGuide(id) && <OpsGuide id={id} />}
+          {isNetworkGuide(id) && <NetworkGuide id={id} />}
 
           {id === 'dns' && (
             <>

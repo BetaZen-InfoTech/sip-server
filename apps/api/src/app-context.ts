@@ -32,6 +32,7 @@ import { createAiModule, type AiModuleImpl } from './ai/ai.module';
 import type { AiModuleOptions } from './ai/contracts';
 import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { createMonitoringModule, type MonitoringModule } from './monitoring';
+import { createNetworkModule, type NetworkDeps, type NetworkModule } from './network';
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
@@ -97,6 +98,8 @@ export interface AppContext {
   meta: MetaModule;
   /** Phase 15: setup wizard, server and SSH, email OTP, WebAuthn, alerts, configuration and diagnostics centers, supervision. */
   p15: Phase15Module;
+  /** Phase 5: network discovery, CIDR planner, staged changes, firewall, admin access, VPN, hardware, RouterOS and downloads. */
+  network: NetworkModule;
   now: () => Date;
 }
 
@@ -159,6 +162,8 @@ export interface AppContextOptions {
   /** Tests: Phase 12 overrides. */
   /** Tests: Phase 15 overrides. */
   phase15?: Phase15Options;
+  /** Tests: Phase 5 overrides (status directory, NAT probe, reconcile timing, infra options). */
+  phase5?: { opsStatusDir?: string; network?: NetworkDeps['options'] };
   phase12?: { alertMailer?: AlertMailer; procRoot?: string; metricsPort?: number; s3?: S3Transport; httpsGet?: HttpsGetFn; opsStatusDir?: string; backupsDir?: string; releaseKeyFile?: string };
 }
 
@@ -274,6 +279,8 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
   const hardeningHooks: NonNullable<Parameters<typeof createMonitoringModule>[0]['hardening']> = { aiCircuits: () => ai.circuits().length };
   const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort, hardening: hardeningHooks });
+  // Phase 5: network, VPN, firewall, hardware and downloads (after ops: they share the ops status directory).
+  const network = createNetworkModule({ store, vault, audit, jobs, keyring, config, domains, sip, now, log: warn, opsStatusDir: opts.phase5?.opsStatusDir ?? config.BETAZEN_OPS_STATUS_DIR, runtimeEnvFile: config.BETAZEN_RUNTIME_ENV_FILE, options: opts.phase5?.network });
   // Phase 15: the email OTP mailer needs the SMTP account that the monitoring module owns, so it is bound here.
   otpMailer.bind(monitoring.smtp);
   const p15 = createPhase15({ config, store, vault, keyring, audit, auth, jobs, domains, sip, calls: runtime, recordings, rtc, apps, events, monitoring, ops, ai, voice, devices, push, otpMailer, now, log: (level, msg) => console.error(`[p15] ${level}: ${msg}`), options: opts.phase15 });
@@ -298,7 +305,7 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const suspension = new AppSuspensionService({ store, audit, now, sip, tickets: wsTickets, runtime, provisioning, log: warn });
   apps.addStatusListener(suspension.onStatus);
   const orphans = new OrphanSweeper({ store, audit, now, sip, provisioning, log: warn });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, network, now };
 }
 
 /** What a successful job changes in the recorded state. */

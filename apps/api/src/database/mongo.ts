@@ -105,6 +105,17 @@ export const COLLECTIONS = [
   'fraud_events',
   'security_bans',
   'ai_disclosure_templates',
+  // 0012: Phase 5 network, VPN, hardware, downloads
+  'network_discoveries',
+  'ip_allocations',
+  'net_changes',
+  'firewall_rules',
+  'vpn_interfaces',
+  'vpn_peers',
+  'hardware_devices',
+  'cable_links',
+  'carrier_handoffs',
+  'generated_artifacts',
   // 0013: setup wizard, server and SSH operations, WebAuthn, security alerts, drift, diagnostics, supervision
   'setup_steps',
   'discovery_snapshots',

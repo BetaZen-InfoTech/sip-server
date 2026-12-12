@@ -461,3 +461,18 @@ Owner session and CSRF header on every mutation. "Confirm" means the call needs 
 | `GET|PUT /supervision/policy`, `GET /supervision/sessions`, `POST /supervision/calls/:callId/start`, `POST /supervision/sessions/:id/mode|stop` | PUT, start, mode | supervision |
 
 New error codes: `step_not_found`, `step_not_deferrable`, `attestation_unknown`, `check_rate_limited`, `unit_not_allowed`, `action_not_allowed`, `active_calls`, `confirmation_mismatch`, `snapshot_missing`, `ssh_key_invalid`, `ssh_key_weak`, `ssh_user_not_allowed`, `ssh_key_exists`, `ssh_last_key`, `ssh_login_not_verified`, `ssh_verification_expired`, `ssh_no_login_yet`, `ssh_hardening_active`, `ssh_run_not_pending`, `ssh_no_new_login`, `ssh_root_lockout`, `smtp_not_configured`, `smtp_not_verified`, `delivery_failed`, `invalid_code`, `too_many_attempts`, `resend_cooldown`, `email_otp_active`, `webauthn_unavailable`, `webauthn_invalid`, `webauthn_challenge_expired`, `webauthn_credential_exists`, `webauthn_limit`, `config_set_unknown`, `drift_not_found`, `reconcile_unsupported`, `revision_not_kept`, `secret_file`, `diagnostics_running`, `rate_limited`, `supervision_disabled`, `supervision_mode_not_allowed`, `supervisor_endpoint_not_allowed`, `endpoint_offline`, `supervision_active`, `supervision_limit`, `notice_prompt_missing`, `app_call_not_allowed`, `mode_conflict`.
+
+## Admin API: network (Phase 5)
+
+Owner-only, under `/admin/v1` (session cookie plus CSRF; step-up where noted). **Not part of `/v1`**: applications have no scope for any of it and `/v1/network/...` does not exist.
+
+| Area | Routes |
+|---|---|
+| Network | `GET /network/overview`, `POST /network/discovery`, `GET /network/discovery/latest`, allocations (`GET/POST/DELETE /network/allocations`), `POST /network/check`, `GET /network/conflicts`, `GET /network/changes[/:id]`, `POST /network/changes/:id/confirm` and `/rollback`, `POST /network/route-lookup`, `POST /network/ping`, `GET/PUT /network/settings`, `GET /network/admin-access`, `POST /network/admin-access/preview` and `/apply` |
+| Firewall | `GET /firewall`, `POST /firewall/inspect`, `GET/POST /firewall/rules`, `PATCH/DELETE /firewall/rules/:id`, `POST /firewall/preview`, `POST /firewall/apply` |
+| VPN | `GET /vpn`, `PUT /vpn/interfaces/:kind`, `POST /vpn/peers`, `PATCH /vpn/peers/:id`, `POST /vpn/peers/:id/rotate` `/revoke` `/diagnose` `/artifacts`, `POST /vpn/apply`, `POST /vpn/status/refresh`, `POST /vpn/sip-probe` |
+| Hardware | `GET /hardware/catalog`, devices, ports, `POST /hardware/devices/:id/interfaces-paste`, cables, `GET /hardware/topology`, `POST /hardware/wiring-diagram` and `/labels`, handoffs with `readiness`, `activate`, `deactivate`, `handoff-sheet` |
+| MikroTik | `GET /mikrotik/devices`, `POST /mikrotik/devices/:id/generate` `/import-report` `/verify`, `GET /mikrotik/devices/:id/configurations`, `PUT/DELETE /mikrotik/devices/:id/api`, `POST /mikrotik/devices/:id/api/test` |
+| Downloads | `GET /artifacts`, `GET /artifacts/:id`, `POST /artifacts/:id/download` (POST on purpose), `DELETE /artifacts/:id`, `POST /artifacts/export-plan`, `/import-plan/preview` and `/apply`, `/netplan-secondary`, `/firewall-diff`, `/diagnostic-report` |
+
+Errors use the usual envelope. Network error codes include `cidr_overlap` (409), `change_pending` (409), `lockout_risk` (422), `protected_port` (422), `managed_elsewhere` (422), `carrier_fields_missing` (409), `carrier_overlap` (409), `routeros_unsupported` (422), `artifact_expired` (410) and `secret_consumed` (410).

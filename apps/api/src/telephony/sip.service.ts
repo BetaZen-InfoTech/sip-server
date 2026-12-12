@@ -9,7 +9,7 @@ import type { AuditLog } from '../security/audit-log';
 import type { SecretVault } from '../security/secret-vault';
 import { fraudPolicyOf } from '../security/security-model';
 import { SETTING_APPLIED_RUNTIME_MODE, SETTING_RUNTIME_MODE } from './call-model';
-import { renderAsterisk, passwordMd5, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
+import { renderAsterisk, passwordMd5, type RenderCarrierTransport, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
 import { DidInput, EndpointInput, NUMBER_FORMATS, OPERATORS, SipClientNetworks, TrunkInput, TrunkPassword, type Codec, type NumberFormat, type OperatorId } from './sip-model';
 import type { MetaSipProfile, MetaTrunkSubdoc } from './meta-sip'; // Phase 11
 
@@ -254,6 +254,13 @@ export class SipService {
   /** Phase 11: Meta trunks are managed by their WhatsApp connection, never through the generic routes. */
   private assertNotMeta(t: { operator: string } | null | undefined) {
     if (t && t.operator === 'meta') throw new SipError('in_use', 'this trunk is managed by its WhatsApp (Meta) connection');
+  }
+
+  private carrierTransportsFn: (() => Promise<RenderCarrierTransport[]>) | null = null;
+
+  /** Phase 5: the network module supplies the carrier transports of active handoffs (empty = none). */
+  useCarrierTransports(fn: () => Promise<RenderCarrierTransport[]>): void {
+    this.carrierTransportsFn = fn;
   }
 
   /** Called after a configuration revision was recorded as applied (also when found out later by reconciliation). */
@@ -721,13 +728,16 @@ export class SipService {
     const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
     const join = callRuntime === 'controlled' && enabledEps.some((e) => !!e.app_id);
     const fraud = { blockedPrefixes: fraudCfg.blockedPrefixes }; // Phase 13
+    // Phase 5: carrier transports of active handoffs (empty = none, the rendered files stay as they were).
+    const carrierTransports = this.carrierTransportsFn ? await this.carrierTransportsFn() : [];
+    const carrier = carrierTransports.length ? { carrierTransports } : {};
     // Phase 11: WhatsApp trunks, only when the Meta module is attached and a Meta trunk exists.
     const mp = this.meta && enabledTrunks.some((t) => t.operator === 'meta') ? await this.meta.renderPart(enabledTrunks, false) : null;
     if (mp) {
       trunks.push(...mp.trunks);
-      return { revision, endpoints, trunks, callRuntime, join, fraud, ...(mp.metaTls ? { metaTls: mp.metaTls } : {}), ...(mp.skipped.length ? { metaSkipped: mp.skipped } : {}) };
+      return { revision, endpoints, trunks, callRuntime, join, fraud, ...carrier, ...(mp.metaTls ? { metaTls: mp.metaTls } : {}), ...(mp.skipped.length ? { metaSkipped: mp.skipped } : {}) };
     }
-    return { revision, endpoints, trunks, callRuntime, join, fraud };
+    return { revision, endpoints, trunks, callRuntime, join, fraud, ...carrier };
   }
 
   /** Phase 13 (ADR-62): what the dialplan needs from the fraud policy: blocked prefixes and the per-endpoint concurrency limit (direct mode). */

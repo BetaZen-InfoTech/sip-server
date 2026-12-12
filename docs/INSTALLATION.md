@@ -241,3 +241,7 @@ Removed: the controller, agent, backup and drift services, the sudoers rule for 
 Kept by default: MongoDB data (the local database is stopped, remote databases are never touched), `/etc/betazen-sip` (the master key is needed to read data and backups), `/var/lib/betazen-sip`, backups, recordings, logs, WireGuard and the SSH hardening file (removing it could turn password login back on).
 
 The installer also gains the stage `s155_setup_ops`: log rotation, a journald size cap, the hourly drift timer and the managed-file baselines. See [runbook: uninstall](runbooks/uninstall.md).
+
+## 12. Phase 5: network stage
+
+New always-run stage `s155_network` (after `s150_ops`): installs `wireguard-tools` if missing, creates `/etc/wireguard` and `/etc/wireguard/bz-keys` (mode 0700) and the network state and status directories, and reports active `wg-quick@wg-bz*` units. It never writes `wg-bz*.conf`, never changes sysctl or forwarding, and never overwrites an existing admin-access snippet. VPN and firewall changes are made from the panel (see [VPN_SETUP.md](VPN_SETUP.md) and [NETWORK_CONFIGURATION.md](NETWORK_CONFIGURATION.md)).

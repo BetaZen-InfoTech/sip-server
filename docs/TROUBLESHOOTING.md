@@ -142,3 +142,27 @@ Each entry: what you see, what it means, what to do. Error codes are the `error.
 | A file shows "drifted" after an upgrade | The installer rewrote it. Accept the new state, or reconcile. |
 | Diagnostics warn about a snapshot | The snapshot is older than 24 hours; refresh it on the Server page. |
 | Documentation page is empty | The panel was built without the documents; rebuild from a full release bundle. |
+
+## Network, VPN and MikroTik
+
+Break-glass when you are locked out (runs on the **VPS**, provider console or SSH):
+
+* Firewall: `sudo ufw disable`, fix the cause, then `sudo ufw enable`.
+* Admin access restriction: `printf '# Managed by BetaZen SIP Controller\n' | sudo tee /etc/nginx/snippets/betazen-admin-access.conf && sudo nginx -t && sudo systemctl reload nginx`
+* VPN: `sudo systemctl stop wg-quick@wg-bzmgmt` (SSH is never routed through WireGuard by this product).
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| VPN peer shows no handshake | Wrong key | Rotate the peer and re-import the file. |
+| No handshake | UDP blocked on the client network | Try a phone hotspot; check the UDP port on the Firewall page. |
+| Handshake works, then silence | NAT without keepalive, or MTU too high | Keepalive 25 s (set by default); set the interface MTU to 1380 and apply. |
+| Handshake works, ping fails | Missing return route or allowed address | Check the peer's allowed addresses and the other side's route. |
+| Planner refuses a range | It overlaps a known network | Read the findings; choose another range. |
+| Office router has no handshake | Wrong VLAN or cable, or the router has no internet | Check link lights, the uplink and the router's default route. |
+| Calls connect but no audio | RTP NAT rule or carrier media network missing | Compare the generated NAT with the handoff readiness list. |
+| "A change rolled back unexpectedly" | You did not confirm in time, or a safety check failed | The banner and the change list name the reason (timer, owner, verify failed). |
+| `change_pending` (409) | Another staged change is waiting | Confirm or roll it back first. |
+| `lockout_risk` or `protected_port` | The change would cut SSH, your own session or a protected port | Adjust the rule or list; the server refuses it on purpose. |
+| Secret download says it was consumed (410) | Private-key files can be taken once | Rotate the peer to get a new file. |
+| RouterOS import error | Port names differ from the catalogue, or RouterOS older than 7.12 | Paste `/interface/print terse` on the Ports tab and regenerate; upgrade RouterOS. |
+| Lost access to the CRS326 after stage 2 | VLAN filtering enabled from the wrong port | Safe Mode reverts; otherwise console or reset button and the pre-betazen backup. |

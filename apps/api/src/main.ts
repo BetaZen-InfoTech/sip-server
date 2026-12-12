@@ -49,6 +49,7 @@ async function bootstrap() {
   ctx.monitoring.start();
   ctx.ops.start();
   ctx.p15.start(); // Phase 15
+  ctx.network.start();
 
   if (callRuntimeEnabled(config)) {
     ctx.calls.start();
@@ -78,6 +79,7 @@ async function bootstrap() {
     await ctx.billing.stop().catch(() => undefined);
     await ctx.p15.stop().catch(() => undefined); // Phase 15
     await ctx.ops.stop().catch(() => undefined);
+    await ctx.network.stop().catch(() => undefined);
     ctx.provisioning.stop();
     await ctx.ai.stop().catch(() => undefined); // Phase 10
     ctx.voice.stop();

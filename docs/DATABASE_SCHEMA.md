@@ -219,3 +219,22 @@ Migration `0013_setup_ops`: idempotent; every collection has a `$jsonSchema` val
 New settings rows: `setup.wizard`, `security.alerts`, `security.alerts.cursor` (starts at the newest audit entry so history is never mailed), `calls.supervision`. Runtime-only rows: `security.email_otp_activation`, `security.email_otp_meta`, `server.reboot`.
 
 Not created, by design: `job_events` (job output is embedded in `privileged_jobs`, ADR-17), `generated_artifacts` (the Downloads Center of the network phase), `runbook_versions` (runbooks are versioned with the release, ADR-75), `configuration_versions` (these are the existing `config_versions`), `release_manifests` and `recovery_checks` (migration 0009).
+
+## Migration 0012_network_hw (Phase 5)
+
+Ten collections, all strict validators, created and altered idempotently (`apps/api/src/database/migration-0012.ts`); seeds use `$setOnInsert` only. The service role needs no change.
+
+| Collection | Holds | Important indexes |
+|---|---|---|
+| `network_discoveries` | classified server network snapshot | `{at:-1}`; TTL 30 days |
+| `ip_allocations` | IPv4 ranges (integer start/end), purpose, source, owner | unique active planned `cidr`; `{state, start, end}` |
+| `net_changes` | staged firewall, WireGuard and admin-access changes with preview, digest and deadline | unique partial `active_lock` (one pending change); TTL of settled changes 180 days |
+| `firewall_rules` | owner firewall rules (desired state) | unique `key` |
+| `vpn_interfaces` | `mgmt` and `office` WireGuard interfaces (no keys) | unique `ifname`, unique `listen_port` |
+| `vpn_peers` | peers (public key, address, state; PSK only as a vault name) | unique live `(interface_id, address)` and live `public_key`; TTL of revoked peers 90 days |
+| `hardware_devices` | devices with embedded ports | unique `label` |
+| `cable_links` | cables | unique multikey `ends` (one cable per port); unique `code` |
+| `carrier_handoffs` | operator handoffs with carrier-supplied fields (all nullable) | unique `label`, partial unique `transport_port` and `local_vlan` |
+| `generated_artifacts` | generated files (content or secret template, sha256, expiry) | TTL `expires_at` |
+
+Seeds: `network.settings`, `network.admin_access` in `server_settings`; the two `vpn_interfaces` documents; the counter `network.alloc` is created on first allocation. Private keys are never stored in MongoDB.

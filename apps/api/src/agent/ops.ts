@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
 import { OP_SCHEMAS_P15, PAYLOAD_SCHEMAS_P15, helperStepsP15, type OpNameP15 } from './ops-p15';
+import { NETWORK_OP_SCHEMAS, NETWORK_PAYLOAD_SCHEMAS, isNetworkOp, networkHelperSteps } from './ops-network';
 
 /**
  * The complete list of privileged operations (ADR-12). The web application can only ask the
@@ -114,6 +115,8 @@ export const OP_SCHEMAS = {
   'sipguard.ban': z.object({ action: z.enum(['ban', 'unban']), ip: z.string().refine((v) => isIPv4(v), 'IPv4 address') }).strict(),
   // Phase 15 (ADR-76, ADR-77, ADR-80): server discovery and control, SSH, configuration drift.
   ...OP_SCHEMAS_P15,
+  // ---- Phase 5 (ADR-67): network discovery, staged changes with helper-side rollback, WireGuard status.
+  ...NETWORK_OP_SCHEMAS,
 } as const;
 
 /** Ports of this server's own services the TURN relay range must never cover (mirrors bz-helper valid_turn_range). */
@@ -143,6 +146,7 @@ export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>
   'sipguard.apply': z.object({ ignore: z.array(z.string().refine(isCidr, 'IPv4 address or CIDR')).max(200) }).strict(),
   'update.rollback': z.object({ identities: z.array(z.string().regex(AGE_IDENTITY)).max(2) }).strict(),
   ...PAYLOAD_SCHEMAS_P15,
+  ...NETWORK_PAYLOAD_SCHEMAS,
 };
 
 export function isCidr(v: string): boolean {
@@ -169,6 +173,7 @@ const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex
 
 /** Helper invocations for an operation, run in order. Throws on any invalid parameter or payload. */
 export function helperSteps(op: OpName, raw: unknown, payload?: unknown): HelperStep[] {
+  if (isNetworkOp(op)) return networkHelperSteps(op, raw, payload);
   switch (op) {
     case 'domains.activate': {
       const p = OP_SCHEMAS['domains.activate'].parse(raw);

@@ -429,7 +429,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s147_meta_tls s150_ops s152_sip_guard s155_setup_ops s155_hardening)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s147_meta_tls s150_ops s152_sip_guard s155_network s155_setup_ops s155_hardening)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1972,11 +1972,14 @@ server {
 }
 EOF
   # The admin panel and its API (also served on the admin hostname once a domain is active).
+  # Phase 5 (ADR-74): the owner's admin access allow-list. Created once, never overwritten (bz-helper net-stage manages it).
+  [ -f /etc/nginx/snippets/betazen-admin-access.conf ] || printf '# Managed by BetaZen SIP Controller (bz-helper net-stage admin_access); no rules = open\n' > /etc/nginx/snippets/betazen-admin-access.conf
   write_managed /etc/nginx/snippets/betazen-admin-app.conf root:root 0644 <<EOF
 # Managed by BetaZen SIP Controller
 root $PREFIX/current/web;
 
 location /admin/v1/ {
+    include snippets/betazen-admin-access.conf;
     limit_req zone=betazen_api burst=40 nodelay;
     include snippets/betazen-headers.conf;
     proxy_pass http://127.0.0.1:3001;
@@ -1989,6 +1992,7 @@ location /admin/v1/ {
     proxy_read_timeout 30s;
 }
 location ~ ^/admin/v1/(auth/(login|possession|second-factor|resend|step-up/start)|enrollment/) {
+    include snippets/betazen-admin-access.conf;
     limit_req zone=betazen_auth burst=10 nodelay;
     include snippets/betazen-headers.conf;
     proxy_pass http://127.0.0.1:3001;
@@ -2002,6 +2006,7 @@ location ~ ^/admin/v1/(auth/(login|possession|second-factor|resend|step-up/start
 }
 # Phase 10: flow graphs and agent configurations; prompt audio uploads (WAV, up to 6 MB).
 location ~ ^/admin/v1/(ivr|ai)/ {
+    include snippets/betazen-admin-access.conf;
     client_max_body_size 256k;
     limit_req zone=betazen_api burst=40 nodelay;
     include snippets/betazen-headers.conf;
@@ -2015,6 +2020,7 @@ location ~ ^/admin/v1/(ivr|ai)/ {
     proxy_read_timeout 60s;
 }
 location ~ ^/admin/v1/voice-prompts/[0-9a-f-]{36}/audio\$ {
+    include snippets/betazen-admin-access.conf;
     client_max_body_size 8m;
     client_body_timeout 60s;
     limit_req zone=betazen_api burst=20 nodelay;
@@ -2028,12 +2034,29 @@ location ~ ^/admin/v1/voice-prompts/[0-9a-f-]{36}/audio\$ {
     proxy_set_header Connection "";
     proxy_read_timeout 60s;
 }
+# Phase 5: network plans, hardware inventory, RouterOS generation and downloads (JSON up to 256 KB).
+location ~ ^/admin/v1/(hardware|mikrotik|artifacts)/ {
+    include snippets/betazen-admin-access.conf;
+    client_max_body_size 256k;
+    limit_req zone=betazen_api burst=40 nodelay;
+    include snippets/betazen-headers.conf;
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id \$request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 60s;
+}
 location /assets/ {
+    include snippets/betazen-admin-access.conf;
     include snippets/betazen-headers.conf;
     add_header Cache-Control "public, max-age=31536000, immutable" always;
     try_files \$uri =404;
 }
 location / {
+    include snippets/betazen-admin-access.conf;
     include snippets/betazen-headers.conf;
     add_header Cache-Control "no-store" always;
     try_files \$uri /index.html;
@@ -2310,6 +2333,27 @@ EOF
   ok "Hardening drop-ins applied"
 }
 
+# ---------------------------------------------------------------------- network and VPN directories (always, Phase 5)
+# Prepares the state directories used by the network features of the panel (ADR-67..70). It never writes
+# /etc/wireguard/wg-bz*.conf (the panel's staged apply owns those), never changes sysctl or IP forwarding,
+# and never touches netplan or the default route.
+s155_network() {
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
+  if ! command -v wg >/dev/null 2>&1; then
+    apt-get -y -q install --no-install-recommends wireguard-tools >/dev/null 2>&1 || warn "could not install wireguard-tools: the VPN pages report it missing"
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    apt-get -y -q install --no-install-recommends jq >/dev/null 2>&1 || warn "could not install jq: network operations of the panel need it"
+  fi
+  install -d -m 0700 -o root -g root /etc/wireguard /etc/wireguard/bz-keys "$STATE/network"
+  install -d -m 0750 -o root -g betazen-api /var/lib/betazen-ops /var/lib/betazen-ops/network /var/lib/betazen-ops/network/changes
+  local u
+  for u in $(systemctl list-unit-files 'wg-quick@wg-bz*' --no-legend 2>/dev/null | awk '{print $1}' | head -n 4); do
+    if systemctl is-active --quiet "$u"; then ok "$u active"; else warn "$u is enabled but not active (see the VPN page)"; fi
+  done
+  ok "Network state directories ready (VPN keys: /etc/wireguard/bz-keys, root only; no forwarding or NAT is configured on this server)"
+}
+
 health() {
   CURRENT_STAGE=health
   echo
@@ -2342,6 +2386,9 @@ health() {
     ufw status | grep -q 'betazen-meta' && ok "WhatsApp SIP 5061 reachable only from Meta networks (firewall-meta rules present)" || { fail "port 5061 listens but no firewall-meta rule exists (confirm Meta's IP ranges in the panel and apply SIP)"; problems=$((problems+1)); }
   fi
   [ "$problems" -eq 0 ] && ok "private ports bound to loopback only"
+  # Phase 5: WireGuard interfaces created by the panel (informational).
+  local wgi
+  for wgi in $(ip -o link show 2>/dev/null | awk -F': ' '$2 ~ /^wg-bz/ {print $2}'); do ok "VPN interface $wgi is up"; done
 
   # Real logins with the generated credentials. Secrets are passed through the
   # environment or stdin, never argv (argv is visible to every local user).

@@ -1,0 +1,12 @@
+[ 1] 22/tcp                     ALLOW IN    Anywhere
+[ 2] 80/tcp                     ALLOW IN    Anywhere                   # HTTP -> HTTPS redirect
+[ 3] 443/tcp                    ALLOW IN    Anywhere                   # HTTPS admin panel (MFA)
+[ 4] 5060/udp                   ALLOW IN    203.0.113.0/28             # betazen-sip
+[ 5] 3478/udp                   ALLOW IN    Anywhere                   # betazen-turn
+[ 6] 51820/udp                  ALLOW IN    Anywhere                   # betazen-wg
+[ 7] 443/tcp on wg-bzmgmt       ALLOW IN    Anywhere                   # betazen-wg
+[ 8] 9/udp                      ALLOW IN    192.0.2.0/24               # betazen-owner
+[ 9] Anywhere                   DENY IN     192.0.2.128/25            # betazen-owner
+[10] 22/tcp (v6)                ALLOW IN    Anywhere (v6)
+[11] 51820/udp (v6)             ALLOW IN    Anywhere (v6)              # betazen-wg
+[12] Anywhere on wg-bzoffice    ALLOW IN    10.0.0.0/8

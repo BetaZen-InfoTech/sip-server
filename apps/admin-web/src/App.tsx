@@ -14,6 +14,13 @@ import { Billing } from './pages/Billing';
 import { Calls } from './pages/Calls';
 import { Compliance } from './pages/Compliance';
 import { Domains } from './pages/Domains';
+import { DownloadsCenter } from './pages/network/DownloadsCenter';
+import { Firewall } from './pages/network/Firewall';
+import { HardwareCenter } from './pages/network/HardwareCenter';
+import { MikrotikManager } from './pages/network/MikrotikManager';
+import { NetworkOverview } from './pages/network/NetworkOverview';
+import { NetworkPlanner } from './pages/network/NetworkPlanner';
+import { VpnManager } from './pages/network/VpnManager';
 import { Guides } from './pages/Guides';
 import { Ivr } from './pages/Ivr';
 import { Jobs } from './pages/Jobs';
@@ -193,6 +200,13 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'config' && <ConfigCenter />}
           {page === 'diagnostics' && <Diagnostics />}
           {page === 'domains' && <Domains />}
+          {page === 'network' && <NetworkOverview />}
+          {page === 'network-planner' && <NetworkPlanner />}
+          {page === 'vpn' && <VpnManager />}
+          {page === 'firewall' && <Firewall />}
+          {page === 'hardware' && <HardwareCenter />}
+          {page === 'mikrotik' && <MikrotikManager />}
+          {page === 'downloads' && <DownloadsCenter />}
           {page === 'sip' && <Sip />}
           {page === 'sip-security' && <SipSecurity />}
           {page === 'calls' && <Calls />}
