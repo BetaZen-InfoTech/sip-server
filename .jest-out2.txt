@@ -1,0 +1,57 @@
+MongoServerSelectionError: connect ECONNREFUSED 127.0.0.1:65050
+    at Topology.selectServer (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\sdam\topology.js:350:38)
+    at async Topology._connect (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\sdam\topology.js:222:28)
+    at async Topology.connect (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\sdam\topology.js:173:13)
+    at async topologyConnect (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\mongo_client.js:259:17)
+    at async MongoClient._connect (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\mongo_client.js:272:13)
+    at async MongoClient.connect (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\mongo_client.js:197:13)
+    at async MongoClient.connect (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\mongo_client.js:433:16)
+    at async D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:234:31 {
+  errorLabelSet: Set(0) {},
+  reason: TopologyDescription {
+    type: 'Single',
+    servers: Map(1) { '127.0.0.1:65050' => [ServerDescription] },
+    stale: false,
+    compatible: true,
+    heartbeatFrequencyMS: 10000,
+    localThresholdMS: 15,
+    setName: null,
+    maxElectionId: null,
+    maxSetVersion: null,
+    commonWireVersion: 0,
+    logicalSessionTimeoutMinutes: null
+  },
+  code: undefined,
+  [cause]: MongoNetworkError: connect ECONNREFUSED 127.0.0.1:65050
+      at Socket.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb\lib\cmap\connect.js:314:44)
+      at Object.onceWrapper (node:events:631:26)
+      at Socket.emit (node:events:509:28)
+      at emitErrorNT (node:internal/streams/destroy:170:8)
+      at emitErrorCloseNT (node:internal/streams/destroy:129:3)
+      at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+    errorLabelSet: Set(3) { 'SystemOverloadedError', 'RetryableError', 'ResetPool' },
+    beforeHandshake: false,
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:65050
+        at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1705:16) {
+      errno: -4078,
+      code: 'ECONNREFUSED',
+      syscall: 'connect',
+      address: '127.0.0.1',
+      port: 65050
+    }
+  }
+}
+Starting the MongoMemoryServer Instance failed, enable debug log for more information. Error:
+ GenericMMSError: Instance failed to start within 10000ms
+    at Timeout.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:189:29)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+Starting the MongoMemoryReplSet Instance failed, enable debug log for more information. Error:
+ GenericMMSError: Instance failed to start within 10000ms
+    at Timeout.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:189:29)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+Error: Instance failed to start within 10000ms
+    at Timeout.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:189:29)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)

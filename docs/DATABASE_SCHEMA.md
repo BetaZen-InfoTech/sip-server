@@ -199,3 +199,23 @@ Existing collections changed: `sip_endpoints` documents gain optional `suspended
 New settings rows: `rtc.ws_ticket` (mode `enforce`, 60 s lifetime), `rtc.quotas`, `security.sipguard` (5 failures in 10 minutes, ban 60 minutes), `ai.disclosure`, `fraud.policy`. The fraud policy seed keeps every international prefix already allowed on an endpoint or an application policy: with any, international is `allow_listed` with exactly those prefixes, otherwise `block`. An upgrade therefore never refuses a destination that worked before. One draft disclosure template is created when none exists.
 
 Role limits: the service role may only read and insert `fraud_events` (no update or delete; expiry is by TTL) and read, insert and remove `turn_grants` (a grant that fails its quota check is removed again; no update).
+
+## 0013 setup and operations (Phase 15)
+
+Migration `0013_setup_ops`: idempotent; every collection has a `$jsonSchema` validator. Timestamps are UTC dates.
+
+| Collection | Purpose | Notes |
+|---|---|---|
+| `setup_steps` | last probe result, evidence, attestations and history per wizard step (`_id` = step id) | index on `status` |
+| `discovery_snapshots` | privileged server discovery results | TTL 30 days |
+| `ssh_operations` | login verifications, hardening runs, key requests | partial unique index `one_active_hardening` (only one run applying or pending); TTL 365 days |
+| `webauthn_credentials` | registered security keys (public key, counter, name) | unique `credential_id` |
+| `webauthn_challenges` | single-use challenges, stored hashed | TTL 1 hour after expiry |
+| `security_alerts` | security alert mail records | service role cannot remove; unique `dedupe_key`; TTL 180 days |
+| `configuration_drift` | one row per managed file (`_id` = file id): state, hashes, baseline, history | |
+| `diagnostic_runs` | diagnostics runs and results | partial unique `one_running_diagnostics`; TTL 90 days |
+| `supervision_sessions` | listen, whisper and barge sessions | partial unique `one_supervision_per_call`; TTL 365 days |
+
+New settings rows: `setup.wizard`, `security.alerts`, `security.alerts.cursor` (starts at the newest audit entry so history is never mailed), `calls.supervision`. Runtime-only rows: `security.email_otp_activation`, `security.email_otp_meta`, `server.reboot`.
+
+Not created, by design: `job_events` (job output is embedded in `privileged_jobs`, ADR-17), `generated_artifacts` (the Downloads Center of the network phase), `runbook_versions` (runbooks are versioned with the release, ADR-75), `configuration_versions` (these are the existing `config_versions`), `release_manifests` and `recovery_checks` (migration 0009).

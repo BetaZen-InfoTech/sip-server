@@ -127,3 +127,18 @@ Each entry: what you see, what it means, what to do. Error codes are the `error.
 | After an upgrade a service is "active (exited)" or missing | `s155_hardening` removes its own drop-in and warns when a service fails to restart with it. Look in the installer log for "failed with the hardening drop-in"; remove `/etc/systemd/system/<unit>.d/20-betazen-hardening.conf`, run `systemctl daemon-reload` and restart the unit, then report the directive that failed. |
 | nginx test fails after an upgrade with "unknown directive auth_request" | The installed nginx has no `http_auth_request_module`. Install the distribution package `nginx-full` or `nginx-core`, then run the installer again (stage `s152_sip_guard` checks this first). |
 | A load script says "refusing" | It needs `BZ_PERF_ACK=dev-server-only`, `--local` for a loopback target, and it never accepts the production host of another product. This is deliberate. |
+
+## Phase 15: setup, SSH, email OTP, drift, diagnostics
+
+| Symptom | Cause and fix |
+|---|---|
+| Sign-in shows "The email could not be sent" | The SMTP account failed. Use the console code (`betazen-sip login-token`, Where: VPS SSH (root)). Fix SMTP on the Alerts page. If needed `betazen-sip email-otp off --confirm`. |
+| Email OTP card is BLOCKED | SMTP is not configured or no test email succeeded yet. |
+| Security keys are BLOCKED | Open the panel at its https hostname with a production certificate; keys do not work on an IP address. |
+| SSH hardening says "no login seen yet" | The log has no key login for that user and key since verification started. Log in again with the key and check again. |
+| SSH hardening was rolled back by itself | You did not confirm before the countdown ended, or you pressed roll back. Nothing is lost. If the rollback failed, use the provider web console ([recovery console](runbooks/recovery-console.md)). |
+| Server page: "Privileged snapshot missing" | The agent is not running or the job failed. `systemctl status betazen-agent` (Where: VPS SSH (root)), then press Refresh. |
+| Drift scan never ran | The hourly timer `betazen-drift.timer` is not active; run **Scan now** and check the timer. |
+| A file shows "drifted" after an upgrade | The installer rewrote it. Accept the new state, or reconcile. |
+| Diagnostics warn about a snapshot | The snapshot is older than 24 hours; refresh it on the Server page. |
+| Documentation page is empty | The panel was built without the documents; rebuild from a full release bundle. |

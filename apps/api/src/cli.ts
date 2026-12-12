@@ -24,6 +24,8 @@ const USAGE = `Usage: betazen-sip <command>
   verify-audit           Recompute the audit-log hash chain
   self-test              Read every data source the admin panel uses (run by the installer
                          inside the service sandbox); exit 2 if any check fails
+  email-otp status       Show whether email codes are active for sign-in
+  email-otp off --confirm  Turn email codes off (back to console sign-in tokens), audited as local-console
   owner reset --confirm  Delete the owner account (sessions, MFA, recovery codes) to re-enroll
   domain-auto [<domain>] Installer: save <domain> as the base domain if none is saved yet, run the
                          same DNS check as the panel and print the hostnames ready for a certificate
@@ -210,6 +212,28 @@ async function main(argv: string[]): Promise<number> {
         }
         return 0;
       });
+    case 'email-otp':
+      if (rest[0] === 'status') {
+        return withContext(async (ctx) => {
+          const v = await ctx.p15.security.emailOtp.view();
+          console.log(`email OTP:      ${v.active ? `active since ${v.activatedAt ?? 'unknown'}` : 'inactive (console sign-in tokens in use)'}`);
+          console.log(`SMTP:           ${v.smtp.configured ? `configured, ${v.smtp.verifiedAt ? `verified ${v.smtp.verifiedAt}` : 'not verified'}` : 'not configured'}`);
+          if (v.lastFallback) console.log(`last fallback:  ${v.lastFallback.at} (${v.lastFallback.count} total) - the email could not be sent and the console token was used`);
+          return 0;
+        });
+      }
+      if (rest[0] === 'off') {
+        if (rest[1] !== '--confirm') {
+          console.error('This turns email codes off for owner sign-in. Re-run with --confirm.');
+          return 64;
+        }
+        return withContext(async (ctx) => {
+          const changed = await ctx.p15.security.emailOtp.deactivateFromConsole();
+          console.log(changed ? 'email codes are off; sign in with: betazen-sip login-token' : 'email codes were already off');
+          return 0;
+        });
+      }
+      break;
     case 'owner':
       if (rest[0] !== 'reset') break;
       if (rest[1] !== '--confirm') {

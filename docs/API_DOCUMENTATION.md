@@ -430,3 +430,34 @@ Owner routes (`/admin/v1`, owner session; every change needs step-up and is audi
 | `GET /security/fraud-events`, `GET /security/spend` | Refusals (paged, filtered) and today's spend against the caps |
 | `GET`/`POST /security/bans`, `DELETE /security/bans/:ip`, `GET`/`PUT /security/ban-settings` | Address bans and fail2ban rules (privileged jobs) |
 | `GET /security/orphans`, `POST /security/orphans/sweep`, `DELETE /security/orphans/:endpointId` `{ confirm: "DELETE ORPHAN" }` | Orphan endpoints; deleting needs the typed phrase and step-up |
+
+## Owner admin API: Phase 15 routes (`/admin/v1`)
+
+Owner session and CSRF header on every mutation. "Confirm" means the call needs a fresh verification (step-up). Errors use the usual envelope `{ error: { code, message }, requestId }`. Job routes answer 202 with `{ job }`. No `/v1` change.
+
+| Method and path | Confirm | Purpose |
+|---|---|---|
+| `GET /setup/wizard`, `POST /setup/wizard/check` | | wizard state (stored) and a fresh check of all steps |
+| `GET /setup/steps/:id`, `POST /setup/steps/:id/check|defer|resume|attest` | | one step; defer needs a reason, attest records "confirmed by you" |
+| `GET /setup/report?format=json|md` | | readiness report download (no secrets) |
+| `GET /server/overview`, `GET /server/discovery`, `POST /server/discover` | | facts, the last privileged snapshot, a new snapshot job |
+| `POST /server/services/:unit/:action` | yes | allowed service action; `active_calls` (409) needs `{ force, confirm }` |
+| `POST /server/reboot`, `POST /server/reboot/cancel` | reboot yes | delayed reboot (`confirm: "REBOOT <hostname>"`), cancel |
+| `GET /server/uninstall` | | the uninstall plan (the uninstall itself is console-only) |
+| `GET /ssh`, `POST /ssh/refresh`, `GET /ssh/runs/:id` | | keys, effective settings, access log; runs |
+| `POST /ssh/keys`, `POST /ssh/keys/remove` | yes | add or remove a public key |
+| `POST /ssh/verify-login`, `POST /ssh/verify-login/:id/check` | | prove a key login |
+| `POST /ssh/hardening/apply` | yes | `confirm: "HARDEN SSH"`, `acknowledgeConsoleRecovery: true` |
+| `POST /ssh/hardening/:id/confirm`, `POST /ssh/hardening/:id/rollback` | | confirm after a new login; roll back now |
+| `POST /ssh/hardening/revert` | yes | `confirm: "REVERT SSH HARDENING"` |
+| `GET /security/email-otp`, `POST /security/email-otp/activation/start|confirm`, `POST /security/email-otp/deactivate` | start, confirm, deactivate | email code activation (`confirm: "TURN OFF EMAIL OTP"`) |
+| `GET|PUT /security/alerts/settings`, `GET /security/alerts`, `POST /security/alerts/test` | PUT | alert mails |
+| `GET /security/webauthn`, `POST /security/webauthn/register/options|verify`, `PATCH|DELETE /security/webauthn/:id` | register, delete | security keys |
+| `POST /auth/webauthn/options`, `POST /auth/second-factor` (`method: "webauthn"`), `GET /auth/state` (`webauthnAvailable`) | | sign-in with a key |
+| `GET /config/sets`, `GET /config/sets/:id`, `GET /config/sets/:id/diff`, `GET /config/sets/:id/files/:fileId` | | configuration sets (secret files: 403 `secret_file`) |
+| `POST /config/sets/:id/validate|apply|rollback` | apply, rollback | validate; apply; rollback (typed confirmation) |
+| `GET /config/drift`, `POST /config/drift/scan`, `POST /config/drift/:fileId/accept|reconcile` | accept, reconcile | drift; `confirm: "ACCEPT <fileId>"` |
+| `GET /diagnostics/tests`, `POST /diagnostics/runs`, `GET /diagnostics/runs`, `GET /diagnostics/runs/:id`, `GET /diagnostics/runs/:id/report` | | diagnostics |
+| `GET|PUT /supervision/policy`, `GET /supervision/sessions`, `POST /supervision/calls/:callId/start`, `POST /supervision/sessions/:id/mode|stop` | PUT, start, mode | supervision |
+
+New error codes: `step_not_found`, `step_not_deferrable`, `attestation_unknown`, `check_rate_limited`, `unit_not_allowed`, `action_not_allowed`, `active_calls`, `confirmation_mismatch`, `snapshot_missing`, `ssh_key_invalid`, `ssh_key_weak`, `ssh_user_not_allowed`, `ssh_key_exists`, `ssh_last_key`, `ssh_login_not_verified`, `ssh_verification_expired`, `ssh_no_login_yet`, `ssh_hardening_active`, `ssh_run_not_pending`, `ssh_no_new_login`, `ssh_root_lockout`, `smtp_not_configured`, `smtp_not_verified`, `delivery_failed`, `invalid_code`, `too_many_attempts`, `resend_cooldown`, `email_otp_active`, `webauthn_unavailable`, `webauthn_invalid`, `webauthn_challenge_expired`, `webauthn_credential_exists`, `webauthn_limit`, `config_set_unknown`, `drift_not_found`, `reconcile_unsupported`, `revision_not_kept`, `secret_file`, `diagnostics_running`, `rate_limited`, `supervision_disabled`, `supervision_mode_not_allowed`, `supervisor_endpoint_not_allowed`, `endpoint_offline`, `supervision_active`, `supervision_limit`, `notice_prompt_missing`, `app_call_not_allowed`, `mode_conflict`.

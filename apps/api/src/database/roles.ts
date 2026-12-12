@@ -44,6 +44,8 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   fraud_events: ['find', 'insert'],
   // TURN grants: a grant that fails its quota check is removed again (insert-then-count admission); expiry is by TTL.
   turn_grants: ['find', 'insert', 'remove'],
+  // Phase 15: security alert records are kept until their TTL (the service never deletes them).
+  security_alerts: ['find', 'insert', 'update'],
 };
 
 interface Privilege {

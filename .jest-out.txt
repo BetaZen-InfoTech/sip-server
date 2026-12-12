@@ -1,0 +1,14 @@
+Starting the MongoMemoryServer Instance failed, enable debug log for more information. Error:
+ GenericMMSError: Instance failed to start within 10000ms
+    at Timeout.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:189:29)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+Starting the MongoMemoryReplSet Instance failed, enable debug log for more information. Error:
+ GenericMMSError: Instance failed to start within 10000ms
+    at Timeout.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:189:29)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+Error: Instance failed to start within 10000ms
+    at Timeout.<anonymous> (D:\Betazen-Infotech\sip-server\node_modules\mongodb-memory-server-core\lib\util\MongoInstance.js:189:29)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)

@@ -43,6 +43,7 @@ import type { MetaCallHooks } from './meta-hooks'; // Phase 11
 import type { DidDoc, EndpointDoc, TrunkDoc } from './sip.service';
 import { E164_RE, formatNumber } from './sip-model';
 // Phase 10
+import type { SupervisionCallInfo, SupervisionHandle, SupervisionHook } from './supervision-contracts';
 import { AUX_CHANNEL_RE, MEDIA_RE, PLAYBACK_RE, type DialTarget, type ManagedCall, type ManagedOriginateSpec, type RouteDecision, type VoiceController, type VoiceEvent } from '../voice/contracts';
 
 const MAX_QUEUE = 10_000;
@@ -143,6 +144,8 @@ export class CallRuntime extends EventEmitter {
   private readonly joinPending = new Set<string>();
   private readonly joinFails = new Map<string, { n: number; since: number }>();
   private ringSweepTimer: NodeJS.Timeout | null = null;
+  /** Phase 15: call supervision (listen, whisper, barge). Without it the runtime is unchanged. */
+  private supervision: SupervisionHook | undefined;
   // Phase 10: the voice controller (IVR, AI, translation) and its bookkeeping.
   private voice: VoiceController | undefined;
   private readonly managedSpecs = new Map<string, ManagedOriginateSpec['controller']>();
@@ -1798,6 +1801,7 @@ export class CallRuntime extends EventEmitter {
     this.transfers.delete(sid);
     this.seqs.delete(sid);
     this.dtmfSeen.delete(sid);
+    void this.supervision?.onCallEnded(sid).catch(() => undefined); // Phase 15
     if (doc.controller === 'voice' && this.voice) {
       // Phase 10: the controller learns that the call is over (the session is already final in the database).
       try {
@@ -2567,6 +2571,7 @@ export class CallRuntime extends EventEmitter {
       await this.ariClient?.hangup(ch.id).catch(() => undefined);
       return;
     }
+    if (this.supervision?.owns(sid, ch.id)) return this.supervision.onAuxStarted(this.supervisionHandle(sid), ch.id); // Phase 15
     await this.voiceEvent(sid, { type: 'aux_started', channelId: ch.id });
   }
 
@@ -2578,6 +2583,11 @@ export class CallRuntime extends EventEmitter {
     if (doc.aux_channels?.includes(channelId)) {
       doc.aux_channels = doc.aux_channels.filter((c) => c !== channelId);
       await this.persist(doc);
+      if (this.supervision?.owns(sid, channelId)) {
+        // Phase 15: a supervision channel ended; the controller of the call never hears about it.
+        await this.supervision.onAuxGone(this.supervisionHandle(sid), sid, channelId);
+        return;
+      }
       await this.voiceEvent(sid, { type: 'aux_gone', channelId });
     }
   }
@@ -2682,6 +2692,118 @@ export class CallRuntime extends EventEmitter {
     for (const b of doc.aux_bridges ?? []) if (liveBr.has(b)) await ari.request('DELETE', `/bridges/${seg(b)}`).catch(() => undefined);
     doc.aux_channels = [];
     doc.aux_bridges = [];
+  }
+
+  // ---- Phase 15: supervision (listen, whisper, barge)
+
+  attachSupervision(h: SupervisionHook): void {
+    this.supervision = h;
+  }
+
+  /** Runs `fn` on the call's chain with a supervision handle. The call must be live and answered. */
+  withSupervision<T>(sid: string, fn: (h: SupervisionHandle) => Promise<T>): Promise<T> {
+    return this.enqueue(sid, async () => {
+      const doc = this.sessions.get(sid);
+      if (!doc || isFinal(doc.state)) throw new CallError('call_state_changed', 'this call has already ended');
+      if (!doc.answered_at) throw new CallError('call_state_changed', 'this call has not been answered yet');
+      try {
+        return await fn(this.supervisionHandle(sid));
+      } catch (err) {
+        return this.mapAri(err);
+      }
+    });
+  }
+
+  private supervisionHandle(sid: string): SupervisionHandle {
+    const base = this.makeHandle(sid);
+    const D = (): CallSessionDoc => {
+      const d = this.sessions.get(sid);
+      if (!d || isFinal(d.state)) throw new CallError('call_state_changed', 'this call has already ended');
+      return d;
+    };
+    const ariCall = async <T>(fn: (a: AriClient) => Promise<T>): Promise<T> => {
+      try {
+        return await fn(this.liveAri());
+      } catch (err) {
+        return this.mapAri(err);
+      }
+    };
+    /** Reserves the next aux channel id and registers it BEFORE Asterisk creates it, so its StasisStart is accepted. */
+    const reserveAux = async (d: CallSessionDoc): Promise<string> => {
+      if ((d.aux_channels ?? []).length >= 4) throw new CallError('conflict', 'too many media channels on this call');
+      const n = (this.auxSeq.get(sid) ?? 0) + 1;
+      if (n > 99) throw new CallError('conflict', 'too many media channels on this call');
+      this.auxSeq.set(sid, n);
+      const channelId = `bz-${sid}-x${n}`;
+      d.aux_channels = [...(d.aux_channels ?? []), channelId];
+      this.chan.set(channelId, sid);
+      await this.persist(d);
+      return channelId;
+    };
+    const release = async (d: CallSessionDoc, channelId: string): Promise<void> => {
+      d.aux_channels = (d.aux_channels ?? []).filter((c) => c !== channelId);
+      this.chan.delete(channelId);
+      await this.persist(d);
+    };
+    return {
+      info: (): SupervisionCallInfo => {
+        const d = D();
+        return {
+          sessionId: sid,
+          state: d.state,
+          mode: d.mode ?? 'human',
+          direction: d.direction,
+          bridgeId: d.bridge_id ?? null,
+          partyChannelId: d.a_channel_id,
+          appId: d.app_id ?? null,
+          tenantId: d.tenant_id ?? null,
+          answeredAt: d.answered_at,
+          legs: d.legs.map((l) => ({ id: l.channel_id, role: l.role, state: l.state, endpoint: l.endpoint, trunk: l.trunk })),
+        };
+      },
+      snoop: async (legChannelId, whisper) => {
+        const d = D();
+        if (this.chan.get(legChannelId) !== sid && d.a_channel_id !== legChannelId) throw new CallError('not_found', 'channel not found');
+        const channelId = await reserveAux(d);
+        try {
+          await ariCall((a) => a.request('POST', `/channels/${seg(legChannelId)}/snoop`, { spy: 'both', whisper, app: ARI_APP, appArgs: `sup,${sid}`, snoopId: channelId }));
+        } catch (err) {
+          await release(d, channelId);
+          throw err;
+        }
+        return channelId;
+      },
+      dialSupervisor: async (endpointUsername, timeoutSec, callerIdName) => {
+        const d = D();
+        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(endpointUsername)) throw new CallError('validation_failed', 'invalid endpoint');
+        const channelId = await reserveAux(d);
+        const name = callerIdName.replace(/[^A-Za-z0-9 _.-]/g, '').slice(0, 30) || 'Supervisor';
+        try {
+          await ariCall((a) =>
+            a.request('POST', '/channels', {
+              endpoint: `PJSIP/${endpointUsername}`,
+              app: ARI_APP,
+              appArgs: `sup,${sid}`,
+              channelId,
+              timeout: Math.max(5, Math.min(60, Math.trunc(timeoutSec))),
+              callerId: `"${name}" <supervisor>`,
+            }),
+          );
+        } catch (err) {
+          await release(d, channelId);
+          throw err;
+        }
+        return channelId;
+      },
+      auxBridge: (tag) => base.auxBridge(tag),
+      moveChannel: (channelId, toBridge) => base.moveChannel(channelId, toBridge),
+      removeAux: (channelId) => base.removeAux(channelId),
+      destroyAuxBridge: (bridgeId) => base.destroyAuxBridge(bridgeId),
+      play: (channelId, media) => base.play(channelId, media),
+      logEvent: async (type, data) => {
+        await this.logEvent(D(), type, null, data ?? {});
+      },
+    };
   }
 
   // ---- the handle a controller works through

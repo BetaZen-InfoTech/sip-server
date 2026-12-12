@@ -16,6 +16,8 @@ import { WebhookService } from './apps/webhook.service';
 import { createBillingModule, type BillingModule } from './billing';
 import { createOpsModule, type OpsModule, type S3Transport, type HttpsGetFn } from './ops';
 import { OwnerAuthService, type Mailer } from './auth/owner-auth.service';
+import { SmtpOtpMailer } from './auth/otp-mailer';
+import { createPhase15, type Phase15Module, type Phase15Options } from './phase15';
 import { DeviceService } from './rtc/device.service';
 import { IceService, type IceServiceOptions } from './rtc/ice.service';
 import { PushService, type PushServiceOptions } from './rtc/push/push.service';
@@ -93,6 +95,8 @@ export interface AppContext {
   profiles: AppProfileService;
   binding: BindingService;
   meta: MetaModule;
+  /** Phase 15: setup wizard, server and SSH, email OTP, WebAuthn, alerts, configuration and diagnostics centers, supervision. */
+  p15: Phase15Module;
   now: () => Date;
 }
 
@@ -153,6 +157,8 @@ export interface AppContextOptions {
   /** Phase 11 tests: Graph transport, TLS probe and whois for the WhatsApp module. */
   meta?: { transport?: import('./integrations/meta/graph-client').MetaHttpTransport; tlsProbe?: (host: string, port: number) => Promise<{ ok: boolean; detail: string }>; whois?: (query: string) => Promise<string> };
   /** Tests: Phase 12 overrides. */
+  /** Tests: Phase 15 overrides. */
+  phase15?: Phase15Options;
   phase12?: { alertMailer?: AlertMailer; procRoot?: string; metricsPort?: number; s3?: S3Transport; httpsGet?: HttpsGetFn; opsStatusDir?: string; backupsDir?: string; releaseKeyFile?: string };
 }
 
@@ -163,12 +169,13 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const vault = new SecretVault(store, keyring);
   const audit = new AuditLog(store, now);
   const throttle = new LoginThrottle(store, now);
+  const otpMailer = new SmtpOtpMailer(now);
   const auth = new OwnerAuthService(
     store,
     vault,
     audit,
     throttle,
-    opts.mailer ?? new SmtpNotConfiguredMailer(),
+    opts.mailer ?? otpMailer,
     { otpHmacKey: deriveKey(keyring, 'email-otp-hmac'), recoveryHmacKey: deriveKey(keyring, 'recovery-code-hmac') },
     now,
   );
@@ -267,6 +274,9 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
   const hardeningHooks: NonNullable<Parameters<typeof createMonitoringModule>[0]['hardening']> = { aiCircuits: () => ai.circuits().length };
   const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort, hardening: hardeningHooks });
+  // Phase 15: the email OTP mailer needs the SMTP account that the monitoring module owns, so it is bound here.
+  otpMailer.bind(monitoring.smtp);
+  const p15 = createPhase15({ config, store, vault, keyring, audit, auth, jobs, domains, sip, calls: runtime, recordings, rtc, apps, events, monitoring, ops, ai, voice, devices, push, otpMailer, now, log: (level, msg) => console.error(`[p15] ${level}: ${msg}`), options: opts.phase15 });
   // Phase 13 (Builder A): WebSocket tickets, fraud guard, SIP bans, application suspension and the orphan sweeper.
   const wsTickets = new WsTicketService({ store, audit, now, wss: () => rtc.wss(), tenantUsable: (app, t) => tenancy.usableTenant(app, t) });
   hardeningHooks.wsAuth = () => wsTickets.counters();
@@ -288,7 +298,7 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const suspension = new AppSuspensionService({ store, audit, now, sip, tickets: wsTickets, runtime, provisioning, log: warn });
   apps.addStatusListener(suspension.onStatus);
   const orphans = new OrphanSweeper({ store, audit, now, sip, provisioning, log: warn });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, now };
 }
 
 /** What a successful job changes in the recorded state. */

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiFailure, type Job } from '../api';
 import { Badge, ErrorNote, PageHeader, Spinner, formatTime } from '../ui';
+import { FilterSelect, Pagination, SearchBox, useClientTable } from '../table';
 
 const OP_LABEL: Record<string, string> = {
   'domains.activate': 'Issue certificate & serve hostnames',
@@ -97,6 +98,11 @@ export function Jobs() {
   useEffect(() => {
     void load();
   }, []);
+  const table = useClientTable(jobs ?? [], {
+    search: (j) => `${j.op} ${OP_LABEL[j.op] ?? ''}`,
+    filters: { status: (j) => j.status },
+    pageSize: 20,
+  });
 
   return (
     <>
@@ -117,9 +123,16 @@ export function Jobs() {
       ) : (
         <Spinner className="h-6 w-6 text-slate-400" />
       ))}
+      {jobs && jobs.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          <SearchBox value={table.query} onChange={table.setQuery} placeholder="Search by operation" testId="jobs-search" />
+          <FilterSelect label="Status" value={table.filters.status ?? ''} options={['queued', 'running', 'succeeded', 'failed'].map((v) => ({ value: v, label: v }))} onChange={(v) => table.setFilter('status', v)} />
+        </div>
+      )}
       <div className="card divide-y divide-slate-100">
+        {jobs && jobs.length > 0 && table.total === 0 && <p className="p-5 text-sm text-slate-600">No job matches these filters.</p>}
         {jobs?.length === 0 && <p className="p-5 text-sm text-slate-600">No jobs yet. They appear when you issue a certificate or change the web configuration.</p>}
-        {jobs?.map((j) => (
+        {table.rows.map((j) => (
           <div key={j.id} className="p-4">
             <button className="flex w-full flex-wrap items-center justify-between gap-2 text-left" onClick={() => setOpen(open === j.id ? null : j.id)} aria-expanded={open === j.id}>
               <span>
@@ -134,6 +147,7 @@ export function Jobs() {
           </div>
         ))}
       </div>
+      <Pagination page={table.page} pageCount={table.pageCount} onPage={table.setPage} />
     </>
   );
 }

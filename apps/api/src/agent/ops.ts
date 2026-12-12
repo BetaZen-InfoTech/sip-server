@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
+import { OP_SCHEMAS_P15, PAYLOAD_SCHEMAS_P15, helperStepsP15, type OpNameP15 } from './ops-p15';
 
 /**
  * The complete list of privileged operations (ADR-12). The web application can only ask the
@@ -111,6 +112,8 @@ export const OP_SCHEMAS = {
   'sipguard.apply': z.object({ maxRetry: z.number().int().min(3).max(50), findTimeMin: z.number().int().min(1).max(1440), banTimeMin: z.number().int().min(5).max(10_080) }).strict(),
   'sipguard.status': z.object({}).strict(),
   'sipguard.ban': z.object({ action: z.enum(['ban', 'unban']), ip: z.string().refine((v) => isIPv4(v), 'IPv4 address') }).strict(),
+  // Phase 15 (ADR-76, ADR-77, ADR-80): server discovery and control, SSH, configuration drift.
+  ...OP_SCHEMAS_P15,
 } as const;
 
 /** Ports of this server's own services the TURN relay range must never cover (mirrors bz-helper valid_turn_range). */
@@ -139,6 +142,7 @@ export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>
     .strict(),
   'sipguard.apply': z.object({ ignore: z.array(z.string().refine(isCidr, 'IPv4 address or CIDR')).max(200) }).strict(),
   'update.rollback': z.object({ identities: z.array(z.string().regex(AGE_IDENTITY)).max(2) }).strict(),
+  ...PAYLOAD_SCHEMAS_P15,
 };
 
 export function isCidr(v: string): boolean {
@@ -290,6 +294,8 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       const p = OP_SCHEMAS['sipguard.ban'].parse(raw);
       return [{ argv: ['sipguard-ban', p.action, p.ip] }];
     }
+    default:
+      return helperStepsP15(op as OpNameP15, raw, payload);
   }
 }
 

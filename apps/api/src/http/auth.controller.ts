@@ -3,7 +3,7 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
 import { AUTH_POLICY, type ChallengeState, type IssuedSession } from '../auth/owner-auth.service';
-import { metaOf, parseBody, type AppRequest } from './http-support';
+import { ApiError, metaOf, parseBody, type AppRequest } from './http-support';
 import { OwnerSessionGuard, RequireStepUp, csrfCookieName, sessionCookieName } from './owner-session.guard';
 import { APP_CONTEXT } from './tokens';
 
@@ -20,7 +20,13 @@ const EnrollComplete = z.object({
 const Login = z.object({ email: z.string().trim().max(254), password: z.string().max(256) });
 const Possession = z.object({ challengeToken: token, code });
 const Resend = z.object({ challengeToken: token });
-const SecondFactor = z.object({ challengeToken: token, method: z.enum(['totp', 'recovery_code']), code });
+const SecondFactor = z.discriminatedUnion('method', [
+  z.object({ challengeToken: token, method: z.literal('totp'), code }),
+  z.object({ challengeToken: token, method: z.literal('recovery_code'), code }),
+  // Phase 15: security key assertion (WebAuthn Level 3 toJSON form); the service validates the shape.
+  z.object({ challengeToken: token, method: z.literal('webauthn'), credential: z.record(z.string(), z.unknown()) }),
+]);
+const WebAuthnOptions = z.object({ challengeToken: token });
 
 @Controller()
 export class AuthController {
@@ -49,6 +55,7 @@ export class AuthController {
     return {
       ownerExists,
       possessionMethod: (await this.ctx.auth.isEmailOtpActive()) ? 'email_otp' : 'console_token',
+      webauthnAvailable: (await this.ctx.auth.webauthn()?.availableFor(req.hostname ?? null)) ?? false,
       authenticated: !!session,
       session: session ? this.sessionView(session) : null,
     };
@@ -84,7 +91,7 @@ export class AuthController {
   async login(@Body() body: unknown, @Req() req: AppRequest) {
     const input = parseBody(Login, body);
     const r = await this.ctx.auth.startLogin(input, metaOf(req));
-    return { challengeToken: r.challengeToken, possessionMethod: r.possessionMethod, expiresAt: r.expiresAt.toISOString() };
+    return { challengeToken: r.challengeToken, possessionMethod: r.possessionMethod, expiresAt: r.expiresAt.toISOString(), ...(r.deliveryFailed ? { deliveryFailed: true } : {}) };
   }
 
   @Post('auth/resend')
@@ -106,7 +113,18 @@ export class AuthController {
   @HttpCode(200)
   async secondFactor(@Body() body: unknown, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
     const input = parseBody(SecondFactor, body);
-    return this.finish(await this.ctx.auth.verifySecondFactor(input, metaOf(req)), req, res);
+    const factor = input.method === 'webauthn' ? { ...input, code: '', requestHost: req.hostname ?? null } : input;
+    return this.finish(await this.ctx.auth.verifySecondFactor(factor, metaOf(req)), req, res);
+  }
+
+  /** Phase 15: assertion options for a pending challenge (public like the other challenge routes; rate limited). */
+  @Post('auth/webauthn/options')
+  @HttpCode(200)
+  async webauthnOptions(@Body() body: unknown, @Req() req: AppRequest) {
+    const input = parseBody(WebAuthnOptions, body);
+    const hook = this.ctx.auth.webauthn();
+    if (!hook) throw new ApiError(409, 'webauthn_unavailable', 'security keys are not available');
+    return hook.assertionOptions(input.challengeToken, req.hostname ?? null);
   }
 
   /** Completes a challenge: login sets cookies; step-up rotates the current session token. */
@@ -147,7 +165,7 @@ export class AuthController {
   @UseGuards(OwnerSessionGuard)
   async stepUpStart(@Req() req: AppRequest) {
     const r = await this.ctx.auth.startStepUp(req.ownerSession!, metaOf(req));
-    return { challengeToken: r.challengeToken, possessionMethod: r.possessionMethod, expiresAt: r.expiresAt.toISOString() };
+    return { challengeToken: r.challengeToken, possessionMethod: r.possessionMethod, expiresAt: r.expiresAt.toISOString(), ...(r.deliveryFailed ? { deliveryFailed: true } : {}) };
   }
 
   @Post('recovery-codes/regenerate')

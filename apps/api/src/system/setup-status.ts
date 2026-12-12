@@ -45,7 +45,7 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     title: 'Email OTP (SMTP) for login',
     status: emailOtp ? 'done' : 'action_required',
     evidence: emailOtp ? 'email OTP active' : 'SMTP not configured; sign-in uses a one-time console token instead',
-    action: emailOtp ? undefined : 'Provide SMTP details (host, port, user, sender) so email OTP can replace the console token.',
+    action: emailOtp ? undefined : 'Configure SMTP (Alerts page), send a test email, then activate email OTP on the Security page.',
   });
 
   // The certificate that is actually served. With an active domain, Let's Encrypt replaces the installer's self-signed

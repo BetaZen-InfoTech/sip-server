@@ -24,6 +24,8 @@ export interface StubChannel {
   variables?: Record<string, string>;
   /** Phase 10: an originated channel enters Stasis (StasisStart) when it is answered. */
   startOnAnswer?: boolean;
+  /** Phase 15: a snoop channel created by POST /channels/{id}/snoop. */
+  snoop?: { of: string; spy: string; whisper: string };
 }
 export interface StubPlayback {
   id: string;
@@ -389,6 +391,28 @@ export class AriStub {
         return v === undefined ? json(res, 404, { message: 'Provided variable was not found' }) : json(res, 200, { value: v });
       }
       if (sub === 'dtmf' && method === 'POST') return json(res, 204);
+      if (sub === 'snoop' && method === 'POST') {
+        // Phase 15: a snoop channel enters the Stasis application at once.
+        const sid = q('snoopId') ?? `${Date.now()}.${++this.seq}`;
+        if (this.channels.has(sid)) return json(res, 409, { message: 'Channel exists' });
+        const args = (q('appArgs') ?? '').split(',');
+        const sn: StubChannel = {
+          id: sid,
+          name: `Snoop/${id}-${(++this.seq).toString(16).padStart(8, '0')}`,
+          state: 'Up',
+          caller: { name: '', number: '' },
+          connected: { name: '', number: '' },
+          dialplan: { context: '', exten: '', priority: 1, app_name: 'Stasis', app_data: `${q('app') ?? 'bz-calls'},${args.join(',')}` },
+          creationtime: new Date().toISOString(),
+          inStasis: true,
+          appArgs: args,
+          muted: false,
+          snoop: { of: id, spy: q('spy') ?? 'none', whisper: q('whisper') ?? 'none' },
+        };
+        this.channels.set(sid, sn);
+        this.emit('StasisStart', { args, channel: this.chanJson(sn) });
+        return json(res, 200, this.chanJson(sn));
+      }
       if (sub === 'play' && method === 'POST') {
         const pid = q('playbackId') ?? randomUUID();
         this.playbacks.set(pid, { id: pid, channelId: id, media: q('media') ?? '', state: 'playing' });

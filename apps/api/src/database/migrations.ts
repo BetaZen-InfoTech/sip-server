@@ -3,6 +3,7 @@ import { up0008 } from './migration-0008';
 import { up0009 } from './migration-0009';
 import { up0010 } from './migration-0010'; // Phase 11
 import { up0011 } from './migration-0011';
+import { up0013 } from './migration-0013';
 
 /**
  * Ordered schema migrations (DB-01). Each one is idempotent: creating a collection, setting its
@@ -657,5 +658,10 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0011_hardening',
     description: 'Phase 13 hardening: WebSocket tickets, TURN grants, fraud limits and events, security bans, AI disclosure templates',
     up: up0011,
+  },
+  {
+    id: '0013_setup_ops',
+    description: 'Setup wizard, server discovery, SSH operations, WebAuthn, security alerts, configuration drift, diagnostics, call supervision',
+    up: up0013,
   },
 ];

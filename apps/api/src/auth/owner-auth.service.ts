@@ -6,6 +6,7 @@ import { LoginThrottle, OWNER_BUCKET, ipBucket } from '../security/login-throttl
 import { checkPasswordPolicy, hashPassword, timingDummyHash, verifyPassword, type PasswordProblem } from '../security/password';
 import { SecretVault } from '../security/secret-vault';
 import { generateTotpSecret, otpauthUri, verifyTotp } from '../security/totp';
+import { SmtpNotConfiguredError } from '../notify/mailer';
 
 /**
  * Single-owner authentication (SEC-01..SEC-04, SEC-06, SEC-07, SEC-09, SEC-13, INS-07).
@@ -67,6 +68,23 @@ export interface RequestMeta {
   ip?: string | null;
   userAgent?: string | null;
   requestId?: string | null;
+}
+
+/** Phase 15: WebAuthn security keys as an alternative second factor (ADR-79), bound late by the security module. */
+export interface WebAuthnHook {
+  /** Verifies an assertion for an auth challenge inside the caller's transaction; true updates the counter. */
+  verifyAssertion(tx: Tx, authChallengeId: string, ownerId: string, credential: unknown, requestHost: string | null): Promise<boolean>;
+  /** True when the owner has a key and the request host is the active production admin host. */
+  availableFor(requestHost: string | null): Promise<boolean>;
+  assertionOptions(challengeToken: string, requestHost: string | null): Promise<Record<string, unknown>>;
+}
+
+export interface ChallengeStart {
+  challengeToken: string;
+  possessionMethod: 'email_otp' | 'console_token';
+  expiresAt: Date;
+  /** The email code could not be sent, so the challenge uses the console token instead (never a lock-out). */
+  deliveryFailed?: boolean;
 }
 
 export interface AuthKeys {
@@ -205,6 +223,17 @@ export class OwnerAuthService {
     private readonly keys: AuthKeys,
     private readonly now: () => Date = () => new Date(),
   ) {}
+
+  private webauthnHook: WebAuthnHook | null = null;
+
+  /** Phase 15: enables the 'webauthn' second factor. Called once by the security module. */
+  useWebAuthn(hook: WebAuthnHook): void {
+    this.webauthnHook = hook;
+  }
+
+  webauthn(): WebAuthnHook | null {
+    return this.webauthnHook;
+  }
 
   // ------------------------------------------------------------------ helpers
 
@@ -412,7 +441,7 @@ export class OwnerAuthService {
     purpose: 'login' | 'step_up',
     sessionId: string | null,
     meta: RequestMeta,
-  ): Promise<{ challengeToken: string; possessionMethod: 'email_otp' | 'console_token'; expiresAt: Date }> {
+  ): Promise<ChallengeStart> {
     const challengeToken = randomToken();
     const expiresAt = this.later(AUTH_POLICY.challengeTtlMs);
     const { challengeId, possessionMethod, otp } = await this.store.transaction(async (tx) => {
@@ -440,8 +469,41 @@ export class OwnerAuthService {
       const code = method === 'email_otp' ? await this.createOtp(tx, id) : null;
       return { challengeId: id, possessionMethod: method, otp: code };
     });
-    if (otp) await this.deliverOtp(challengeId, email, otp, purpose, meta);
-    return { challengeToken, possessionMethod, expiresAt };
+    if (!otp) return { challengeToken, possessionMethod, expiresAt };
+    try {
+      await this.deliverOtp(challengeId, email, otp, purpose, meta);
+      return { challengeToken, possessionMethod, expiresAt };
+    } catch (err) {
+      if (!(err instanceof AuthError) || err.code !== 'delivery_failed') throw err;
+      // Never lock the owner out: root access on the server console is a stronger possession factor.
+      await this.fallbackToConsoleToken(challengeId, purpose, err, meta);
+      return { challengeToken, possessionMethod: 'console_token', expiresAt, deliveryFailed: true };
+    }
+  }
+
+  private async fallbackToConsoleToken(challengeId: string, purpose: 'login' | 'step_up', err: AuthError, meta: RequestMeta): Promise<void> {
+    await this.challenges.updateOne(
+      { _id: challengeId, possession_method: 'email_otp', possession_verified_at: null },
+      { $set: { possession_method: 'console_token' } },
+    );
+    const cause = (err as { cause?: unknown }).cause;
+    const reason = cause instanceof SmtpNotConfiguredError ? 'smtp_not_configured' : 'smtp_error';
+    const now = this.now();
+    await this.store.db.collection('server_settings').updateOne(
+      { _id: 'security.email_otp_meta' as never },
+      { $set: { 'value.lastFallbackAt': now.toISOString(), updated_at: now, updated_by: 'system' }, $inc: { 'value.fallbackCount': 1 } },
+      { upsert: true },
+    );
+    await this.audit.append({
+      actorType: 'system',
+      action: 'auth.otp.fallback_console',
+      result: 'failure',
+      ip: meta.ip,
+      requestId: meta.requestId,
+      targetType: 'auth_challenge',
+      targetId: challengeId,
+      details: { purpose, reason },
+    });
   }
 
   private async createOtp(tx: Tx, challengeId: string): Promise<{ code: string; expiresAt: Date }> {
@@ -490,7 +552,9 @@ export class OwnerAuthService {
         targetId: challengeId,
         details: { error: err instanceof Error ? err.message : String(err) },
       });
-      throw new AuthError('delivery_failed', 'the verification email could not be sent');
+      const failed = new AuthError('delivery_failed', 'the verification email could not be sent');
+      (failed as { cause?: unknown }).cause = err;
+      throw failed;
     }
   }
 
@@ -514,7 +578,7 @@ export class OwnerAuthService {
   async startLogin(
     input: { email: string; password: string },
     meta: RequestMeta = {},
-  ): Promise<{ challengeToken: string; possessionMethod: 'email_otp' | 'console_token'; expiresAt: Date }> {
+  ): Promise<ChallengeStart> {
     const buckets = [ipBucket(meta.ip), OWNER_BUCKET];
     const lockedUntil = await this.throttle.lockedUntil(buckets);
     if (lockedUntil) throw new AuthError('locked', 'too many failed attempts; try again later', lockedUntil);
@@ -628,7 +692,7 @@ export class OwnerAuthService {
 
   /** Verifies the second factor: TOTP code, or a single-use offline recovery code. */
   async verifySecondFactor(
-    input: { challengeToken: string; method: 'totp' | 'recovery_code'; code: string },
+    input: { challengeToken: string; method: 'totp' | 'recovery_code' | 'webauthn'; code: string; credential?: unknown; requestHost?: string | null },
     meta: RequestMeta = {},
   ): Promise<ChallengeState> {
     await this.assertNotLocked(meta);
@@ -648,7 +712,9 @@ export class OwnerAuthService {
       const owner = (await this.getOwner(tx))!;
       const now = this.now();
       let ok = false;
-      if (input.method === 'totp') {
+      if (input.method === 'webauthn') {
+        ok = this.webauthnHook ? await this.webauthnHook.verifyAssertion(tx, c._id, owner._id, input.credential, input.requestHost ?? null) : false;
+      } else if (input.method === 'totp') {
         const secret = owner.totp_secret_id ? await this.vault.getById(owner.totp_secret_id, tx) : null;
         const last = owner.totp_last_used_step === null || owner.totp_last_used_step === undefined ? null : Number(owner.totp_last_used_step);
         const check = secret ? verifyTotp(secret, input.code.trim(), now, last) : { ok: false as const };
@@ -683,7 +749,7 @@ export class OwnerAuthService {
     await this.audit.append({
       actorType: 'owner',
       actorId: outcome.challenge.owner_id,
-      action: input.method === 'recovery_code' ? 'auth.recovery_code.used' : `auth.${outcome.challenge.purpose}.totp`,
+      action: input.method === 'recovery_code' ? 'auth.recovery_code.used' : `auth.${outcome.challenge.purpose}.${input.method === 'webauthn' ? 'webauthn' : 'totp'}`,
       result: outcome.ok ? 'success' : 'failure',
       ip: meta.ip,
       requestId: meta.requestId,
@@ -849,7 +915,7 @@ export class OwnerAuthService {
   }
 
   /** Starts re-authentication for a critical action on an existing session. */
-  async startStepUp(session: SessionInfo, meta: RequestMeta = {}) {
+  async startStepUp(session: SessionInfo, meta: RequestMeta = {}): Promise<ChallengeStart> {
     return this.createChallenge(session.ownerId, session.email, 'step_up', session.sessionId, meta);
   }
 

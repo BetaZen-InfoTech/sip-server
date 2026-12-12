@@ -196,6 +196,7 @@ Secrets are generated on the server and are never printed or written to the inst
 - **nginx limits** (admin and public snippets): JSON bodies to `/admin/v1/ivr` and `/admin/v1/ai` are limited to 256 kB; the prompt upload route `/admin/v1/voice-prompts/<id>/audio` accepts up to 8 MB (the application limit is 6 MB) with a 60 s body timeout; `/v1/ivr` and `/v1/ai` are limited to 256 kB.
 - **Firewall**: no new public port and no new rule. The AI media ports (default 40000-40999) are loopback only; check with `ss -lunp | grep 4[0-9][0-9][0-9][0-9]`. Calls to AI providers use the default outgoing rule (HTTPS and WebSocket to the fixed provider hosts).
 - **After installing or upgrading**: open AI providers in the panel and run the audio engine self-test. A numbered DID without an extension that you route to an IVR needs one SIP apply in controlled mode.
+
 ## 9. Phase 12: upgrade, rollback, release key, backup tools
 
 New `install.sh` flags:
@@ -224,3 +225,19 @@ Also changed on upgrade: the nginx `/rtc/ws` snippet (ticket check, no query str
 **Ports.** No new public port and no new firewall rule. Port **3002** is the ticket check and listens on `127.0.0.1` only; nginx is the only caller. The health check lists it with the other loopback ports (3001, 9464, 8088).
 
 **After the upgrade, as the owner:** approve the AI disclosure template, review SIP security (destinations, limits, bans), and run the checks in [TESTING.md](TESTING.md) (Phase 13 live checks). WebRTC clients must request a ticket before connecting; see [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md).
+
+## 11. Phase 15: uninstall
+
+Uninstall is available only on the server console (Where: VPS SSH (root)); the panel shows the plan on **Server > Uninstall** but cannot start it.
+
+| Flag | Meaning |
+|---|---|
+| `--uninstall` | remove the controller after you type `UNINSTALL <hostname>` (or pass `--confirm-uninstall=<hostname>` without a terminal) |
+| `--dry-run` | with `--uninstall`: print the plan and change nothing |
+| `--purge-data` | also delete the controller database files (local MongoDB only), recordings, backups and keys; needs a second typed phrase `DELETE ALL DATA <hostname>` and a backup less than 24 hours old |
+
+Removed: the controller, agent, backup and drift services, the sudoers rule for the agent, the helper, BetaZen nginx sites (only files carrying the managed marker, with `nginx -t` before reload), firewall rules tagged by the controller (never SSH, 80 or 443), the coturn configuration, the fail2ban jail, logrotate and journald drop-ins, and `/opt/betazen-sip`. Asterisk is stopped and disabled; its binaries stay.
+
+Kept by default: MongoDB data (the local database is stopped, remote databases are never touched), `/etc/betazen-sip` (the master key is needed to read data and backups), `/var/lib/betazen-sip`, backups, recordings, logs, WireGuard and the SSH hardening file (removing it could turn password login back on).
+
+The installer also gains the stage `s155_setup_ops`: log rotation, a journald size cap, the hourly drift timer and the managed-file baselines. See [runbook: uninstall](runbooks/uninstall.md).

@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
-import { api, ApiFailure, type Challenge, type ChallengeResult } from '../api';
-import { CodeInput, ErrorNote, Field, SubmitButton } from '../ui';
+import { useEffect, useState, type FormEvent } from 'react';
+import { api, ApiFailure, type AuthState, type Challenge, type ChallengeResult } from '../api';
+import { CodeInput, ErrorNote, Field, Spinner, SubmitButton } from '../ui';
+import { describeWebAuthnError, getAssertion, webauthnSupported, type RequestOptionsJSON } from './webauthn';
 
 /**
  * The two verification steps shared by sign-in and step-up:
@@ -19,6 +20,8 @@ export function ChallengeSteps({
   const [step, setStep] = useState<'possession' | 'second'>('possession');
   const [code, setCode] = useState('');
   const [factor, setFactor] = useState<'totp' | 'recovery_code'>('totp');
+  const [keyAvailable, setKeyAvailable] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -28,6 +31,32 @@ export function ChallengeSteps({
     setCode('');
     setStep(r.possessionVerified ? 'second' : 'possession');
   };
+
+  // A security key can be offered only when one is registered and this address is the production hostname.
+  useEffect(() => {
+    if (step !== 'second' || !webauthnSupported()) return;
+    let stop = false;
+    api<AuthState>('GET', '/auth/state', undefined, { quiet401: true, background: true }).then((s) => !stop && setKeyAvailable(!!s.webauthnAvailable), () => undefined);
+    return () => {
+      stop = true;
+    };
+  }, [step]);
+
+  async function useSecurityKey() {
+    setKeyBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const options = await api<RequestOptionsJSON>('POST', '/auth/webauthn/options', { challengeToken: challenge.challengeToken });
+      const credential = await getAssertion(options);
+      handle(await api<ChallengeResult>('POST', '/auth/second-factor', { challengeToken: challenge.challengeToken, method: 'webauthn', credential }));
+    } catch (e) {
+      if (e instanceof ApiFailure) fail(e);
+      else setError(new ApiFailure(0, 'webauthn_failed', describeWebAuthnError(e)));
+    } finally {
+      setKeyBusy(false);
+    }
+  }
 
   const fail = (e: unknown) => {
     setError(e);
@@ -76,10 +105,15 @@ export function ChallengeSteps({
       <ErrorNote error={error} />
       {notice && <div className="mb-4 rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-800">{notice}</div>}
 
+      {step === 'possession' && challenge.deliveryFailed && (
+        <div role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="otp-delivery-failed">
+          The email could not be sent. Use the console code instead: run <code className="font-mono">betazen-sip login-token</code> on the server console.
+        </div>
+      )}
       {step === 'possession' && challenge.possessionMethod === 'console_token' && (
         <>
           <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-            Email codes are not set up yet. On the server console (SSH as root) run:
+            {challenge.deliveryFailed ? 'The email code could not be delivered.' : 'Email codes are not set up yet.'} On the server console (SSH as root) run:
             <pre className="mt-2 overflow-x-auto rounded bg-slate-900 px-3 py-2 font-mono text-xs text-sky-200">betazen-sip login-token</pre>
             and paste the one-time code below. It is valid for 10 minutes.
           </div>
@@ -120,6 +154,13 @@ export function ChallengeSteps({
           >
             {factor === 'totp' ? 'Lost your authenticator? Use a recovery code' : 'Use the authenticator app instead'}
           </button>
+          {keyAvailable && (
+            <div className="mb-4">
+              <button type="button" className="btn btn-secondary w-full" onClick={() => void useSecurityKey()} disabled={keyBusy}>
+                {keyBusy && <Spinner />}Use security key
+              </button>
+            </div>
+          )}
         </>
       )}
       <SubmitButton busy={busy}>Verify</SubmitButton>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { api, onAuthLost, type AuthState } from './api';
 import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
@@ -31,36 +31,16 @@ import { SipSecurity } from './pages/SipSecurity';
 import { WebRtc } from './pages/WebRtc';
 import { WhatsApp } from './pages/WhatsApp'; // Phase 11
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
+import { PAGES } from './nav';
+import { Server } from './pages/Server';
+import { Ssh } from './pages/Ssh';
+import { ConfigCenter } from './pages/ConfigCenter';
+import { Diagnostics } from './pages/Diagnostics';
 
-const PAGES = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'setup', label: 'Setup Center' },
-  { id: 'domains', label: 'Domains & SSL' },
-  { id: 'sip', label: 'SIP' },
-  { id: 'sip-security', label: 'SIP security' },
-  { id: 'calls', label: 'Calls' },
-  { id: 'ivr', label: 'IVR' },
-  { id: 'ai-providers', label: 'AI providers' },
-  { id: 'ai-agents', label: 'AI agents' },
-  { id: 'translation', label: 'Translation' },
-  { id: 'ai-sessions', label: 'AI sessions & usage' },
-  { id: 'monitoring', label: 'Monitoring' },
-  { id: 'alerts', label: 'Alerts' },
-  { id: 'billing', label: 'Billing' },
-  { id: 'backups', label: 'Backups' },
-  { id: 'updates', label: 'Update Center' },
-  { id: 'recovery', label: 'Recovery Center' },
-  { id: 'compliance', label: 'Compliance' },
-  { id: 'applications', label: 'Applications' },
-  { id: 'webrtc', label: 'WebRTC & Devices' },
-  { id: 'whatsapp', label: 'WhatsApp calling' }, // Phase 11
-  { id: 'api', label: 'API reference' },
-  { id: 'guides', label: 'Integration guides' },
-  { id: 'jobs', label: 'Jobs' },
-  { id: 'sessions', label: 'Sessions' },
-  { id: 'audit', label: 'Audit log' },
-  { id: 'security', label: 'Security' },
-] as const;
+// Documentation Center: loaded on demand so the bundled docs are not shipped with the other pages.
+const Docs = lazy(() => import('./pages/Docs').then((m) => ({ default: m.Docs })));
+
+
 type PageId = (typeof PAGES)[number]['id'];
 
 function pageFromHash(): PageId {
@@ -208,6 +188,10 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
           {page === 'overview' && <Overview />}
           {page === 'setup' && <Setup />}
+          {page === 'server' && <Server />}
+          {page === 'ssh' && <Ssh />}
+          {page === 'config' && <ConfigCenter />}
+          {page === 'diagnostics' && <Diagnostics />}
           {page === 'domains' && <Domains />}
           {page === 'sip' && <Sip />}
           {page === 'sip-security' && <SipSecurity />}
@@ -229,6 +213,11 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'whatsapp' && <WhatsApp />}
           {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}
+          {page === 'docs' && (
+            <Suspense fallback={<Spinner className="h-6 w-6 text-slate-400" />}>
+              <Docs />
+            </Suspense>
+          )}
           {page === 'jobs' && <Jobs />}
           {page === 'sessions' && <Sessions onSignedOut={onSignedOut} />}
           {page === 'audit' && <Audit />}
