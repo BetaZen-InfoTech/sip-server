@@ -12,6 +12,8 @@ import type { RequestMeta, ApplicationDoc } from './application.service';
 import type { CallOwnership, CallOwnershipResolver, OwnershipQuery, TenancyAppHooks } from './contracts';
 import { afterCursor, decodeCursor, encodeCursor, toPage, type Page } from './paging';
 import type { PolicyService } from './policy.service';
+import { bizenlyTenantMapped, bizenlyWorkstations } from './bizenly'; // Phase 11
+import type { AppProfileService } from './profiles.service'; // Phase 11
 
 // ---------------------------------------------------------------------------- errors
 
@@ -50,6 +52,8 @@ export interface TenantDoc {
   name: string;
   external_ref: string;
   agency_id: string | null;
+  /** Phase 11: the Bizenly workstation (= external_ref); null for other applications. Immutable. */
+  workstation_id?: string | null;
   status: 'active' | 'disabled';
   created_at: Date;
   updated_at: Date;
@@ -67,6 +71,9 @@ export interface VoiceAccountDoc {
   incoming_mode?: 'sip' | 'claim';
   /** Who last disabled the account: an application may not undo an owner's disable. */
   disabled_by?: 'owner' | 'application' | null;
+  /** Phase 11: copied from the tenant at creation (immutable, indexed). */
+  agency_id?: string | null;
+  workstation_id?: string | null;
   state: VoiceAccountState;
   credentials_pending: boolean;
   changed_at: Date;
@@ -151,6 +158,8 @@ export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'user
     sip: { username: ep.username, extension: ep.extension },
     webrtc: ep.webrtc === true,
     incomingMode: v.incoming_mode ?? ('sip' as 'sip' | 'claim'),
+    agencyId: v.agency_id ?? null, // Phase 11
+    workstationId: v.workstation_id ?? null, // Phase 11
     outbound: ep.outbound_trunk_id && ep.outbound_did ? { callerId: ep.outbound_did, allowedPrefixes: ep.allowed_prefixes } : null,
     createdBy: v.created_by,
     createdAt: iso(v.created_at)!,
@@ -198,6 +207,12 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
 
   useProvisioning(p: { touch(): void }) {
     this.provisioning = p;
+  }
+
+  private profiles: AppProfileService | null = null;
+  /** Phase 11: Bizenly profile (voice account limit, default incoming mode). */
+  useProfiles(p: AppProfileService) {
+    this.profiles = p;
   }
 
   private rtc: RtcProvider | null = null;
@@ -254,11 +269,8 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   private isMapped(app: ApplicationDoc, externalRef: string, agencyId: string | null): boolean {
     const m = app.mapping as Record<string, unknown>;
     switch (app.kind) {
-      case 'bizenly': {
-        const ws = Array.isArray(m.workstationIds) ? (m.workstationIds as string[]) : [];
-        if (!ws.includes(externalRef)) return false;
-        return typeof m.agencyId !== 'string' || agencyId === m.agencyId;
-      }
+      case 'bizenly':
+        return bizenlyTenantMapped(m, externalRef, agencyId); // Phase 11: agencies[] and the legacy agencyId; every 0.7 tenant stays valid
       case 'waapi':
         return externalRef === (typeof m.phoneNumberId === 'string' ? m.phoneNumberId : m.waapiAccountId);
       case 'meta_whatsapp':
@@ -275,13 +287,18 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     return rows.map((t) => tenantView(t, this.tenantUsability(app, t)));
   }
 
-  async pageTenants(app: ApplicationDoc, q: { limit: number; cursor?: string }): Promise<Page<ReturnType<typeof tenantView>>> {
+  async pageTenants(app: ApplicationDoc, q: { limit: number; cursor?: string }, allowed?: string[] | null): Promise<Page<ReturnType<typeof tenantView>>> {
     const cur = decodeCursor(q.cursor);
     if (q.cursor && !cur) throw invalid('cursor', 'invalid cursor');
     const rows = await this.tenants()
-      .find({ app_id: app._id, ...afterCursor('created_at', cur, 1) }, { sort: { created_at: 1, _id: 1 }, limit: q.limit + 1 })
+      .find({ app_id: app._id, ...(allowed ? { _id: { $in: allowed } } : {}), ...afterCursor('created_at', cur, 1) }, { sort: { created_at: 1, _id: 1 }, limit: q.limit + 1 }) // Phase 11: allowed = ids a bound token may see
       .toArray();
     return toPage(rows, q.limit, (t) => t.created_at, (t) => tenantView(t, this.tenantUsability(app, t)));
+  }
+
+  /** Phase 11: the tenant of an external reference (Bizenly: the workstation), or null. */
+  async tenantByRef(app: ApplicationDoc, externalRef: string): Promise<TenantDoc | null> {
+    return this.tenants().findOne({ app_id: app._id, external_ref: externalRef });
   }
 
   async getTenant(app: ApplicationDoc, id: string): Promise<TenantDoc> {
@@ -293,13 +310,19 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   async createTenant(app: ApplicationDoc, raw: unknown, actor: Actor, meta: RequestMeta = {}) {
     const input = CreateTenantInput.parse(raw);
     const m = app.mapping as Record<string, unknown>;
-    const agencyId = app.kind === 'bizenly' ? (input.agencyId ?? (typeof m.agencyId === 'string' ? m.agencyId : null)) : null;
+    // Phase 11: a Bizenly tenant's agency comes from the mapping of its workstation; a supplied agencyId must agree.
+    let agencyId: string | null = null;
+    if (app.kind === 'bizenly') {
+      const mapped = bizenlyWorkstations(m).get(input.externalRef) ?? null;
+      if (mapped !== null && input.agencyId !== undefined && input.agencyId !== mapped) throw invalid('agencyId', "does not match the workstation's agency in the application mapping");
+      agencyId = mapped ?? input.agencyId ?? null;
+    }
     if (app.kind !== 'bizenly' && input.agencyId) throw invalid('agencyId', 'only Bizenly tenants have an agency');
     if (!this.isMapped(app, input.externalRef, agencyId)) {
       throw invalid('externalRef', this.mappingHint(app));
     }
     const now = this.now();
-    const doc: TenantDoc = { _id: randomUUID(), app_id: app._id, name: input.name, external_ref: input.externalRef, agency_id: agencyId, status: 'active', created_at: now, updated_at: now };
+    const doc: TenantDoc = { _id: randomUUID(), app_id: app._id, name: input.name, external_ref: input.externalRef, agency_id: agencyId, workstation_id: app.kind === 'bizenly' ? input.externalRef : null, status: 'active', created_at: now, updated_at: now };
     try {
       await this.store.transaction(async (tx) => {
         await this.tenants().insertOne(doc, { session: tx });
@@ -330,8 +353,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     const m = app.mapping as Record<string, unknown>;
     const wanted: { ref: string; name: string; agency: string | null }[] = [];
     if (app.kind === 'bizenly') {
-      const agency = typeof m.agencyId === 'string' ? m.agencyId : null;
-      for (const ws of Array.isArray(m.workstationIds) ? (m.workstationIds as string[]) : []) wanted.push({ ref: ws, name: `Workstation ${ws}`.slice(0, 80), agency });
+      for (const [ws, agency] of bizenlyWorkstations(m)) wanted.push({ ref: ws, name: `Workstation ${ws}`.slice(0, 80), agency }); // Phase 11: every agency of the mapping
     } else if (app.kind === 'waapi') {
       const ref = typeof m.phoneNumberId === 'string' ? m.phoneNumberId : (m.waapiAccountId as string);
       wanted.push({ ref, name: `WAapi ${ref}`.slice(0, 80), agency: null });
@@ -342,7 +364,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     let skipped = 0;
     const now = this.now();
     for (const w of wanted) {
-      const doc: TenantDoc = { _id: randomUUID(), app_id: app._id, name: w.name, external_ref: w.ref, agency_id: w.agency, status: 'active', created_at: now, updated_at: now };
+      const doc: TenantDoc = { _id: randomUUID(), app_id: app._id, name: w.name, external_ref: w.ref, agency_id: w.agency, workstation_id: app.kind === 'bizenly' ? w.ref : null, status: 'active', created_at: now, updated_at: now };
       try {
         await this.tenants().insertOne(doc);
         created++;
@@ -421,12 +443,12 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     return this.views(rows);
   }
 
-  async pageVoiceAccounts(appId: string, q: { tenantId?: string; state?: VoiceAccountState; limit: number; cursor?: string }): Promise<Page<VoiceAccountView>> {
+  async pageVoiceAccounts(appId: string, q: { tenantId?: string; workstationId?: string; state?: VoiceAccountState; limit: number; cursor?: string }): Promise<Page<VoiceAccountView>> {
     const cur = decodeCursor(q.cursor);
     if (q.cursor && !cur) throw invalid('cursor', 'invalid cursor');
     const rows = await this.accounts()
       .find(
-        { app_id: appId, ...(q.tenantId ? { tenant_id: q.tenantId } : {}), ...(q.state ? { state: q.state } : {}), ...afterCursor('created_at', cur, 1) },
+        { app_id: appId, ...(q.tenantId ? { tenant_id: q.tenantId } : {}), ...(q.workstationId ? { workstation_id: q.workstationId } : {}), ...(q.state ? { state: q.state } : {}), ...afterCursor('created_at', cur, 1) },
         { sort: { created_at: 1, _id: 1 }, limit: q.limit + 1 },
       )
       .toArray();
@@ -487,6 +509,16 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       throw new TenancyError(429, 'quota_exceeded', `the application may have at most ${policy.maxVoiceAccounts} voice accounts`, { quota: 'voice_accounts', limit: policy.maxVoiceAccounts });
     }
     if (!policy.extensionRange) throw new TenancyError(409, 'extension_range_missing', 'the owner has not assigned an extension range to this application');
+    // Phase 11: Bizenly profile - voice accounts per workstation and the default incoming mode.
+    let defaultIncomingMode: 'sip' | 'claim' | null = null;
+    if (app.kind === 'bizenly' && this.profiles) {
+      const profile = await this.profiles.bizenly(app._id);
+      const limit = profile.maxVoiceAccountsPerWorkstation;
+      if (limit !== null && (await this.accounts().countDocuments({ app_id: app._id, tenant_id: tenant._id })) >= limit) {
+        throw new TenancyError(429, 'quota_exceeded', `a workstation may have at most ${limit} voice accounts`, { quota: 'voice_accounts_per_workstation', limit });
+      }
+      if (profile.defaultIncomingMode === 'claim') defaultIncomingMode = 'claim';
+    }
 
     let outboundTrunkId: string | null = null;
     let outboundDid: string | null = null;
@@ -545,7 +577,9 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       external_ref: input.externalRef ?? null,
       display_name: input.displayName,
       desired_enabled: true,
-      ...(input.incomingMode ? { incoming_mode: input.incomingMode } : {}),
+      ...(input.incomingMode ? { incoming_mode: input.incomingMode } : defaultIncomingMode ? { incoming_mode: defaultIncomingMode } : {}),
+      agency_id: tenant.agency_id ?? null, // Phase 11
+      workstation_id: tenant.workstation_id ?? (app.kind === 'bizenly' ? tenant.external_ref : null),
       state: 'pending_apply',
       credentials_pending: false,
       changed_at: now,
@@ -885,6 +919,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     await this.devices?.removeAllForApp(appId, tx);
     await this.store.col('ring_sessions').deleteMany({ app_id: appId }, { session: tx });
     await this.push?.removeForApp(appId, tx);
+    await this.profiles?.remove(appId, tx); // Phase 11
     this.policies.invalidate(appId);
   }
 }

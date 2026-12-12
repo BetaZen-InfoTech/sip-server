@@ -1,6 +1,7 @@
 import type { Db as MongoDatabase, Document } from 'mongodb';
 import { up0008 } from './migration-0008';
 import { up0009 } from './migration-0009';
+import { up0010 } from './migration-0010'; // Phase 11
 import { up0011 } from './migration-0011';
 
 /**
@@ -646,6 +647,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0009_ops_billing',
     description: 'Monitoring, alerts, billing, backups, updates, recovery, compliance',
     up: up0009,
+  },
+  {
+    id: '0010_meta_apps',
+    description: 'Meta WhatsApp calling connections, call permissions, webhook dedupe, call links, outbound requests, application profiles; Bizenly agency/workstation fields',
+    up: up0010,
   },
   {
     id: '0011_hardening',

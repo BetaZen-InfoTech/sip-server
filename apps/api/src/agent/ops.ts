@@ -47,8 +47,15 @@ export const OP_SCHEMAS = {
       revision: z.number().int().min(1),
       sha256: z.object({ pjsip: z.string().regex(/^[0-9a-f]{64}$/), dialplan: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
       firewallCidrs: z.array(z.string().refine(isCidr, 'IPv4 address or CIDR')).max(64),
+      /** Phase 11: Meta's confirmed networks (TLS 5061 + RTP). Absent when WhatsApp is not in use: the Meta firewall rules are then left alone. */
+      metaCidrs: z.array(z.string().refine(isCidr, 'IPv4 address or CIDR')).max(64).optional(),
     })
     .strict(),
+  /**
+   * Phase 11: Let's Encrypt certificate for the sip-meta host (own lineage betazen-meta, never the admin/API one), installed for
+   * Asterisk's TLS transport (port 5061) with a renewal hook; the host is recorded in runtime.env.
+   */
+  'meta.tls': z.object({ host: fqdn, email: z.string().trim().max(254).regex(/^[^\s@]+@[^\s@]+\.[a-z]{2,63}$/i).nullable() }).strict(),
   /** Endpoints, contacts, registrations and channel count as Asterisk sees them; read-only. */
   'asterisk.status': z.object({}).strict(),
   /**
@@ -181,11 +188,16 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       // leaves Asterisk untouched and the recorded revision truthful (no half-applied revision).
       return [
         { argv: ['firewall-sip', ...(p.firewallCidrs.length ? [...new Set(p.firewallCidrs)] : ['-'])] },
+        ...(p.metaCidrs !== undefined ? [{ argv: ['firewall-meta', ...(p.metaCidrs.length ? [...new Set(p.metaCidrs)] : ['-'])] }] : []),
         {
           argv: ['asterisk-apply', String(p.revision), bytes(files.pjsip), p.sha256.pjsip, bytes(files.dialplan), p.sha256.dialplan],
           stdin: files.pjsip + files.dialplan,
         },
       ];
+    }
+    case 'meta.tls': {
+      const p = OP_SCHEMAS['meta.tls'].parse(raw);
+      return [{ argv: ['meta-tls', 'production', p.email ?? '-', p.host] }];
     }
     case 'asterisk.status':
       OP_SCHEMAS['asterisk.status'].parse(raw);

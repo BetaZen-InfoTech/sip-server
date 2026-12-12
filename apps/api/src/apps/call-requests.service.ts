@@ -100,6 +100,8 @@ function requestView(r: CallRequestDoc): PublicCallView {
     talkSeconds: null,
     endReason: r.state === 'failed' ? 'not_answered' : r.state === 'canceled' ? 'canceled' : null,
     metadata: r.metadata ?? {},
+    channel: 'voice',
+    whatsapp: null,
   };
 }
 
@@ -173,10 +175,10 @@ export class CallRequestService {
 
   // ------------------------------------------------------------------------ originate
 
-  async originate(app: ApplicationDoc, raw: unknown, meta: RequestMeta = {}): Promise<{ callId: string; status: 'originating' }> {
+  async originate(app: ApplicationDoc, raw: unknown, meta: RequestMeta = {}, scope?: { tenantIds: string[] | null }): Promise<{ callId: string; status: 'originating' }> {
     const input = CreateCallInput.parse(raw);
     try {
-      return await this.originateChecked(app, input, meta);
+      return await this.originateChecked(app, input, meta, scope);
     } catch (err) {
       // One outcome per request: a runtime failure was already counted as 'failed'.
       if (err instanceof TenancyError && err.status !== 202 && !this.countedFailed.has(err)) this.usage.recordOriginate(app._id, 'refused');
@@ -184,7 +186,7 @@ export class CallRequestService {
     }
   }
 
-  private async originateChecked(app: ApplicationDoc, input: CreateCallInput, meta: RequestMeta) {
+  private async originateChecked(app: ApplicationDoc, input: CreateCallInput, meta: RequestMeta, scope?: { tenantIds: string[] | null }) {
     const account = await this.tenancy.getAccountDoc(app._id, input.voiceAccountId); // 404 when not ours
     await this.tenancy.usableTenant(app, account.tenant_id);
     if (!account.desired_enabled) throw new TenancyError(409, 'voice_account_disabled', 'the voice account is disabled');
@@ -206,7 +208,7 @@ export class CallRequestService {
     }
     if (internal) {
       const target = await this.tenancy.accountByExtension(app._id, input.destination);
-      if (!target) throw new TenancyError(403, 'destination_not_allowed', 'the destination is not a voice account of this application');
+      if (!target || (scope?.tenantIds && !scope.tenantIds.includes(target.tenant_id))) throw new TenancyError(403, 'destination_not_allowed', 'the destination is not a voice account of this application'); // Phase 11: a bound token reaches its own tenants only
     } else {
       if (!policy.allowOutbound) throw new TenancyError(403, 'outbound_not_allowed', 'outbound calling is not enabled for this application');
       if (!ep.outbound_trunk_id || !ep.outbound_did) throw new TenancyError(403, 'outbound_not_allowed', 'this voice account has no outbound calling');
@@ -340,10 +342,15 @@ export class CallRequestService {
     return requestView(r);
   }
 
-  async active(app: ApplicationDoc): Promise<{ items: PublicCallView[] }> {
+  /** Phase 11: `scope` restricts the result to the tenants (and voice account) a bound token may see. */
+  async active(app: ApplicationDoc, scope?: { tenantIds: string[] | null; voiceAccountId?: string | null }): Promise<{ items: PublicCallView[] }> {
+    const own = {
+      ...(scope?.tenantIds ? { tenant_id: { $in: scope.tenantIds } } : {}),
+      ...(scope?.voiceAccountId ? { voice_account_id: scope.voiceAccountId } : {}),
+    };
     const [sessions, requests] = await Promise.all([
-      this.sessions().find({ app_id: app._id, state: { $nin: [...FINAL_STATES] } }, { sort: { created_at: -1 }, limit: 500 }).toArray(),
-      this.requests().find({ app_id: app._id, state: 'originating' }, { sort: { created_at: -1 }, limit: 500 }).toArray(),
+      this.sessions().find({ app_id: app._id, ...own, state: { $nin: [...FINAL_STATES] } }, { sort: { created_at: -1 }, limit: 500 }).toArray(),
+      this.requests().find({ app_id: app._id, ...own, state: 'originating' }, { sort: { created_at: -1 }, limit: 500 }).toArray(),
     ]);
     const known = new Set(sessions.map((s) => s._id));
     const items = [...sessions.map(toPublicCallView), ...requests.filter((r) => !known.has(r._id)).map(requestView)].sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));

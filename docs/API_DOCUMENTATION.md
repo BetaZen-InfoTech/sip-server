@@ -331,6 +331,7 @@ Phase 7 hold, transfer, merge and add-participant answer `409 mode_conflict` whi
 | `createCall` (extended) | POST `/v1/calls` with `mode: "ai_agent"`, `aiAgentId`, `language?` | `calls:write` | yes |
 
 Rules for applications: IVR flows made over `/v1` use text prompts only (`prompts: [{key, lang, text}]`, spoken by an allowed provider at publish; there is no binary upload), may not use external transfers, and may route only numbers allocated to the application. Another application's ids answer 404. `mode: "ai_agent"` needs the application's `outbound_ai_allowed` and an allowed agent. `getCallTranscript` also needs `transcripts_access` in the AI policy.
+
 ## Phase 12 additions to `/v1`
 
 New scopes (never part of the default scopes; grant them per application):
@@ -353,6 +354,53 @@ Every billing query is filtered by the calling application; cost, margin and tru
 New error code `destination_opted_out` (HTTP 403): `POST /v1/calls` refuses a destination on the opt-out list.
 
 The owner-facing routes of Phase 12 live under `/admin/v1`: `monitoring/*`, `alerts/*`, `email/smtp`, `billing/*`, `backups/*`, `restore-runs/*`, `updates/*`, `recovery/*`, `compliance/*`. They need the owner session; routes that change settings, keys, cards, statements, restores, upgrades or opt-outs additionally need a fresh MFA verification, and destructive ones a typed confirmation phrase.
+
+## Phase 11: WhatsApp calling, Bizenly, WAapi, token binding
+
+### New scopes, events, error codes
+
+Scopes: `whatsapp:permissions` (request and read WhatsApp call permissions), `tenants:provision` (create tenants for owner-mapped Bizenly workstations). New applications get them by default (Meta and WAapi: `whatsapp:permissions`; Meta also `numbers:route`; Bizenly: `tenants:provision`); existing applications keep their scopes. Events: `whatsapp.call_permission.updated`, `whatsapp.connection.updated`. Error codes: `binding_required`, `binding_mismatch`, `binding_not_allowed`, `workstation_not_mapped`, `agency_not_mapped`, `storefront_not_mapped`, `provisioning_not_allowed`, `qr_session_not_supported`, `app_not_eligible`, `meta_not_ready`, `meta_api_error`, `whatsapp_permission_required`, `permission_request_limited`, `business_initiated_unavailable`, `opted_out`.
+
+### Meta routes
+
+| Operation | Route | Scope |
+|---|---|---|
+| `provisionMeta` | `POST /v1/integrations/meta/provision` (idempotent per application and phone number id) | `meta:provision` |
+| `listMetaConnections`, `getMetaConnection` | `GET /v1/integrations/meta/connections[/:id]` | `meta:provision` |
+| `setMetaRoute` | `POST /v1/integrations/meta/connections/:id/route` | `numbers:route` |
+| `requestCallPermission` | `POST /v1/integrations/meta/connections/:id/permission-requests` (202) | `whatsapp:permissions` |
+| `getCallPermission` | `GET /v1/integrations/meta/connections/:id/permissions/:waId` (digits, no `+`) | `whatsapp:permissions` |
+| `createWhatsAppCall` | `POST /v1/integrations/meta/calls` (202, idempotent) | `calls:write` |
+| `relayMetaWebhook` | `POST /v1/integrations/meta/webhook-relay` | `meta:provision` |
+
+`provision` body: `{ phoneNumberId, wabaId, businessNumber, tenantId? }` (for Meta and WAapi they must equal the mapping; a QR WAapi application gets `409 qr_session_not_supported`; Bizenly needs a workstation `tenantId`). The response has the connection (`id, phoneNumberId, wabaId, businessNumber, tenantId, state, blockers, callingDirection, outboundEnabled, route`), the SIP facts (`hostname`, port 5061, TLS, the endpoint identifier, a secret reference, never the password) and `ownerActionsRequired`. The application never receives the Meta token, the SIP password or server access; the owner finishes the setup in the panel.
+
+`createWhatsAppCall` body: `{ connectionId, voiceAccountId, to, metadata? }`. Checks in order: connection of the application and of the token's binding (404), state active and outbound enabled (409 `meta_not_ready`), business number country (403 `business_initiated_unavailable`), voice account, destination, opt-out (403 `opted_out`), user permission (403 `whatsapp_permission_required` with `status` and `expiresAt`), per-application call rate (429 `call_rate_limited`). 202 `{ callId, status: 'originating' }`: the agent's phone rings first, then the WhatsApp user is called. IVR or AI first is not available for outbound WhatsApp in this release.
+
+`relayMetaWebhook` body: `{ connectionId, signature, payload }` where `payload` is the **raw** webhook body in base64 (at most 700000 characters) and `signature` is Meta's `X-Hub-Signature-256` header value. The signature is checked with the connection's app secret; a bad one answers `422 validation_failed` with field `signature`. Response `{ accepted, duplicates, ignored }`.
+
+The Meta calling webhook itself (`GET|POST /v1/integrations/meta/webhook/:hookKey`) is called by Meta, has no token and is not in the OpenAPI document.
+
+### Bizenly and WAapi routes
+
+| Operation | Route | Scope |
+|---|---|---|
+| `listBizenlyWorkstations` | `GET /v1/bizenly/workstations` | `tenants:read` |
+| `provisionBizenlyWorkstation` | `POST /v1/bizenly/workstations/:workstationId/provision` (idempotent) | `tenants:provision` |
+| `resolveBizenlyStorefront` | `GET /v1/bizenly/storefronts/resolve?host=` | `tenants:read` |
+| `waapiStatus` | `GET /v1/waapi/status` | `tenants:read` |
+
+### Token binding
+
+`POST /v1/auth/token` accepts the optional parameters `tenant_id`, `workstation_id`, `agency_id`, `voice_account_id` (uuid or mapped ids) and `storefront_host`. An invalid target answers `400 { error: 'invalid_target', error_description }`. The response adds `binding: { agencyId, workstationId, tenantId, voiceAccountId } | null`; `GET /v1/me` returns it too, with `profile: { requireBinding }` for Bizenly. A bound token is re-validated on every request (`403 binding_mismatch`, `agency_not_mapped`, `tenant_not_mapped`), list routes return only the bound rows, and routes without a binding rule are refused (`binding_not_allowed`). When the Bizenly profile requires binding, unbound tokens get `403 binding_required` on resource routes but may use `me`, `listTenants` and `usage`.
+
+### Additive changes
+
+Call views (webhooks, WebSocket, `/v1/calls`) add `channel: 'voice' | 'whatsapp'` and `whatsapp: { connectionId, phoneNumberId, callId } | null`. Voice accounts add `agencyId` and `workstationId`; `GET /v1/voice-accounts` accepts `workstationId`.
+
+### Owner routes (`/admin/v1`)
+
+`meta/*` (overview, connections, credentials, verify token, check, configure-sip, enable-calling, reset-sip-password, disable, activate, route, permissions, permission-requests, activity, ip-ranges, tls/sync) and `applications/:id/profile`, `applications/:id/bizenly/workstations`, `applications/:id/bizenly/binding-test`. Secrets and Meta-side changes need a fresh verification (step-up).
 
 ## Phase 13 additions: WebSocket tickets, fraud protection
 

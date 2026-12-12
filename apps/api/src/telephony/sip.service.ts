@@ -11,6 +11,7 @@ import { fraudPolicyOf } from '../security/security-model';
 import { SETTING_APPLIED_RUNTIME_MODE, SETTING_RUNTIME_MODE } from './call-model';
 import { renderAsterisk, passwordMd5, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
 import { DidInput, EndpointInput, NUMBER_FORMATS, OPERATORS, SipClientNetworks, TrunkInput, TrunkPassword, type Codec, type NumberFormat, type OperatorId } from './sip-model';
+import type { MetaSipProfile, MetaTrunkSubdoc } from './meta-sip'; // Phase 11
 
 export type SipErrorCode = 'not_found' | 'conflict' | 'in_use' | 'invalid' | 'secret_missing' | 'too_many_networks';
 
@@ -60,11 +61,11 @@ export interface Actor {
 export interface TrunkDoc {
   _id: string;
   name: string;
-  operator: OperatorId;
-  auth_mode: 'ip' | 'register';
+  operator: OperatorId | 'meta'; // Phase 11: 'meta' = WhatsApp Business Calling, managed by its connection
+  auth_mode: 'ip' | 'register' | 'meta';
   host: string;
   port: number;
-  transport: 'udp' | 'tcp';
+  transport: 'udp' | 'tcp' | 'tls';
   match_cidrs: string[];
   codecs: Codec[];
   dtmf_mode: 'rfc4733' | 'inband' | 'info';
@@ -75,6 +76,8 @@ export interface TrunkDoc {
   secret_id: string | null;
   from_domain: string | null;
   enabled: boolean;
+  /** Phase 11: present on WhatsApp (Meta) trunks only. */
+  meta?: MetaTrunkSubdoc;
   created_at: Date;
   updated_at: Date;
 }
@@ -241,6 +244,17 @@ export class SipService {
   }
 
   private applyListeners: ((job: JobDoc) => Promise<void>)[] = [];
+
+  // Phase 11: the WhatsApp (Meta) trunk profile (set by the Meta module). Without it nothing changes.
+  private meta: MetaSipProfile | undefined;
+  useMeta(p: MetaSipProfile) {
+    this.meta = p;
+  }
+
+  /** Phase 11: Meta trunks are managed by their WhatsApp connection, never through the generic routes. */
+  private assertNotMeta(t: { operator: string } | null | undefined) {
+    if (t && t.operator === 'meta') throw new SipError('in_use', 'this trunk is managed by its WhatsApp (Meta) connection');
+  }
 
   /** Called after a configuration revision was recorded as applied (also when found out later by reconciliation). */
   addApplyListener(fn: (job: JobDoc) => Promise<void>) {
@@ -469,6 +483,7 @@ export class SipService {
 
   async createTrunk(raw: unknown, actorId: string, meta: RequestMeta = {}) {
     const { password: rawPassword, ...rest } = asObject(raw);
+    this.assertNotMeta(rest as { operator: string }); // Phase 11
     const input = TrunkInput.parse(rest);
     const password = this.parsePassword(rawPassword);
     if (input.authMode === 'register' && password === undefined) throw new SipError('invalid', 'registration trunks need the carrier password', [{ path: 'password', message: 'required for registration trunks' }]);
@@ -493,7 +508,9 @@ export class SipService {
   async updateTrunk(id: string, raw: unknown, actorId: string, meta: RequestMeta = {}) {
     const cur = await this.trunks().findOne({ _id: id });
     if (!cur) throw new SipError('not_found', 'trunk not found');
+    this.assertNotMeta(cur); // Phase 11
     const { password: rawPassword, ...patch } = asObject(raw);
+    this.assertNotMeta(patch as { operator: string }); // Phase 11
     const password = this.parsePassword(rawPassword);
     const input = TrunkInput.parse({
       name: cur.name,
@@ -550,6 +567,7 @@ export class SipService {
   async deleteTrunk(id: string, actorId: string, meta: RequestMeta = {}) {
     const cur = await this.trunks().findOne({ _id: id });
     if (!cur) throw new SipError('not_found', 'trunk not found');
+    this.assertNotMeta(cur); // Phase 11
     const [dids, eps] = await Promise.all([this.dids().countDocuments({ trunk_id: id }), this.endpoints().countDocuments({ outbound_trunk_id: id })]);
     if (dids || eps) throw new SipError('in_use', `trunk is in use by ${dids} DID(s) and ${eps} endpoint(s); remove those first`);
     await this.trunks().deleteOne({ _id: id });
@@ -561,7 +579,9 @@ export class SipService {
 
   private async checkDidRefs(i: DidInput) {
     const fields: { path: string; message: string }[] = [];
-    if (!(await this.trunks().findOne({ _id: i.trunkId }))) fields.push({ path: 'trunkId', message: 'trunk not found' });
+    const trunkDoc = await this.trunks().findOne({ _id: i.trunkId });
+    if (!trunkDoc) fields.push({ path: 'trunkId', message: 'trunk not found' });
+    else if (trunkDoc.operator === 'meta') fields.push({ path: 'trunkId', message: 'WhatsApp (Meta) trunks have no DIDs; they are managed by their WhatsApp connection' }); // Phase 11
     const ep = i.routeEndpointId ? await this.endpoints().findOne({ _id: i.routeEndpointId }) : null;
     if (i.routeEndpointId && !ep) fields.push({ path: 'routeEndpointId', message: 'endpoint not found' });
     // A DID allocated to an application only routes to that application's voice accounts, and vice versa.
@@ -670,6 +690,7 @@ export class SipService {
 
     const trunks: RenderTrunk[] = [];
     for (const t of enabledTrunks) {
+      if (t.operator === 'meta') continue; // Phase 11: rendered by the Meta profile below
       let password: string | null = null;
       if (t.auth_mode === 'register') {
         password = t.secret_id ? await this.vault.getById(t.secret_id) : null;
@@ -699,7 +720,14 @@ export class SipService {
     const mode = (await this.settings().findOne({ _id: 'calls.runtime_mode' }))?.value;
     const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
     const join = callRuntime === 'controlled' && enabledEps.some((e) => !!e.app_id);
-    return { revision, endpoints, trunks, callRuntime, join, fraud: { blockedPrefixes: fraudCfg.blockedPrefixes } };
+    const fraud = { blockedPrefixes: fraudCfg.blockedPrefixes }; // Phase 13
+    // Phase 11: WhatsApp trunks, only when the Meta module is attached and a Meta trunk exists.
+    const mp = this.meta && enabledTrunks.some((t) => t.operator === 'meta') ? await this.meta.renderPart(enabledTrunks, false) : null;
+    if (mp) {
+      trunks.push(...mp.trunks);
+      return { revision, endpoints, trunks, callRuntime, join, fraud, ...(mp.metaTls ? { metaTls: mp.metaTls } : {}), ...(mp.skipped.length ? { metaSkipped: mp.skipped } : {}) };
+    }
+    return { revision, endpoints, trunks, callRuntime, join, fraud };
   }
 
   /** Phase 13 (ADR-62): what the dialplan needs from the fraud policy: blocked prefixes and the per-endpoint concurrency limit (direct mode). */
@@ -711,6 +739,21 @@ export class SipService {
     const policy = fraudPolicyOf(policyRow?.value);
     const byName = new Map(limits.map((l) => [l._id.slice('endpoint:'.length), l.max_concurrent]));
     return { blockedPrefixes: policy.blockedPrefixes, maxConcurrentOf: (u) => byName.get(u) ?? policy.endpointDefaults.maxConcurrent };
+  }
+
+  /** Phase 11: the networks the firewall opens for Meta's SIP and RTP; empty while no Meta trunk is rendered. */
+  async metaFirewallCidrs(): Promise<string[]> {
+    if (!this.meta) return [];
+    const trs = await this.trunks().find({ operator: 'meta', enabled: true }).toArray();
+    if (!trs.length) return [];
+    return (await this.meta.renderPart(trs, false)).metaCidrs;
+  }
+
+  /** Phase 11: whether apply jobs carry a metaCidrs parameter (any Meta trunk or confirmed Meta range exists), so installations without WhatsApp keep their job parameters unchanged. */
+  private async metaFirewallManaged(): Promise<boolean> {
+    if (!this.meta) return false;
+    const [t, s] = await Promise.all([this.trunks().countDocuments({ operator: 'meta' }), this.settings().countDocuments({ _id: 'meta.ip_ranges' })]);
+    return t + s > 0;
   }
 
   /** Enabled trunks' signalling networks and IPv4 hosts, plus the owner's client networks. */
@@ -732,14 +775,16 @@ export class SipService {
     return { pjsip: createHash('sha256').update(r.pjsipRedacted).digest('hex'), dialplan: r.sha256.dialplan };
   }
 
-  private contentHash(r: { pjsip: string; dialplan: string }, firewall: string[]): string {
-    return createHash('sha256').update(JSON.stringify([r.pjsip, r.dialplan, [...firewall].sort()])).digest('hex');
+  private contentHash(r: { pjsip: string; dialplan: string }, firewall: string[], metaCidrs: string[] = []): string {
+    // Phase 11: the Meta networks join the hash only when there are any, so every existing hash stays identical.
+    const parts = metaCidrs.length ? [r.pjsip, r.dialplan, [...firewall].sort(), [...metaCidrs].sort()] : [r.pjsip, r.dialplan, [...firewall].sort()];
+    return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
   }
 
   /** Hash of what would be installed, independent of the revision number in the file headers. */
   private async currentContentHash(): Promise<string> {
-    const [input, firewall] = await Promise.all([this.buildRenderInput(0), this.firewallCidrs()]);
-    return this.contentHash(renderAsterisk(input), firewall);
+    const [input, firewall, metaCidrs] = await Promise.all([this.buildRenderInput(0), this.firewallCidrs(), this.metaFirewallCidrs()]);
+    return this.contentHash(renderAsterisk(input), firewall, metaCidrs);
   }
 
   private async lastApplied() {
@@ -771,7 +816,7 @@ export class SipService {
   async preview() {
     await this.reconcileVersions();
     const revision = await this.nextRevision();
-    const [input, firewallCidrs, applied] = await Promise.all([this.buildRenderInput(revision), this.firewallCidrs(), this.lastApplied()]);
+    const [input, firewallCidrs, applied, metaCidrs] = await Promise.all([this.buildRenderInput(revision), this.firewallCidrs(), this.lastApplied(), this.metaFirewallCidrs()]);
     const r = renderAsterisk(input);
     return {
       revision,
@@ -779,6 +824,7 @@ export class SipService {
       dialplan: r.dialplan,
       sha256: this.shownHashes(r),
       firewallCidrs,
+      ...(metaCidrs.length ? { metaCidrs } : {}), // Phase 11
       // Same rule as overview(): the hash must ignore the revision number in the file headers.
       pendingChanges: await this.pendingChanges(applied),
     };
@@ -792,7 +838,7 @@ export class SipService {
     const revision = await this.nextRevision();
     // Taken before reading any state: voice-account changes up to this instant are contained in the render.
     const renderStartedAt = this.now();
-    const [input, firewallCidrs] = await Promise.all([this.buildRenderInput(revision), this.firewallCidrs()]);
+    const [input, firewallCidrs, metaCidrs, metaManaged] = await Promise.all([this.buildRenderInput(revision), this.firewallCidrs(), this.metaFirewallCidrs(), this.metaFirewallManaged()]);
     const r = renderAsterisk(input);
     const doc: ConfigVersionDoc = {
       _id: randomUUID(),
@@ -801,7 +847,7 @@ export class SipService {
       render_started_at: renderStartedAt,
       status: 'applying',
       sha256: this.shownHashes(r),
-      content_sha256: this.contentHash(renderAsterisk({ ...input, revision: 0 }), firewallCidrs),
+      content_sha256: this.contentHash(renderAsterisk({ ...input, revision: 0 }), firewallCidrs, metaCidrs),
       files: { pjsip: r.pjsipRedacted, dialplan: r.dialplan },
       job_id: null,
       created_at: this.now(),
@@ -815,14 +861,14 @@ export class SipService {
     }
     let job: JobDoc;
     try {
-      job = await this.jobs.start('asterisk.apply', { revision, sha256: r.sha256, firewallCidrs }, actorId, meta, { pjsip: r.pjsip, dialplan: r.dialplan });
+      job = await this.jobs.start('asterisk.apply', { revision, sha256: r.sha256, firewallCidrs, ...(metaManaged ? { metaCidrs } : {}) }, actorId, meta, { pjsip: r.pjsip, dialplan: r.dialplan }); // Phase 11: metaCidrs
     } catch (err) {
       // The job never started (busy / invalid): the revision never ran, so do not leave it behind.
       await this.versions().deleteOne({ _id: doc._id, status: 'applying' }).catch(() => undefined);
       throw err;
     }
     await this.versions().updateOne({ _id: doc._id }, { $set: { job_id: job._id } });
-    await this.log(actorId, meta, { action: 'sip.config.apply_requested', targetType: 'config_version', targetId: doc._id, details: { revision, jobId: job._id, firewallCidrs } });
+    await this.log(actorId, meta, { action: 'sip.config.apply_requested', targetType: 'config_version', targetId: doc._id, details: { revision, jobId: job._id, firewallCidrs, ...(metaManaged ? { metaCidrs } : {}) } });
     return { job, revision };
   }
 

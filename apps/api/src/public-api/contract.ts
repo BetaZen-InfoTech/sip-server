@@ -9,6 +9,8 @@ import { AnswerCallInput, RejectCallInput } from '../rtc/ring-model';
 import { IceServerModel, WEBRTC_ROUTES } from '../rtc/rtc-contract';
 import { RTC_HARDENING_ROUTES } from '../rtc/rtc-hardening-contract';
 import { BILLING_ROUTES } from './billing-contract';
+import { BIZENLY_ROUTES } from './bizenly-contract'; // Phase 11 (B)
+import { META_ROUTES } from './meta-contract'; // Phase 11 (A)
 import { COMPLIANCE_ROUTES } from './compliance-contract';
 
 /**
@@ -73,6 +75,22 @@ export const ERROR_CODES = [
   'disclosure_not_approved',
   'fraud_blocked',
   'spend_cap_reached',
+  // Phase 11
+  'binding_required',
+  'binding_mismatch',
+  'binding_not_allowed',
+  'workstation_not_mapped',
+  'agency_not_mapped',
+  'storefront_not_mapped',
+  'provisioning_not_allowed',
+  'qr_session_not_supported',
+  'app_not_eligible',
+  'meta_not_ready',
+  'meta_api_error',
+  'whatsapp_permission_required',
+  'permission_request_limited',
+  'business_initiated_unavailable',
+  'opted_out',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -82,7 +100,11 @@ const limit = z.coerce.number().int().min(1).max(200).default(50);
 export const ListQuery = z.object({ cursor: z.string().max(400).optional(), limit });
 export type ListQuery = z.infer<typeof ListQuery>;
 
-export const ListVoiceAccountsQuery = ListQuery.extend({ tenantId: z.string().uuid().optional(), state: z.enum(['pending_apply', 'active', 'disabled']).optional() });
+export const ListVoiceAccountsQuery = ListQuery.extend({
+  tenantId: z.string().uuid().optional(),
+  workstationId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(), // Phase 11
+  state: z.enum(['pending_apply', 'active', 'disabled']).optional(),
+});
 export const ListDevicesQuery = ListQuery.extend({ voiceAccountId: z.string().uuid().optional(), state: z.enum(['active', 'revoked']).optional() });
 export const ListDidsQuery = ListQuery.extend({ tenantId: z.string().uuid().optional() });
 const isoDate = z.string().datetime({ offset: true });
@@ -118,6 +140,8 @@ export const VoiceAccountModel = z
     sip: z.object({ username: z.string(), extension: z.string() }),
     webrtc: z.boolean().describe('The endpoint speaks WebRTC (DTLS-SRTP, ICE) over WSS.'),
     incomingMode: z.enum(['sip', 'claim']).describe('`sip` rings the account\'s SIP contacts; `claim` offers incoming calls to devices (see answerCall).'),
+    agencyId: z.string().nullable().describe('Bizenly agency of the tenant, copied when the account was created.'),
+    workstationId: z.string().nullable().describe('Bizenly workstation of the tenant, copied when the account was created.'),
     outbound: z.object({ callerId: z.string(), allowedPrefixes: z.array(z.string()) }).nullable(),
     createdAt: stamp,
     updatedAt: stamp,
@@ -161,6 +185,8 @@ export const CallModel = z
     talkSeconds: z.number().int().nullable(),
     endReason: z.string().nullable(),
     metadata: z.record(z.string(), z.string()),
+    channel: z.enum(['voice', 'whatsapp']).describe('`whatsapp` for calls over an official Meta WhatsApp Business Calling connection.'),
+    whatsapp: z.object({ connectionId: uuid, phoneNumberId: z.string(), callId: z.string().nullable() }).nullable(),
   })
   .meta({ id: 'Call', description: 'A call as the application sees it (also the `data` of call webhook events).' });
 
@@ -195,6 +221,8 @@ export const MeModel = z
   .object({
     application: z.object({ id: uuid, name: z.string(), kind: z.string(), status: z.string(), mapping: z.record(z.string(), z.unknown()) }),
     scopes: z.array(z.string()),
+    binding: z.object({ agencyId: z.string().nullable(), workstationId: z.string().nullable(), tenantId: uuid.nullable(), voiceAccountId: uuid.nullable() }).nullable().describe('The agency, workstation (tenant) or voice account this token is limited to; null = the whole application.'),
+    profile: z.object({ requireBinding: z.enum(['none', 'workstation']) }).nullable().describe('Bizenly profile of the application; null for other applications.'),
     limits: z.object({
       maxVoiceAccounts: z.number().int(),
       maxConcurrentCalls: z.number().int(),
@@ -318,10 +346,30 @@ export const ROUTES: readonly RouteSpec[] = [
     path: 'auth/token',
     scope: null,
     summary: 'OAuth 2.0 client credentials token',
-    description: 'Credentials in HTTP Basic or in the body (JSON or form). Errors use the OAuth error format `{error, error_description}`.',
+    description:
+      'Credentials in HTTP Basic or in the body (JSON or form). Errors use the OAuth error format `{error, error_description}`. Optional `tenant_id`, `workstation_id`, `agency_id`, `voice_account_id` and `storefront_host` bind the token to that part of the application; a token cannot be widened afterwards. A refused binding answers 400 `invalid_target`.',
     tag: 'Auth',
-    body: z.object({ grant_type: z.literal('client_credentials'), client_id: z.string().optional(), client_secret: z.string().optional(), scope: z.string().optional() }),
-    response: { status: 200, schema: z.object({ access_token: z.string(), token_type: z.literal('Bearer'), expires_in: z.number().int(), scope: z.string() }) },
+    body: z.object({
+      grant_type: z.literal('client_credentials'),
+      client_id: z.string().optional(),
+      client_secret: z.string().optional(),
+      scope: z.string().optional(),
+      tenant_id: z.string().uuid().optional(),
+      workstation_id: z.string().optional(),
+      agency_id: z.string().optional(),
+      voice_account_id: z.string().uuid().optional(),
+      storefront_host: z.string().optional(),
+    }),
+    response: {
+      status: 200,
+      schema: z.object({
+        access_token: z.string(),
+        token_type: z.literal('Bearer'),
+        expires_in: z.number().int(),
+        scope: z.string(),
+        binding: z.object({ agencyId: z.string().nullable(), workstationId: z.string().nullable(), tenantId: z.string().nullable(), voiceAccountId: z.string().nullable() }).nullable(),
+      }),
+    },
     errors: ['rate_limited'],
     idempotent: false,
   },
@@ -718,6 +766,9 @@ export const ROUTES: readonly RouteSpec[] = [
   // Phase 12: usage charges and statements (billing:read).
   ...BILLING_ROUTES,
   ...COMPLIANCE_ROUTES,
+  // Phase 11
+  ...META_ROUTES,
+  ...BIZENLY_ROUTES,
 ];
 
 const BY_ID = new Map<string, RouteSpec>(ROUTES.map((r) => [r.operationId, r]));

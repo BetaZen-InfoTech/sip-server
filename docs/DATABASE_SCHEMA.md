@@ -92,6 +92,7 @@ The migration also inserts the setting `apps.auto_apply` (`{ enabled: false }`) 
 | `devices` | `app_id`, `tenant_id`, `voice_account_id`, `installation_id`, `platform`, `push_kind`, `push_env`, `push_topic`, `push_secret_id` (vault reference, never the token), `push_fingerprint` (HMAC), `push_suffix`, push result fields, `state` (active, revoked), `last_seen_at` | unique `app_id, installation_id`; `app_id, voice_account_id, state`; unique partial `app_id, push_fingerprint` for active devices; TTL 30 days after `revoked_at` for revoked devices |
 
 The migration also inserts the setting `rtc.settings` (`{ enabled: true, credentialTtlSeconds: 14400, forceRelay: false }`) with `$setOnInsert`, so an owner's value is never overwritten. `voice_accounts.incoming_mode` and the endpoint field `webrtc` are optional; an absent value means `sip` and `false`.
+
 ## 0008 IVR, AI and translation (Phase 10, migration `0008_ai_ivr`)
 
 Ids are UUID strings and timestamps are BSON dates. Validators list the required fields and enums; they do not set `additionalProperties: false`. Settings are inserted with `$setOnInsert`, so an owner's values are never overwritten. Because versions are insert-only, flows and agents are archived, never deleted.
@@ -163,6 +164,22 @@ New settings rows: `monitoring.settings`, `alerts.settings`, `billing.settings`,
 Indexes added to existing collections: `call_sessions` `rating_cursor` (partial on `ended_at`), `cdr_records` `rating_cursor`, `recordings` `{state, started_at}`.
 
 Retention (fixed): metric samples 14 days, call quality 30 days, resolved alerts 180 days, retention runs 365 days; call events 180 days and the event outbox 30 days are unchanged. Owner-set retention (call sessions, CDR, usage records) is in Compliance; the ledger is never deleted.
+
+## Migration 0010_meta_apps (Phase 11)
+
+Idempotent; seeds use `$setOnInsert`; backfills only set missing fields. All `_id` values are strings, dates are UTC.
+
+| Collection | Purpose | Indexes |
+|---|---|---|
+| `meta_connections` | One WhatsApp number: ids (`waba_id`, `phone_number_id`, `business_number`), `sip` profile, vault secret ids (`secrets`, never values), `hook_key`, `trunk_id`/`trunk_name`, `state`, `blockers`, `capabilities`, `evidence`, `route`, `outbound_enabled` | unique `phone_number_id`, `business_number`, `hook_key`, `trunk_name`; `{app_id, created_at}` |
+| `meta_call_permissions` | Per connection and WhatsApp user: status, expiry, source, unanswered counter (`_id` = `connection:digits`) | `{connection_id, updated_at}`, `{app_id, updated_at}` |
+| `meta_permission_requests` | Sent permission requests (rate limit and audit) | `{connection_id, wa_id, created_at}`, TTL 35 days |
+| `meta_webhook_events` | Dedupe and evidence only, no payloads (`_id` = sha256 of the event key) | `{connection_id, received_at}`, TTL 8 days; service role: find, insert |
+| `meta_call_links` | WACID to session link, Meta event and status | partial `{session_id}`, `{connection_id, created_at}`, TTL 90 days |
+| `meta_outbound_requests` | Pre-authorized business-initiated calls (`_id` = session id, expires after 120 s) | `{app_id, created_at}`, `{state, expires_at}`, TTL 30 days |
+| `app_profiles` | Bizenly/WAapi behaviour per application (`_id` = application id). No seed: a missing document means the defaults | none beyond `_id` |
+
+Changes to existing collections: `sip_trunks` validator now allows `operator: 'meta'`, `auth_mode: 'meta'`, `transport: 'tls'` and an optional `meta` sub-document; `tenants` and `voice_accounts` gain `agency_id` and `workstation_id` (backfilled from the tenant's external reference for Bizenly; index `{app_id, workstation_id}` and `{app_id, agency_id}`); `app_access_tokens` gain an optional `binding`; `call_sessions` gain optional `channel` and `wa`. Settings: `meta.ip_ranges` (confirmed list) and `meta.ip_ranges.proposal` (last RADB fetch, not used until confirmed).
 
 ## Migration 0011_hardening (Phase 13, Builder A: telephony and WebRTC)
 

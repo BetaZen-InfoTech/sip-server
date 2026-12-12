@@ -19,7 +19,7 @@ describe('0009_ops_billing', () => {
     return migrate(store);
   };
 
-  it('is registered last and applies twice without changing anything', async () => {
+  it('is registered and applies twice without changing anything', async () => {
     expect(MIGRATIONS.map((m) => m.id)).toContain('0009_ops_billing');
     const again = await redo();
     expect(again.applied).toEqual(['0009_ops_billing']);

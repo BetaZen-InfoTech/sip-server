@@ -87,6 +87,47 @@ Follow it with `call.*` webhooks, the `/v1/events` WebSocket (resume with `curso
 
 `sdk/typescript` (`@betazen/sip-sdk`, no dependencies) and `sdk/dart` (`betazen_sip`) wrap the token handling, idempotency keys, retries, webhook verification and the event stream. Server-side only: never ship the client secret in the storefront, the CMS or the Flutter app.
 
+## Agencies, workstations, storefronts and token binding (release 0.8)
+
+The owner controls the mapping in Applications → the application → **Bizenly** tab. It now has structured parts, all validated:
+
+| Mapping part | Meaning |
+|---|---|
+| `agencies[]` | Each agency with its workstation IDs. A workstation appears once across the whole mapping |
+| `storefronts[]` | Storefront hostname → one mapped workstation (lowercase FQDN, unique) |
+| `agencyId` + `workstationIds` | The release 0.6 form. Still valid and shown read-only; the owner can move it into `agencies` with one button |
+
+Every tenant valid in 0.7 stays valid. Tenants and voice accounts carry `agency_id` and `workstation_id` (copied at creation, immutable).
+
+**Token binding.** `POST /v1/auth/token` accepts `workstation_id`, `agency_id`, `tenant_id`, `voice_account_id` and `storefront_host`
+(a storefront host is resolved to its workstation through the mapping). The binding is stored on the token and **re-validated on every
+request** against the live mapping and the database. A token bound to workstation W1 gets `403 binding_mismatch` on any resource of W2 or
+of another agency; an agency-bound token reaches only the workstations of that agency; a voice-account-bound token cannot use management
+routes; list routes return only the bound rows; the WebSocket stream delivers only events of the bound tenants. Removing a workstation
+from the mapping makes the next request fail with `403 tenant_not_mapped`. A route that has no binding rule is refused for bound tokens.
+
+```js
+const r = await fetch(`${BETAZEN_URL}/v1/auth/token`, { method: 'POST',
+  headers: { Authorization: 'Basic ' + basic, 'Content-Type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams({ grant_type: 'client_credentials', workstation_id: 'ws-a1' }) });
+// { access_token, expires_in, binding: { agencyId, workstationId, tenantId, voiceAccountId } }
+```
+
+Profile (Bizenly tab): **require token binding** (recommended `workstation`: unbound tokens are then refused on resource routes but may call
+`/v1/me`, `GET /v1/tenants`, usage), allow Bizenly to create the tenant of a mapped workstation itself
+(`POST /v1/bizenly/workstations/:id/provision`, scope `tenants:provision`), default incoming mode (SIP or claim), and a limit of voice
+accounts per workstation. The **binding tester** shows what a token with given parameters would be bound to, without issuing one.
+
+Bizenly routes: `GET /v1/bizenly/workstations`, `POST /v1/bizenly/workstations/:workstationId/provision`,
+`GET /v1/bizenly/storefronts/resolve?host=`. See [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
+
+**WhatsApp calling for a Bizenly workstation.** A Bizenly application can own Meta connections: the owner (or Bizenly with
+`meta:provision`) creates a connection for the workstation's tenant, see [META_WHATSAPP_SETUP.md](META_WHATSAPP_SETUP.md). A
+workstation-bound token only sees and uses its own workstation's connection.
+
+Status: IMPLEMENTED with automated isolation tests (two agencies, two workstations). No real Bizenly backend or credentials exist, so
+the integration is proven with the SDKs and tests only; nothing is VERIFIED against Bizenly.
+
 ## Isolation rules
 
 - The workstation and agency always come from the authenticated mapping. A `workstationId` in a

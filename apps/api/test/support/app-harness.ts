@@ -39,8 +39,8 @@ export interface V1Harness extends Harness {
 
 let revision = 1000;
 
-export async function makeV1Harness(opts: { appRateOverride?: number } = {}): Promise<V1Harness> {
-  const h = await makeHarness();
+export async function makeV1Harness(opts: { appRateOverride?: number; appOpts?: Record<string, unknown> } = {}): Promise<V1Harness> {
+  const h = await makeHarness(opts.appOpts ? { appOpts: opts.appOpts } : {});
   const pub = await createPublicApp(h.ctx, { logger: false, tokenRatePerMinute: 100_000, generalRatePerMinute: 100_000, appRateOverride: opts.appRateOverride });
   const v1 = () => request(pub.getHttpServer());
   let rangeStart = 2000;

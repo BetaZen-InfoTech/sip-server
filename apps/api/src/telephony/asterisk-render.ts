@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { JOIN_EXTENSION, WEBRTC_RTP_TIMEOUT_S } from '../rtc/contracts';
 import { formatNumber, inboundForms, type Codec, type NumberFormat, type OperatorId } from './sip-model';
+import { renderMetaTransport, renderMetaTrunk } from './meta-render'; // Phase 11
 
 /**
  * Renders the generated part of the Asterisk configuration (blueprint §12): one PJSIP file and one
@@ -39,11 +40,11 @@ export interface RenderEndpoint {
 
 export interface RenderTrunk {
   name: string;
-  operator: OperatorId;
-  authMode: 'ip' | 'register';
+  operator: OperatorId | 'meta'; // Phase 11: 'meta' = WhatsApp Business Calling
+  authMode: 'ip' | 'register' | 'meta';
   host: string;
   port: number;
-  transport: 'udp' | 'tcp';
+  transport: 'udp' | 'tcp' | 'tls';
   matchCidrs: string[];
   codecs: Codec[];
   dtmfMode: 'rfc4733' | 'inband' | 'info';
@@ -54,6 +55,8 @@ export interface RenderTrunk {
   password: string | null;
   fromDomain: string | null;
   dids: { e164: string; endpointUsername: string | null; label: string; /** Phase 10: an IVR or AI route exists for this number (controlled mode only). */ managed?: boolean }[];
+  /** Phase 11: WhatsApp (Meta) profile; the trunk is rendered by meta-render.ts. */
+  meta?: RenderMetaProfile;
 }
 
 export interface RenderInput {
@@ -69,6 +72,24 @@ export interface RenderInput {
   join?: boolean;
   /** Phase 13: destination prefixes the owner blocked; an endpoint prefix inside one is not rendered. Absent = none. */
   fraud?: { blockedPrefixes: string[] };
+  /** Phase 11: render the TLS transport for WhatsApp trunks (certificate host that is installed). */
+  metaTls?: { host: string } | null;
+  /** Phase 11: WhatsApp trunks that exist but are not rendered yet, with the reason (written as comment lines). */
+  metaSkipped?: { name: string; reason: string }[];
+}
+
+/** Phase 11: what the renderer needs for one WhatsApp (Meta) trunk. */
+export interface RenderMetaProfile {
+  phoneNumberId: string;
+  businessE164: string;
+  usernameForm: 'e164_noplus' | 'e164';
+  srtp: 'SDES' | 'DTLS';
+  identify: 'header' | 'ip';
+  ipCidrs: string[];
+  fromDomain: string;
+  codecs: Codec[];
+  /** Plain text: outbound digest authentication needs it; MD5 digests are derived for inbound. */
+  password: string;
 }
 
 export interface RenderedConfig {
@@ -114,6 +135,8 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
   // SIP over WebSocket (TLS is terminated by nginx; Asterisk sees plain ws on loopback). Only when a WebRTC endpoint
   // exists, so installations without WebRTC endpoints keep byte-identical output.
   if (input.endpoints.some((e) => e.webrtc)) L.push('[transport-ws]', 'type = transport', 'protocol = ws', 'allow_reload = yes', '');
+  if (input.metaTls && input.trunks.some((t) => t.meta)) L.push(...renderMetaTransport()); // Phase 11
+  if (input.metaSkipped?.length) L.push(...input.metaSkipped.map((x) => `; WhatsApp trunk ${x.name} not rendered: ${x.reason}`), ''); // Phase 11
 
   for (const e of input.endpoints) {
     L.push(
@@ -154,6 +177,10 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
   }
 
   for (const t of input.trunks) {
+    if (t.meta) {
+      L.push(...renderMetaTrunk(t, t.meta, redact)); // Phase 11
+      continue;
+    }
     const id = `trunk-${t.name}`;
     const peer = `sip:${t.host}:${t.port}`;
     L.push(

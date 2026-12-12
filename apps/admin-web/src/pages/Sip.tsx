@@ -572,11 +572,11 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
     setEditing(t);
     setForm({
       name: t.name,
-      operator: t.operator,
-      authMode: t.authMode,
+      operator: t.operator === 'meta' ? 'generic' : t.operator,
+      authMode: t.authMode === 'meta' ? 'ip' : t.authMode,
       host: t.host,
       port: t.port,
-      transport: t.transport,
+      transport: t.transport === 'tls' ? 'tcp' : t.transport,
       matchCidrs: t.matchCidrs.join('\n'),
       codecs: t.codecs,
       dtmfMode: t.dtmfMode,
@@ -664,12 +664,12 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
               {data.trunks.map((t) => (
                 <tr key={t.id} className="border-t border-slate-100 align-top" data-testid={`trunk-${t.name}`}>
                   <td className="py-1.5 pr-3 font-mono text-xs">{t.name}</td>
-                  <td className="pr-3">{data.operators.find((o) => o.id === t.operator)?.title ?? t.operator}</td>
+                  <td className="pr-3">{t.operator === 'meta' ? 'WhatsApp (Meta)' : (data.operators.find((o) => o.id === t.operator)?.title ?? t.operator)}</td>
                   <td className="pr-3 font-mono text-xs">
                     {t.host}:{t.port} {t.transport}
                   </td>
                   <td className="pr-3 text-xs">
-                    {t.authMode === 'ip' ? 'IP' : 'Registration'}{' '}
+                    {t.authMode === 'meta' ? 'Digest (Meta)' : t.authMode === 'ip' ? 'IP' : 'Registration'}{' '}
                     {t.authMode === 'register' && <Badge tone={t.hasPassword ? 'green' : 'red'}>{t.hasPassword ? 'password stored' : 'no password'}</Badge>}
                   </td>
                   <td className="pr-3">{t.maxChannels}</td>
@@ -677,12 +677,20 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
                     <Badge tone={t.enabled ? 'green' : 'gray'}>{t.enabled ? 'enabled' : 'disabled'}</Badge>
                   </td>
                   <td className="whitespace-nowrap text-right">
-                    <button className="btn btn-secondary px-2 py-1" onClick={() => startEdit(t)}>
-                      Edit
-                    </button>{' '}
-                    <button className="btn btn-danger px-2 py-1" onClick={() => void remove(t)}>
-                      Delete
-                    </button>
+                    {t.operator === 'meta' ? (
+                      <span className="text-xs text-slate-500" data-testid={`trunk-managed-${t.name}`}>
+                        WhatsApp (Meta), managed by its connection · <a className="underline" href="#/whatsapp">open WhatsApp calling</a>
+                      </span>
+                    ) : (
+                      <>
+                        <button className="btn btn-secondary px-2 py-1" onClick={() => startEdit(t)}>
+                          Edit
+                        </button>{' '}
+                        <button className="btn btn-danger px-2 py-1" onClick={() => void remove(t)}>
+                          Delete
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}

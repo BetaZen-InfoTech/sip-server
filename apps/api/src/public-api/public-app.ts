@@ -19,6 +19,10 @@ import { V1ComplianceController } from './v1-compliance.controller';
 import { V1Controller } from './v1.controller';
 import { V1AiController } from './v1-ai.controller'; // Phase 10
 import { V1IvrController } from './v1-ivr.controller'; // Phase 10
+import { V1MetaController } from './v1-meta.controller'; // Phase 11 (A)
+import { MetaWebhookController } from './meta-webhook.controller'; // Phase 11 (A)
+import { V1BizenlyController } from './v1-bizenly.controller'; // Phase 11 (B)
+import { BindingError } from '../apps/binding'; // Phase 11
 
 export { AppTokenGuard, RequireScope };
 export type { PublicRequest };
@@ -35,7 +39,16 @@ const TokenRequest = z.object({
   client_id: z.string().max(100).optional(),
   client_secret: z.string().max(200).optional(),
   scope: z.string().max(500).optional(),
+  // Phase 11: token binding (validated in the handler so a bad value answers invalid_target, not unsupported_grant_type)
+  tenant_id: z.string().max(100).optional(),
+  workstation_id: z.string().max(200).optional(),
+  agency_id: z.string().max(200).optional(),
+  voice_account_id: z.string().max(100).optional(),
+  storefront_host: z.string().max(300).optional(),
 });
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REF_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const HOST_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 @Controller()
 export class PublicController {
@@ -81,10 +94,38 @@ export class PublicController {
       if (!requested.every((s) => (SCOPE_NAMES as readonly string[]).includes(s))) return oauthError(400, 'invalid_scope', 'unknown scope requested');
       scopes = requested as Scope[];
     }
+    // Phase 11: optional binding of the token to a tenant, workstation, agency, voice account or storefront.
+    const b = parsed.data;
+    const bad = (v: string | undefined, ok: (s: string) => boolean) => v !== undefined && !ok(v);
+    if (bad(b.tenant_id, (s) => UUID_RE.test(s)) || bad(b.voice_account_id, (s) => UUID_RE.test(s)) || bad(b.workstation_id, (s) => REF_RE.test(s)) || bad(b.agency_id, (s) => REF_RE.test(s)) || bad(b.storefront_host, (s) => HOST_RE.test(s.trim().toLowerCase()))) {
+      return oauthError(400, 'invalid_target', 'tenant_id and voice_account_id must be UUIDs, workstation_id and agency_id plain identifiers, storefront_host a hostname');
+    }
+    const wanted = { tenantId: b.tenant_id, workstationId: b.workstation_id, agencyId: b.agency_id, voiceAccountId: b.voice_account_id, storefrontHost: b.storefront_host?.trim().toLowerCase() };
+    const meta = { ip: req.ip ?? null, requestId: req.requestId ?? null };
     try {
-      const t = await this.ctx.apps.issueToken(clientId, clientSecret, scopes, { ip: req.ip ?? null, requestId: req.requestId ?? null });
-      return res.status(200).json({ access_token: t.accessToken, token_type: t.tokenType, expires_in: t.expiresIn, scope: t.scope });
+      const t = await this.ctx.apps.issueToken(clientId, clientSecret, scopes, meta, {
+        bind: async (app) => {
+          try {
+            return await this.ctx.binding.resolveForToken(app, wanted);
+          } catch (err) {
+            if (err instanceof BindingError) {
+              await this.ctx.audit
+                .append({ actorType: 'application', actorId: app._id, action: 'api.token_denied', result: 'denied', ip: meta.ip, requestId: meta.requestId, targetType: 'application', targetId: app._id, details: { reason: err.code } })
+                .catch(() => undefined);
+            }
+            throw err;
+          }
+        },
+      });
+      return res.status(200).json({
+        access_token: t.accessToken,
+        token_type: t.tokenType,
+        expires_in: t.expiresIn,
+        scope: t.scope,
+        binding: t.binding ? { agencyId: t.binding.agencyId, workstationId: t.binding.workstationId, tenantId: t.binding.tenantId, voiceAccountId: t.binding.voiceAccountId } : null,
+      });
     } catch (err) {
+      if (err instanceof BindingError) return oauthError(400, 'invalid_target', err.message);
       if (err instanceof AppError) {
         if (err.code === 'app_disabled') return oauthError(400, 'unauthorized_client', 'application is disabled');
         if (err.code === 'invalid_scope') return oauthError(400, 'invalid_scope', err.message);
@@ -99,11 +140,14 @@ export class PublicController {
   @UseGuards(AppTokenGuard)
   @Route('me')
   async me(@Req() req: PublicRequest) {
-    const { app, scopes } = req.application!;
+    const { app, scopes, binding } = req.application!;
     const p = await this.ctx.policies.get(app._id);
     return {
       application: { id: app._id, name: app.name, kind: app.kind, status: app.status, mapping: app.mapping },
       scopes,
+      // Phase 11
+      binding: binding ? { agencyId: binding.agencyId, workstationId: binding.workstationId, tenantId: binding.tenantId, voiceAccountId: binding.voiceAccountId } : null,
+      profile: app.kind === 'bizenly' ? { requireBinding: (await this.ctx.profiles.bizenly(app._id)).requireBinding } : null,
       limits: {
         maxVoiceAccounts: p.maxVoiceAccounts,
         maxConcurrentCalls: p.maxConcurrentCalls,
@@ -139,7 +183,7 @@ class PublicModule {
   static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController, V1Controller, V1IvrController, V1AiController, RtcPublicController, RtcTicketPublicController, RingPublicController, V1BillingController, V1ComplianceController],
+      controllers: [PublicController, V1Controller, V1IvrController, V1AiController, RtcPublicController, RtcTicketPublicController, RingPublicController, V1BillingController, V1ComplianceController, V1MetaController, MetaWebhookController, V1BizenlyController],
       providers: [
         { provide: APP_CONTEXT, useValue: ctx },
         { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },
@@ -169,6 +213,8 @@ export async function createPublicApp(
   server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? 1200, 60_000).middleware('v1'));
   server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? 30, 60_000).middleware('token'));
   server.use([`/${PUBLIC_PREFIX}/ivr`, `/${PUBLIC_PREFIX}/ai`], express.json({ limit: '256kb', strict: true, type: 'application/json' })); // Phase 10
+  server.use(`/${PUBLIC_PREFIX}/integrations/meta/webhook`, express.raw({ type: () => true, limit: '1mb' })); // Phase 11: raw bytes for X-Hub-Signature-256
+  server.use(`/${PUBLIC_PREFIX}/integrations/meta/webhook-relay`, express.json({ limit: '768kb', strict: true, type: 'application/json' })); // Phase 11
   server.use(express.json({ limit: '64kb', strict: true, type: 'application/json' }));
   server.use(`/${PUBLIC_PREFIX}/auth/token`, express.urlencoded({ extended: false, limit: '4kb', type: 'application/x-www-form-urlencoded' }));
   server.use(errorHandler(filter));

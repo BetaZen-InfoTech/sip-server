@@ -15,6 +15,8 @@ import { V1AiController } from '../../src/public-api/v1-ai.controller'; // Phase
 import { V1IvrController } from '../../src/public-api/v1-ivr.controller'; // Phase 10
 import { V1BillingController } from '../../src/public-api/v1-billing.controller';
 import { V1ComplianceController } from '../../src/public-api/v1-compliance.controller';
+import { V1MetaController } from '../../src/public-api/v1-meta.controller'; // Phase 11 (A)
+import { V1BizenlyController } from '../../src/public-api/v1-bizenly.controller'; // Phase 11 (B)
 import { buildOpenApi } from '../../src/public-api/openapi';
 import { generateDart, generateTypeScript } from '../../src/public-api/sdk-codegen';
 
@@ -24,7 +26,7 @@ const METHODS: Record<number, string> = { [RequestMethod.GET]: 'get', [RequestMe
 /** Every handler of the two public controllers with its path (below /v1), method and registry id. */
 function handlers() {
   const out: { id: string | undefined; method: string; path: string; scope: unknown }[] = [];
-  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, ''], [RtcPublicController, ''], [RtcTicketPublicController, ''], [RingPublicController, ''], [V1IvrController, ''], [V1AiController, ''], [V1BillingController, ''], [V1ComplianceController, '']] as const) {
+  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, ''], [RtcPublicController, ''], [RtcTicketPublicController, ''], [RingPublicController, ''], [V1IvrController, ''], [V1AiController, ''], [V1BillingController, ''], [V1ComplianceController, ''], [V1MetaController, ''], [V1BizenlyController, '']] as const) {
     const proto = ctrl.prototype as unknown as Record<string, unknown>;
     for (const name of Object.getOwnPropertyNames(proto)) {
       // Phase 10: read the descriptor, never invoke accessors (controllers have private getters over `ctx`).
@@ -78,7 +80,8 @@ describe('OpenAPI document and route registry', () => {
   it('exposes no infrastructure: no trunk, apply, config, job or admin path', () => {
     for (const p of Object.keys(doc.paths)) {
       expect(p.startsWith('/v1/')).toBe(true);
-      expect(p).not.toMatch(/trunk|apply|config|jobs|admin|provision|secret/i);
+      // Phase 11: the two tenant/WhatsApp provisioning routes are application-scoped, not infrastructure.
+      expect(p.replace(/integrations\/meta\/provision|bizenly\/workstations\/\{workstationId\}\/provision/, '')).not.toMatch(/trunk|apply|config|jobs|admin|provision|secret/i);
     }
   });
 

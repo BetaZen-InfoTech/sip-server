@@ -87,6 +87,7 @@ Written for this phase (run results are recorded by the integrator, not here):
 9. Migration 0007 as the admin role; the service role can read and write `devices` and `ring_sessions`.
 
 Until 1 to 7 pass, RTC-01 to RTC-03 stay IMPLEMENTED, not TESTED or VERIFIED, and RTC-04 stays BLOCKED for live push and real devices.
+
 ## Phase 10: IVR, AI calling and translation
 
 Status: written, **not run** (this section was written together with the panel; the integrator records the real results below). Nothing in Phase 10 is VERIFIED.
@@ -144,6 +145,7 @@ Run result: _not run yet (needs the merged API)._
 10. Firewall: no new public port; the admin and public body limits behave as designed.
 
 Live run result: _not run yet._
+
 ## Phase 12 tests and live checks
 
 Automated tests written for release 0.7.x (not yet run together; the integration run decides TESTED):
@@ -174,6 +176,31 @@ Automated tests written for release 0.7.x (not yet run together; the integration
 12. Restart `betazen-api` during a running backup and during an upgrade: the runs resume and finish correctly.
 
 Blocked until the owner provides input: SMTP account (alert email), S3-compatible storage (off-site), release signing key and hosting URL, real rate sheets, legal review; network and VPN rollback needs Phase 5.
+
+## Phase 11 tests and live checks
+
+Automated (written; the integration run after the merge decides TESTED):
+
+- `apps/api/test/meta/`: `graph-client` (URL, headers, `appsecret_proof`, error scrubbing, size and time limits), `ip-ranges` (RADB parsing, merge, limits, confirmation), `connection` (rules per application kind, write-only credentials, state machine, configuration order), `webhook` (handshake, signatures over raw bytes, dedupe, minimisation, relay), `permissions` (gate matrix, request limits, revocation, country list), `render` (SDES/DTLS, header and IP identify, redaction, byte-identical output without Meta), `runtime` (inbound to a number that is also a PSTN DID, claim, IVR, header mismatch, outbound only when pre-authorized, revoked between request and dial), `v1-meta`, `admin-meta`.
+- `test/agent/helper-validator-meta.spec.ts`, `test/database/migration-0010.spec.ts`, Bizenly specs (`test/apps/binding.spec.ts`, `bizenly-mapping.spec.ts`, `profiles.spec.ts`, `test/public-api/binding-rules.spec.ts`, `test/http/bizenly-isolation.spec.ts`, `waapi-status.spec.ts`).
+- Browser (`e2e/admin-panel.spec.ts`, written, not run before the merge): WhatsApp calling page with honest BLOCKED states, wizard validation, QR WAapi cannot be chosen, credentials and IP ranges need step-up, the SIP page shows the Meta trunk as managed, Bizenly mapping validation and binding tester.
+
+Live checks after the merge on the dev server (each with the expected result; **none has been run**):
+
+1. `apply` with an IVR-routed DID passes the helper (the `Stasis(bz-calls,did,...)` fix).
+2. sip-meta A record; `meta-tls-sync` issues or extends the certificate; files in `/etc/asterisk/betazen-tls`; `META_SIP_TLS_HOST` set; `openssl s_client -verify_hostname <host> -connect <host>:5061` succeeds.
+3. RADB fetch returns about 22 prefixes; confirm; `ufw status` shows `betazen-meta` rules for 5061/tcp and the RTP range only.
+4. With a real number: checks pass; configure SIP; Meta settings show our hostname and app id; password vaulted; apply; `pjsip show endpoint trunk-wa-...` loaded; `can_receive_call_sip` AVAILABLE.
+5. Inbound WhatsApp call: INVITE identified by the header, digest answered by Meta (record the username form), media both ways, audio beyond 60 s, hold/mute without re-INVITE to Meta, BYE both ways, WACID stored, `calls` webhooks correlated, state `tested`.
+6. Claim mode: a WhatsApp call rings the Flutter/WebRTC device and is answered within the 25 s window.
+7. IVR and AI agent routes on the WhatsApp number (Opus/PCMA negotiation).
+8. Call permission request, reply webhook, record; `GET call_permissions` while SIP is enabled (record whether Meta allows it).
+9. Business-initiated call: 407 then authenticated INVITE accepted with SDES (or record that Meta needs DTLS/ICE/Opus and switch the connection to DTLS); the messaging account header reaches Meta; refusal without permission.
+10. Certificate renewal dry run (`certbot renew --dry-run --cert-name betazen-domains`) runs the deploy hook; Asterisk restarts only when idle.
+11. A signature from Meta verifies against the app secret on the raw body; relay from a test backend.
+12. Bizenly: bound tokens against the real server (`/v1/me`, cross-workstation 403), WebSocket filtering.
+
+Blocked until the owner provides input: Meta Business account, WABA, Cloud API number with messaging limit of at least 2,000, Live app with Advanced access, system-user token, app secret; Meta pricing for business-initiated calls (no rates are invented: billing shows Meta legs unrated until the owner adds a rate card); real Bizenly and WAapi backends.
 
 ## Phase 13: security hardening, testing and performance
 

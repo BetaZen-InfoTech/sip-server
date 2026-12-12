@@ -1,6 +1,9 @@
 import { existsSync } from 'node:fs';
 import { AgentClient } from './agent/agent-client';
 import { ApplicationService } from './apps/application.service';
+import { BindingService } from './apps/binding'; // Phase 11
+import { AppProfileService } from './apps/profiles.service'; // Phase 11
+import { createMetaModule, type MetaModule } from './integrations/meta'; // Phase 11
 import { CallRequestService } from './apps/call-requests.service';
 import type { EventsOptions } from './apps/contracts';
 import { PolicyService } from './apps/policy.service';
@@ -86,6 +89,10 @@ export interface AppContext {
   sipGuard: SipGuardService;
   suspension: AppSuspensionService;
   orphans: OrphanSweeper;
+  /** Phase 11: Bizenly/WAapi profiles, token binding and the WhatsApp (Meta) calling module. */
+  profiles: AppProfileService;
+  binding: BindingService;
+  meta: MetaModule;
   now: () => Date;
 }
 
@@ -143,6 +150,8 @@ export interface AppContextOptions {
   /** Phase 10 tests: prompt directory, AI provider origins and media/jobs timing. */
   voice?: { promptsDir?: string };
   ai?: AiModuleOptions;
+  /** Phase 11 tests: Graph transport, TLS probe and whois for the WhatsApp module. */
+  meta?: { transport?: import('./integrations/meta/graph-client').MetaHttpTransport; tlsProbe?: (host: string, port: number) => Promise<{ ok: boolean; detail: string }>; whois?: (query: string) => Promise<string> };
   /** Tests: Phase 12 overrides. */
   phase12?: { alertMailer?: AlertMailer; procRoot?: string; metricsPort?: number; s3?: S3Transport; httpsGet?: HttpsGetFn; opsStatusDir?: string; backupsDir?: string; releaseKeyFile?: string };
 }
@@ -227,6 +236,32 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   // Phase 12: billing first (no dependencies on the others), then monitoring, which reads everything through the database.
   const ops = createOpsModule({ store, audit, vault, keyring, jobs, calls: runtime, recordings, config, now, log: (level, msg) => console.error(`[ops] ${level}: ${msg}`), opsStatusDir: opts.phase12?.opsStatusDir ?? config.BETAZEN_OPS_STATUS_DIR, backupsDir: opts.phase12?.backupsDir ?? config.BETAZEN_BACKUPS_DIR, releaseKeyFile: opts.phase12?.releaseKeyFile ?? config.BETAZEN_RELEASE_KEY_FILE, s3: opts.phase12?.s3, httpsGet: opts.phase12?.httpsGet });
   runtime.attach({ optOut: ops.compliance });
+  // Phase 11: profiles and binding (B), then the WhatsApp module (A) with its call-runtime hook.
+  const profiles = new AppProfileService({ store, audit, now });
+  tenancy.useProfiles(profiles);
+  const binding = new BindingService({ store, audit, tenancy, profiles, now });
+  events.useBindingFilter((auth) => binding.streamFilter(auth));
+  const meta = createMetaModule({
+    store,
+    vault,
+    audit,
+    jobs,
+    sip,
+    tenancy,
+    apps,
+    bus: events.bus,
+    ari: () => runtime.ari(),
+    runtime: () => runtime,
+    optOut: () => ops.compliance,
+    runtimeEnvFile: config.BETAZEN_RUNTIME_ENV_FILE,
+    now,
+    log: warn,
+    ...(opts.meta ?? {}),
+  });
+  runtime.attach({ meta: meta.calls });
+  meta.calls.follow();
+  sip.addApplyListener(() => meta.connections.onApplied());
+  void meta.connections.refreshTrunkNames().catch(() => undefined);
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
   // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
@@ -253,7 +288,7 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const suspension = new AppSuspensionService({ store, audit, now, sip, tickets: wsTickets, runtime, provisioning, log: warn });
   apps.addStatusListener(suspension.onStatus);
   const orphans = new OrphanSweeper({ store, audit, now, sip, provisioning, log: warn });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, now };
 }
 
 /** What a successful job changes in the recorded state. */

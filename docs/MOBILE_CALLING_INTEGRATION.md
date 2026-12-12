@@ -186,3 +186,10 @@ Rules for your app:
 5. Never log the URL or the ticket.
 
 The Flutter sample (`examples/flutter_calling`) already connects to `wsTicket.url` and refuses to join with an expired ticket. During an upgrade the owner can switch the panel to monitor mode (WebSocket access, SIP security) for up to 168 hours: connections without a ticket are then counted but allowed. Enforce mode is the default.
+
+## WhatsApp calls (release 0.8)
+
+An incoming WhatsApp call to a connection routed to a voice account in **claim mode** uses the same ring session, push and atomic claim as
+any other incoming call; the call carries `channel: 'whatsapp'`. Meta waits only 30 to 60 seconds for the answer, so the ring window for
+WhatsApp calls is **25 seconds**: make sure the push arrives quickly and the app answers within it. Hold, mute and transfer work on this side
+of the call; Meta does not support re-INVITEs, so no media renegotiation is sent to Meta.

@@ -36,7 +36,7 @@ export class V1Controller {
   @Route('listTenants')
   async listTenants(@Req() req: PublicRequest) {
     const q = parseWith(ListQuery, req.query);
-    return guarded(() => this.ctx.tenancy.pageTenants(req.application!.app, q));
+    return guarded(() => this.ctx.tenancy.pageTenants(req.application!.app, q, req.bindingScope?.tenantIds)); // Phase 11: a bound token sees its own tenants
   }
 
   @Get('tenants/:id')
@@ -125,7 +125,7 @@ export class V1Controller {
   @Get('calls/active')
   @Route('activeCalls')
   async activeCalls(@Req() req: PublicRequest) {
-    return guarded(() => this.ctx.callRequests.active(req.application!.app));
+    return guarded(() => this.ctx.callRequests.active(req.application!.app, req.bindingScope)); // Phase 11: bound tokens see their own tenants / voice account
   }
 
   @Get('calls/:id')
@@ -142,7 +142,7 @@ export class V1Controller {
       // Phase 10 modes (ai_agent, ivr) are not available yet; never pretend to start them.
       throw new ApiError(422, 'mode_not_supported', 'only mode agent_first is available; AI and IVR modes arrive in a later release');
     }
-    return guarded(() => this.ctx.callRequests.originate(req.application!.app, body, metaOf(req)));
+    return guarded(() => this.ctx.callRequests.originate(req.application!.app, body, metaOf(req), req.bindingScope)); // Phase 11: internal destinations stay inside the binding
   }
 
   @Post('calls/:id/hangup')

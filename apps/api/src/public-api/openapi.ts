@@ -60,6 +60,22 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   disclosure_not_approved: 409,
   fraud_blocked: 403,
   spend_cap_reached: 403,
+  // Phase 11
+  binding_required: 403,
+  binding_mismatch: 403,
+  binding_not_allowed: 403,
+  workstation_not_mapped: 404,
+  agency_not_mapped: 403,
+  storefront_not_mapped: 404,
+  provisioning_not_allowed: 403,
+  qr_session_not_supported: 409,
+  app_not_eligible: 422,
+  meta_not_ready: 409,
+  meta_api_error: 502,
+  whatsapp_permission_required: 403,
+  permission_request_limited: 429,
+  business_initiated_unavailable: 422,
+  opted_out: 403,
 };
 
 export function apiVersion(): string {

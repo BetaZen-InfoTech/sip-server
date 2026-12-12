@@ -27,14 +27,17 @@ export const SCOPES = {
   'numbers:route': 'Route the application\'s DIDs to its IVR flows or AI agents',
   'billing:read': 'Read the application\'s own usage charges and usage statements',
   'compliance:write': 'Add numbers to the application\'s own do-not-call list and look numbers up',
+  // Phase 11
+  'whatsapp:permissions': 'Request and read WhatsApp call permissions of the application\'s users',
+  'tenants:provision': 'Create tenants for workstations the owner has mapped (Bizenly)',
 } as const;
 export type Scope = keyof typeof SCOPES;
 export const SCOPE_NAMES = Object.keys(SCOPES) as [Scope, ...Scope[]];
 
 export const DEFAULT_SCOPES: Record<AppKind, Scope[]> = {
-  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write'],
-  waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write'],
-  meta_whatsapp: ['calls:read', 'calls:control', 'meta:provision'],
+  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write', 'tenants:provision'], // Phase 11: + tenants:provision
+  waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write', 'whatsapp:permissions'], // Phase 11: + whatsapp:permissions
+  meta_whatsapp: ['calls:read', 'calls:control', 'meta:provision', 'whatsapp:permissions', 'numbers:route'], // Phase 11: + whatsapp:permissions, numbers:route
   custom: ['calls:read'],
 };
 
@@ -67,6 +70,9 @@ export const WEBHOOK_EVENTS = [
   'call.ring_cancelled',
   'call.reconnecting',
   'call.reconnected',
+  // Phase 11
+  'whatsapp.call_permission.updated',
+  'whatsapp.connection.updated',
   'webhook.test',
 ] as const;
 
@@ -78,7 +84,39 @@ const id = (label: string) =>
     .max(128)
     .regex(/^[A-Za-z0-9_.:-]+$/, `${label}: letters, digits and _ . : - only`);
 const digits = (label: string) => z.string({ error: `${label} is required` }).trim().regex(/^\d{5,32}$/, `${label} must be the numeric ID from Meta`);
+const fqdnLower = z
+  .string({ error: 'Host is required' })
+  .trim()
+  .toLowerCase()
+  .regex(/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, 'Host must be a fully qualified hostname such as shop.agency.example');
 const httpsUrl = z.string().trim().max(2048).url().refine((u) => u.startsWith('https://'), 'must start with https://');
+
+/** Phase 11 cross-field rules of the Bizenly mapping: every workstation, agency and storefront appears once. */
+function bizenlyMappingRules(
+  m: { agencyId?: string; workstationIds: string[]; agencies: { agencyId: string; workstationIds: string[] }[]; storefronts: { host: string; workstationId: string }[] },
+  ctx: z.RefinementCtx,
+): void {
+  const seen = new Set<string>();
+  const add = (ws: string, path: (string | number)[]) => {
+    if (seen.has(ws)) ctx.addIssue({ code: 'custom', path, message: `workstation ${ws} is listed more than once (a workstation belongs to exactly one agency)` });
+    seen.add(ws);
+  };
+  m.workstationIds.forEach((w, i) => add(w, ['workstationIds', i]));
+  const agencyIds = new Set<string>();
+  if (m.agencyId) agencyIds.add(m.agencyId);
+  m.agencies.forEach((a, i) => {
+    if (agencyIds.has(a.agencyId)) ctx.addIssue({ code: 'custom', path: ['agencies', i, 'agencyId'], message: `agency ${a.agencyId} is listed more than once` });
+    agencyIds.add(a.agencyId);
+    a.workstationIds.forEach((w, j) => add(w, ['agencies', i, 'workstationIds', j]));
+  });
+  if (seen.size > 5000) ctx.addIssue({ code: 'custom', path: ['workstationIds'], message: 'at most 5000 workstations in total' });
+  const hosts = new Set<string>();
+  m.storefronts.forEach((s, i) => {
+    if (!seen.has(s.workstationId)) ctx.addIssue({ code: 'custom', path: ['storefronts', i, 'workstationId'], message: `storefront ${s.host} points at workstation ${s.workstationId}, which is not mapped` });
+    if (hosts.has(s.host)) ctx.addIssue({ code: 'custom', path: ['storefronts', i, 'host'], message: `storefront host ${s.host} is listed more than once` });
+    hosts.add(s.host);
+  });
+}
 
 /**
  * How an application's own identifiers map to this platform. Tenant identity is always taken
@@ -88,11 +126,15 @@ export const MAPPING_SCHEMAS = {
   bizenly: z
     .object({
       bizenlyApplicationId: id('Bizenly application ID'),
-      agencyId: id('Agency ID').optional(),
+      agencyId: id('Agency ID').optional(), // legacy: the agency of `workstationIds`
       workstationIds: z.array(id('Workstation ID')).max(500).default([]),
+      // Phase 11: several agencies, and the storefront hostnames that belong to a workstation.
+      agencies: z.array(z.object({ agencyId: id('Agency ID'), workstationIds: z.array(id('Workstation ID')).max(500) }).strict()).max(100).default([]),
+      storefronts: z.array(z.object({ host: fqdnLower, workstationId: id('Workstation ID') }).strict()).max(2000).default([]),
       backendUrl: httpsUrl.optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine(bizenlyMappingRules),
   waapi: z
     .object({
       waapiAccountId: id('WAapi account ID'),
