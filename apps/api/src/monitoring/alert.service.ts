@@ -308,11 +308,10 @@ export class AlertService {
     if (p.notify !== undefined) set.notify = p.notify;
     if (p.forS !== undefined) set.for_s = p.forS;
     if (p.repeatS !== undefined) set.repeat_s = p.repeatS;
-    await this.rulesCol().updateOne(
-      { _id: id },
-      { $set: set, $setOnInsert: { kind: id, enabled: true, notify: true, for_s: def.forS, repeat_s: def.repeatS, builtin: true } as never },
-      { upsert: true },
-    );
+    // MongoDB refuses a path that is in both $set and $setOnInsert, so the insert defaults only cover fields not being set.
+    const onInsert: Record<string, unknown> = { kind: id, enabled: true, notify: true, for_s: def.forS, repeat_s: def.repeatS, builtin: true };
+    for (const k of Object.keys(set)) delete onInsert[k];
+    await this.rulesCol().updateOne({ _id: id }, { $set: set, $setOnInsert: onInsert as never }, { upsert: true });
     const after = ruleView(def, await this.rulesCol().findOne({ _id: id }));
     await this.d.audit.append({
       actorType: 'owner',

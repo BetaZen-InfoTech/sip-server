@@ -12,6 +12,19 @@ import { VersionsPanel } from './VersionsPanel';
 
 type Tab = 'configure' | 'versions';
 
+/** A freshly created agent is a bare draft (the server fills defaults only when it is published); give the editor every field it reads. */
+function withEditorDefaults(c: AiAgentDetail['config']): AiAgentDetail['config'] {
+  if (c.kind !== 'voice_agent') return c;
+  return {
+    ...c,
+    pipeline: c.pipeline ?? { type: 'realtime', providerId: '', model: '' },
+    turn: c.turn ?? { endSilenceMs: 600, bargeIn: true, bargeInMinMs: 250, maxResponseSec: 30 },
+    limits: c.limits ?? { maxSessionSec: 600, maxTurns: 100, maxConcurrent: 5 },
+    handover: c.handover ?? { target: null, onProviderFailure: 'hangup', onBudget: 'hangup' },
+    tools: c.tools ?? { handover: true, endCall: true },
+  };
+}
+
 export function AgentWorkspace({ id, onBack }: { id: string; onBack: () => void }) {
   const [agent, setAgent] = useState<AiAgentDetail | null>(null);
   const [config, setConfig] = useState<AiAgentDetail['config'] | null>(null);
@@ -22,9 +35,10 @@ export function AgentWorkspace({ id, onBack }: { id: string; onBack: () => void 
   const load = useCallback(async () => {
     try {
       const d = await api<AiAgentDetail>('GET', `/ai/agents/${encodeURIComponent(id)}`);
+      const cfg = withEditorDefaults(d.config);
       setAgent(d);
-      setConfig(d.config);
-      setBase(JSON.stringify(d.config));
+      setConfig(cfg);
+      setBase(JSON.stringify(cfg));
       setError(null);
     } catch (e) {
       setError(e);

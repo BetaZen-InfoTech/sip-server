@@ -12,7 +12,7 @@ export function UsageTable({ names }: { names: { providers: Record<string, strin
   const [from, setFrom] = useState(daysAgo(6));
   const [to, setTo] = useState(today());
   const [groupBy, setGroupBy] = useState<GroupBy>('day');
-  const res = useResource(() => api<{ rows: AiUsageRow[]; totals: AiUsageCounters & { sessions: number } }>('GET', `/ai/usage?from=${from}&to=${to}&groupBy=${groupBy}`), [from, to, groupBy]);
+  const res = useResource(() => api<{ rows: AiUsageRow[]; totals: AiUsageCounters & { sessions: number } }>('GET', `/ai/usage?from=${from}&to=${to}&groupBy=${groupBy === 'day' ? 'owner' : groupBy}`), [from, to, groupBy]);
   const bad = from > to;
   const rows = res.data?.rows ?? [];
   const estimated = rows.some((r) => r.estimatedCost);

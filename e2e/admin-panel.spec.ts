@@ -1024,12 +1024,12 @@ test.describe.serial('owner admin panel', () => {
     // Add a menu node on the Design tab; it must not break validation of unrelated nodes.
     await page.getByRole('tab', { name: 'Design' }).click();
     await page.getByLabel('New node name').fill('main_menu');
-    await page.getByLabel('Type', { exact: true }).selectOption('menu');
+    await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('menu');
     await page.getByRole('button', { name: 'Add node' }).click();
     await expect(page.getByTestId('node-form-main_menu')).toBeVisible();
     await expect(page.getByTestId('issue-list')).toContainText('main_menu'); // its prompt has no audio
     await page.getByRole('button', { name: 'Save draft' }).click();
-    await expect(page.getByText('Saved.', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Saved. A draft with errors')).toBeVisible();
 
     // Remove it again so the flow can be published with the audio that exists.
     await page.getByRole('button', { name: 'Delete node' }).click();
@@ -1094,7 +1094,7 @@ test.describe.serial('owner admin panel', () => {
     // The key is write-only and needs a fresh verification. Fake key, never sent anywhere: no test is run.
     await ageMfa();
     await row.getByRole('button', { name: 'Set key' }).click();
-    await page.getByLabel('API key').fill('sk-test-not-a-key');
+    await page.getByRole('textbox', { name: 'API key' }).fill('sk-test-not-a-key');
     await page.getByRole('button', { name: 'Save key' }).click();
     await stepUpIfAsked(page, secret, true);
     await expect(row).not.toContainText('BLOCKED: no key');
@@ -1129,7 +1129,8 @@ test.describe.serial('owner admin panel', () => {
 
     // Choose the realtime pipeline with the key-less provider from the previous test.
     await page.getByLabel('Pipeline type').selectOption('realtime');
-    await page.getByLabel('Realtime provider').selectOption({ label: 'OpenAI e2e (BLOCKED: no key)' });
+    await page.getByRole('combobox', { name: /^Realtime provider/ }).selectOption({ label: 'OpenAI e2e (BLOCKED: no key)' });
+    await page.getByLabel('Realtime model').fill('gpt-realtime');
     await expect(page.getByTestId('agent-key-blocked')).toBeVisible();
 
     // Publishing is refused with the BLOCKED reason (or is disabled while other errors remain).
@@ -1242,7 +1243,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('rate-card-list').getByText('active', { exact: true }).first()).toBeVisible();
 
     // Simulate against the now-active card: 60 s at 0.45 per minute.
-    await page.getByLabel('Direction', { exact: true }).last().selectOption('outbound');
+    await page.getByRole('form', { name: 'Simulate rating' }).getByRole('combobox', { name: /^Direction/ }).selectOption('outbound');
     await page.getByRole('button', { name: 'Simulate', exact: true }).click();
     await expect(page.getByTestId('simulate-result')).toContainText('0.45');
 
@@ -1274,7 +1275,7 @@ test.describe.serial('owner admin panel', () => {
     await signIn(page, secret);
 
     await openPage(page, 'Backups');
-    await expect(page.getByRole('heading', { name: 'Backups', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Backups', exact: true })).toBeVisible();
     await page.getByRole('tab', { name: 'Schedule and retention' }).click();
     await page.getByLabel('Back up automatically every day').check();
     await page.getByLabel('Time of day (UTC, HH:MM)').fill('25:99');
@@ -1296,10 +1297,10 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('tab', { name: 'Off-site' }).click();
     await expect(page.getByTestId('offsite-blocked')).toContainText('BLOCKED');
 
-    // No privileged agent in the harness: the failure is shown as an error and never as a started backup.
+    // No backup tools (age, mongodump) in the harness: the panel says BLOCKED and refuses to start, never a fake started backup.
     await page.getByRole('tab', { name: 'Backups', exact: true }).click();
-    await page.getByRole('button', { name: 'Back up now' }).click();
-    await expect(page.getByRole('alert').first()).toBeVisible();
+    await expect(page.getByText('Backup tools are missing on the server')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Back up now' })).toBeDisabled();
     await expect(page.getByText(/Backup .* started/)).toHaveCount(0);
     await noOverflow(page, 'Backups');
 

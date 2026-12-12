@@ -213,11 +213,11 @@ function Simulate() {
       </form>
       {result && (
         <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm" data-testid="simulate-result">
-          {'unrated' in result || 'reason' in result ? (
+          {typeof result.rated !== 'object' || result.rated === null ? (
             <p><Badge tone="amber">unrated</Badge> {String(result.reason ?? 'No active card or rule matches.')}</p>
           ) : (
             <p>
-              <strong>{String(result.amount ?? '')} {String(result.currency ?? '')}</strong> for {String(result.billableUnits)} billable units (card v{String(result.cardVersion)}, rule {String(result.ruleId)}).
+              <strong>{String((result.rated as Record<string, unknown>).amount ?? '')}</strong> for {String((result.rated as Record<string, unknown>).billableUnits)} billable units (card v{String((result.rated as Record<string, unknown>).cardVersion)}, rule {String((result.rated as Record<string, unknown>).ruleId)}).
             </p>
           )}
         </div>
