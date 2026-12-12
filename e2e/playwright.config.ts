@@ -24,8 +24,9 @@ export default defineConfig({
   testMatch: '*.spec.ts',
   fullyParallel: false,
   workers: 1,
-  timeout: 120_000,
-  expect: { timeout: 10_000 },
+  // A loaded machine (other builds running) can raise both limits: E2E_TEST_TIMEOUT_MS, E2E_EXPECT_TIMEOUT_MS.
+  timeout: Number(process.env.E2E_TEST_TIMEOUT_MS) || 120_000,
+  expect: { timeout: Number(process.env.E2E_EXPECT_TIMEOUT_MS) || 10_000 },
   reporter: [['list']],
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4173',
