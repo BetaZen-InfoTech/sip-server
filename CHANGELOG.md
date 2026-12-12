@@ -83,6 +83,11 @@ Phases 9, 10 and 12, built in parallel (for each phase: one designer, three buil
   - Late CDRs were ignored.
   - Reconciliation had a 1 % tolerance.
 
+- **Found by the browser tests after the merge:**
+  - Editing an alert rule failed with a database error.
+  - Opening a newly created AI agent crashed the editor.
+  - The rate card simulator showed "unrated" for a rated result.
+
 ### Still open (residual risks and gaps)
 - **Desk-phone and app SIP endpoints can be reached over `/rtc/ws` (WSS) with their digest credentials.** Carrier trunks are not exposed. A ticketed WebSocket is planned for Phase 13. Until then, use long random SIP passwords.
 - TURN has no per-credential quota, and its relay can reach all Asterisk RTP ports. The APNs topic is not checked against the bundle id.
