@@ -4,6 +4,7 @@ import { createAppContext } from './app-context';
 import { callRuntimeEnabled, loadConfig } from './config';
 import { assertSchemaCurrent, migrate } from './database/migrator';
 import { createAdminApp } from './http/admin-app';
+import { installJsonConsole, JsonNestLogger } from './logging/json-console';
 import { createPublicApp } from './public-api/public-app';
 
 /**
@@ -13,6 +14,8 @@ import { createPublicApp } from './public-api/public-app';
  */
 async function bootstrap() {
   const config = loadConfig();
+  // Phase 15: one JSON line per log record, with secrets redacted (ADR-81).
+  installJsonConsole({ component: 'betazen-api', nodeId: config.BETAZEN_NODE_ID });
   const log = new Logger('betazen-api');
   const ctx = await createAppContext(config);
   if (config.NODE_ENV === 'production') {
@@ -25,9 +28,11 @@ async function bootstrap() {
   if (interrupted) log.warn(`${interrupted} privileged job(s) were interrupted by a restart and marked failed`);
 
   const admin = await createAdminApp(ctx);
+  admin.useLogger(new JsonNestLogger('admin'));
   await admin.listen(config.ADMIN_LISTEN_PORT, config.ADMIN_LISTEN_HOST);
   log.log(`admin API listening on ${config.ADMIN_LISTEN_HOST}:${config.ADMIN_LISTEN_PORT}`);
   const pub = await createPublicApp(ctx);
+  pub.useLogger(new JsonNestLogger('public'));
   await pub.listen(config.PUBLIC_LISTEN_PORT, config.PUBLIC_LISTEN_HOST);
   log.log(`application API listening on ${config.PUBLIC_LISTEN_HOST}:${config.PUBLIC_LISTEN_PORT}`);
   // Phase 8: WebSocket stream on the public listener, webhook delivery worker, usage flush, originate sweeper.
@@ -39,6 +44,7 @@ async function bootstrap() {
   ctx.billing.start();
   ctx.monitoring.start();
   ctx.ops.start();
+  ctx.p15.start(); // Phase 15
 
   if (callRuntimeEnabled(config)) {
     ctx.calls.start();
@@ -59,6 +65,7 @@ async function bootstrap() {
     ctx.callRequests.stopSweeper();
     await ctx.monitoring.stop().catch(() => undefined);
     await ctx.billing.stop().catch(() => undefined);
+    await ctx.p15.stop().catch(() => undefined); // Phase 15
     await ctx.ops.stop().catch(() => undefined);
     ctx.provisioning.stop();
     await ctx.ai.stop().catch(() => undefined); // Phase 10

@@ -209,3 +209,19 @@ New `install.sh` flags:
 New stage `s150_ops` installs the `age` encryption tool and the MongoDB database tools (`mongodump`, `mongorestore`, `mongosh`), creates `/var/lib/betazen-backups`, `/var/lib/betazen-ops` and `/etc/betazen-sip/backup`, and installs the (initially disabled) backup timer. A failed tool installation is a warning: backups then report `tools_missing`. The health check now also lists the loopback-only metrics port 9464. No new public port is opened.
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for signing and hosting releases and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for backups.
+
+## 10. Phase 15: uninstall
+
+Uninstall is available only on the server console (Where: VPS SSH (root)); the panel shows the plan on **Server > Uninstall** but cannot start it.
+
+| Flag | Meaning |
+|---|---|
+| `--uninstall` | remove the controller after you type `UNINSTALL <hostname>` (or pass `--confirm-uninstall=<hostname>` without a terminal) |
+| `--dry-run` | with `--uninstall`: print the plan and change nothing |
+| `--purge-data` | also delete the controller database files (local MongoDB only), recordings, backups and keys; needs a second typed phrase `DELETE ALL DATA <hostname>` and a backup less than 24 hours old |
+
+Removed: the controller, agent, backup and drift services, the sudoers rule for the agent, the helper, BetaZen nginx sites (only files carrying the managed marker, with `nginx -t` before reload), firewall rules tagged by the controller (never SSH, 80 or 443), the coturn configuration, the fail2ban jail, logrotate and journald drop-ins, and `/opt/betazen-sip`. Asterisk is stopped and disabled; its binaries stay.
+
+Kept by default: MongoDB data (the local database is stopped, remote databases are never touched), `/etc/betazen-sip` (the master key is needed to read data and backups), `/var/lib/betazen-sip`, backups, recordings, logs, WireGuard and the SSH hardening file (removing it could turn password login back on).
+
+The installer also gains the stage `s155_setup_ops`: log rotation, a journald size cap, the hourly drift timer and the managed-file baselines. See [runbook: uninstall](runbooks/uninstall.md).

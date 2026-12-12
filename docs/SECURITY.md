@@ -231,3 +231,44 @@ Controls added in release 0.7.x (status IMPLEMENTED; reviewers can use this as a
 10. The API unit is unchanged (`ProtectSystem=strict`): it only reads the new directories.
 
 Known gaps: recordings are not encrypted at rest; multipart off-site upload is not implemented; network and VPN rollback waits for the Network Planner.
+
+
+## 15. Phase 15: setup, server and SSH, email OTP, WebAuthn, alerts, configuration, diagnostics, supervision
+
+Status: IMPLEMENTED (code and tests written). Nothing here is VERIFIED: it needs the live checks in [TESTING.md](TESTING.md). The summary of controls: no new public port; 16 new agent operations with strict schemas, fixed arguments and a second validation in the helper; every privileged mutation asks the owner to confirm it is them (step-up); typed phrases for the dangerous ones; lockout prevention for SSH and email OTP.
+
+### 15.1 Email OTP activation and fallback
+
+Activation needs SMTP configured and verified by a real test email, then a six-digit code mailed to the owner and entered back in the panel (stored only as a keyed hash, 10 minutes, 5 attempts, 60 s resend cooldown). After activation every new sign-in and step-up uses the email code plus the authenticator app, a recovery code or a security key. Email alone is never enough. If the email cannot be sent at sign-in the challenge switches to the console token (root access is stronger possession), an audit entry `auth.otp.fallback_console` and a security alert record are written, and the Security page shows the last fallback. Turning it off needs the typed phrase `TURN OFF EMAIL OTP`, or `betazen-sip email-otp off --confirm` on the console. Recovery codes and `betazen-sip owner reset --confirm` are unchanged.
+
+### 15.2 WebAuthn security keys
+
+An additional second factor; TOTP stays mandatory and cannot be removed. Available only when the request host equals the active production admin hostname (a browser-trusted certificate gives the secure context); on an IP address or a staging certificate it is BLOCKED by design. Challenges are 32 random bytes, stored hashed, single use and bound to the purpose and challenge. Origin, RP ID hash, user presence and the signature are verified; a signature counter that does not increase is refused, audited and alerted. Attestation is `none`: attestation statements are not verified, so any authenticator is accepted (residual risk). At most 10 keys. Removing a key needs step-up.
+
+### 15.3 Security alerts
+
+A poller reads the audit log from a stored cursor (the history present at migration time is never mailed). Mails: new sign-in, failed verification (one digest per 15 minutes), recovery code used, counter regression, and a digest of security-relevant configuration changes per minute. Mails never contain codes, tokens, passwords, call content or phone numbers. Without SMTP the record is `blocked_smtp` and the panel says so. At most 30 mails per hour; the rest are `suppressed`. The service role cannot delete alert records.
+
+### 15.4 SSH hardening and rollback
+
+The helper, not the API, checks sshd's own log for an accepted key login of the chosen user and fingerprint before it writes `/etc/ssh/sshd_config.d/00-betazen-hardening.conf` (password and keyboard-interactive login off, public key on, root login `prohibit-password` or `no`). `sshd -t` and `sshd -T` (also for the chosen user) must show the intended values, otherwise the previous state is restored. A transient systemd timer restores the previous state after 2 to 15 minutes unless the owner proves a new key login after the change and confirms. Rolling back now needs no step-up (protective). The controller never changes ports, `ListenAddress`, `AllowUsers`, `Match` blocks or `sshd_config` itself. Keys: only ed25519, ECDSA, security-key types and RSA of at least 3072 bits; no option prefixes; keys travel on stdin; `authorized_keys` is written atomically with mode 0600 and refused if the directory or file is a symlink or foreign-owned; the last key cannot be removed while password login is off. Residual risk: the proof depends on sshd logging to the journal or `auth.log`.
+
+### 15.5 Server operations allowlist and reboot
+
+Services: asterisk, nginx, coturn, fail2ban, redis-server, betazen-api and systemd-timesyncd, each with a fixed list of actions; nginx is tested with `nginx -t` first and cannot be stopped; the API restart is scheduled so the job can finish; MongoDB and the agent cannot be controlled from the panel. Stopping or restarting Asterisk, and rebooting, with calls connected needs a typed phrase. Reboot is delayed (60 to 600 s) and cancelable. Unit names and actions are checked in the API schema and again in bash.
+
+### 15.6 Configuration drift and secret files
+
+Managed files have fixed ids that map to fixed paths; no caller-controlled path exists. Files holding secrets (for example the coturn configuration) are never shown: only hashes, sizes and line counts. Previews of other files redact lines that look like secrets. Baseline restore validates the file (`nginx -t`, `sshd -t`, `visudo -cf` and similar) and puts the drifted content back if validation fails. Residual risk: the timer scans hourly, so a change between scans is seen at the next scan.
+
+### 15.7 Diagnostics
+
+Tests run in the API process with fixed targets only: loopback, the Let's Encrypt API host and the hostnames saved in the panel. There is no owner-supplied URL, so no request forgery surface. A privileged fact comes from a snapshot; a snapshot older than 24 hours gives a warning rather than a guessed pass. Reports contain no secrets. Residual risk: the outbound check contacts Let's Encrypt.
+
+### 15.8 Supervision consent and isolation
+
+Off by default; enabling needs an acknowledgement of a fixed text (version `supervision-v1`). Only owner endpoints can supervise; application calls are refused unless allowed; IVR, AI and translation calls are refused. With the notice policy `prompt` a prompt with stored audio must exist or supervision refuses to start (fail closed); it is played to the call on start and on escalation. One supervision per call, at most three at once, four hours at most, step-up on start and on every mode change, stop needs none. Supervision events are never published to applications. Residual risk: the notice relies on the content of the owner's prompt.
+
+### 15.9 Logging redaction, uninstall, residual risks
+
+Process logs are JSON lines; keys that look secret are removed and token, key, URL-credential and one-time-code patterns are removed from text. Uninstall exists only on the console, keeps data by default and never removes SSH hardening or SSH firewall rules; deleting data needs a second typed phrase and a backup less than 24 hours old. Residual risks, all documented above: attestation not verified, SSH proof depends on sshd logging, drift scan is hourly, diagnostics contact Let's Encrypt, supervision notice depends on the prompt.

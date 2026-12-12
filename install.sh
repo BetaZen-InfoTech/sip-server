@@ -17,6 +17,12 @@
 #               Center); the last line is 'BZ-INSTALL-RESULT ok version=<v>' or '... failed stage=<s>'
 #   --rollback  switch back to the previous release (refused when the database has newer
 #               migrations than that release knows), restart the services, run the health check
+#   --uninstall remove the controller (services, units, nginx site, helper, release files).
+#               Data is KEPT by default (MongoDB, backups, /etc/betazen-sip, recordings).
+#               Needs --confirm-uninstall=<hostname> or typing 'UNINSTALL <hostname>'.
+#               --purge-data additionally deletes the data above and needs the phrase
+#               'DELETE ALL DATA <hostname>' (typed, or --confirm-uninstall=<hostname> plus
+#               --confirm-purge=<hostname>). --dry-run lists what would be done.
 #   --release-key=FILE   pin the Ed25519 public key (PEM) that signs releases, then exit.
 #               Only this console command can set it; the panel can not.
 #
@@ -111,6 +117,11 @@ DOMAIN_ENV=/etc/betazen-sip/domain.env
 TLS_ACTIVE_HOST=""
 TURN_HOST_READY=""
 ROTATE_TURN_SECRET=0
+PURGE_DATA=0
+UNINSTALL_CONFIRM=""
+PURGE_CONFIRM=""
+UNINSTALL_DRY=0
+UNINSTALL_REQ=0
 
 # ---------------------------------------------------------------------- output
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_bld=$'\e[1m'; c_off=$'\e[0m'
@@ -129,7 +140,7 @@ usage() {
 for arg in "$@"; do
   case "$arg" in
     --check) MODE=check ;;
-    --dry-run) MODE=dry-run ;;
+    --dry-run) MODE=dry-run; UNINSTALL_DRY=1 ;;
     --resume) MODE=install ;;
     --mongodb=local|--mongodb=remote) DB_MODE_FLAG="${arg#--mongodb=}" ;;
     --mongodb=*) echo "--mongodb must be 'local' or 'remote'"; exit 64 ;;
@@ -144,12 +155,17 @@ for arg in "$@"; do
     --upgrade) UPGRADE=1 ;;
     --rollback) MODE=rollback ;;
     --release-key=*) RELEASE_KEY_FLAG="${arg#--release-key=}"; MODE=release-key ;;
-    --repair|--uninstall)
-      echo "$arg is not available in installer $INSTALLER_VERSION (planned: INS-08/INS-09/INS-12)."; exit 64 ;;
+    --uninstall) UNINSTALL_REQ=1 ;;
+    --purge-data) PURGE_DATA=1 ;;
+    --confirm-uninstall=*) UNINSTALL_CONFIRM="${arg#--confirm-uninstall=}" ;;
+    --confirm-purge=*) PURGE_CONFIRM="${arg#--confirm-purge=}" ;;
+    --repair)
+      echo "$arg is not available in installer $INSTALLER_VERSION (planned: INS-08/INS-12)."; exit 64 ;;
     *) echo "unknown option: $arg"; usage; exit 64 ;;
   esac
 done
 
+[ "$UNINSTALL_REQ" != 1 ] || MODE=uninstall
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash install.sh)"
 
 # Machine-readable outcome for the Update Center (--upgrade only): the last line on failure.
@@ -412,7 +428,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s150_ops)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s150_ops s155_setup_ops)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -2272,6 +2288,67 @@ health() {
 }
 
 
+# Phase 15: log rotation, journald limits, the hourly drift check and the configuration baseline.
+s155_setup_ops() {
+  write_managed /etc/logrotate.d/betazen-sip root:root 0644 <<'EOF'
+# Managed by BetaZen SIP Controller - edits are replaced; use the admin panel
+/var/log/betazen-sip/*.log /var/log/betazen-uninstall.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+  # journald: cap the disk use unless the owner already set a limit in another drop-in.
+  if ! grep -rqs '^SystemMaxUse=' /etc/systemd/journald.conf /etc/systemd/journald.conf.d --exclude=90-betazen.conf 2>/dev/null; then
+    install -d -m 0755 /etc/systemd/journald.conf.d
+    write_managed /etc/systemd/journald.conf.d/90-betazen.conf root:root 0644 <<'EOF'
+# Managed by BetaZen SIP Controller - edits are replaced; use the admin panel
+[Journal]
+SystemMaxUse=1G
+MaxRetentionSec=1month
+EOF
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+  fi
+  install -d -m 0700 -o root -g root "$STATE/managed-baseline"
+  install -d -m 0750 -o root -g betazen-api /var/lib/betazen-ops /var/lib/betazen-ops/p15
+  write_managed /etc/systemd/system/betazen-drift.service root:root 0644 <<EOF
+# Managed by BetaZen SIP Controller - edits are replaced; use the admin panel
+[Unit]
+Description=BetaZen managed configuration drift check
+
+[Service]
+Type=oneshot
+Environment=BZ_TRIGGER=timer
+ExecStart=$HELPER config-drift-scan
+Nice=10
+EOF
+  write_managed /etc/systemd/system/betazen-drift.timer root:root 0644 <<'EOF'
+# Managed by BetaZen SIP Controller - edits are replaced; use the admin panel
+[Unit]
+Description=Hourly BetaZen configuration drift check
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now betazen-drift.timer >/dev/null 2>&1 || warn "could not enable betazen-drift.timer"
+  # Baseline = the installer's output. Existing baselines are never replaced by this call.
+  if [ -x "$HELPER" ]; then
+    BZ_TRIGGER=installer "$HELPER" config-baseline installer >>"$LOG" 2>&1 || warn "configuration baseline could not be recorded (see $LOG)"
+    "$HELPER" config-drift-scan >>"$LOG" 2>&1 || warn "first drift scan did not complete (see $LOG)"
+  fi
+  ok "log rotation, journald limits and the drift check are in place"
+}
+
 # --rollback: switch to the previous release recorded in the journal. The database is never
 # touched; a release that does not know every applied migration is refused (restore a backup instead).
 do_rollback() {
@@ -2303,8 +2380,75 @@ do_rollback() {
   echo "BZ-INSTALL-RESULT ok version=$(sed -n 's/^version //p' "$prev/MANIFEST" 2>/dev/null | head -1)"
 }
 
+
+# --uninstall: console-only. Removes the controller; data stays unless --purge-data is given.
+do_uninstall() {
+  CURRENT_STAGE=uninstall
+  local host want ULOG=/var/log/betazen-uninstall.log
+  host="$(hostname)"
+  want="UNINSTALL $host"
+  local units="betazen-api.service betazen-agent.service betazen-backup.timer betazen-backup.service betazen-drift.timer betazen-drift.service"
+  local files="/etc/systemd/system/betazen-api.service /etc/systemd/system/betazen-agent.service /etc/systemd/system/betazen-backup.timer /etc/systemd/system/betazen-backup.service /etc/systemd/system/betazen-drift.timer /etc/systemd/system/betazen-drift.service /etc/nginx/sites-enabled/betazen-default /etc/nginx/sites-available/betazen-default /etc/logrotate.d/betazen-sip /etc/systemd/journald.conf.d/90-betazen.conf /usr/lib/betazen-sip/helpers/bz-helper"
+  echo "BetaZen SIP Controller - uninstall plan for $host"
+  echo "  Stops and removes: $units"
+  echo "  Removes: the nginx site, the privileged helper, the release files in $PREFIX"
+  if [ "$PURGE_DATA" = 1 ]; then
+    echo "  ALSO DELETES (irreversible): $ETC, $STATE, /var/lib/betazen-backups, /var/lib/betazen-ops, $PROMPTS_DIR, $LOGDIR,"
+    echo "    recordings under /var/spool/asterisk/recording and the betazen_sip database when MongoDB is local."
+  else
+    echo "  Keeps: MongoDB data, backups, $ETC (secrets and settings), $STATE, recordings and prompts. Re-running the installer restores service."
+  fi
+  echo "  Not touched: Asterisk, MongoDB, Redis, nginx and coturn packages, and the firewall rules."
+  if [ "$UNINSTALL_DRY" = 1 ]; then echo "dry run: nothing was changed"; return 0; fi
+  local got="$UNINSTALL_CONFIRM"
+  if [ -n "$got" ]; then got="UNINSTALL $got"; elif [ -t 0 ]; then
+    printf "Type '%s' to continue: " "$want"; read -r got || got=""
+  fi
+  [ "$got" = "$want" ] || die "not confirmed: pass --confirm-uninstall=$host or type '$want'"
+  if [ "$PURGE_DATA" = 1 ]; then
+    # Refuse without a fresh encrypted backup (the panel's Backups page writes <id>.tar.age).
+    if [ -z "$(find /var/lib/betazen-backups -maxdepth 1 -name 'bk-*.tar.age' -mmin -1440 2>/dev/null | head -1)" ]; then
+      die "--purge-data needs an encrypted backup from the last 24 hours in /var/lib/betazen-backups (create one on the Backups page and copy it off the server first)"
+    fi
+    local pwant="DELETE ALL DATA $host" pgot=""
+    if [ -n "$PURGE_CONFIRM" ]; then pgot="DELETE ALL DATA $PURGE_CONFIRM"; elif [ -t 0 ]; then
+      printf "Type '%s' to delete all data: " "$pwant"; read -r pgot || pgot=""
+    fi
+    [ "$pgot" = "$pwant" ] || die "data purge not confirmed: pass --confirm-purge=$host or type '$pwant'"
+  fi
+  install -d -m 0750 "$(dirname "$ULOG")"
+  exec > >(tee -a "$ULOG") 2>&1
+  info "uninstall started $(ts)"
+  local u f
+  for u in $units; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
+  for f in $files; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    # Only remove files this installer owns (marker) - helper and symlinks are exempt.
+    case "$f" in
+      */bz-helper|*/sites-enabled/*) rm -f -- "$f" ;;
+      *) if grep -qF "Managed by BetaZen SIP Controller" "$f" 2>/dev/null; then rm -f -- "$f"; else warn "$f is not managed by BetaZen; left in place"; fi ;;
+    esac
+  done
+  systemctl daemon-reload || true
+  if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1 || true; fi
+  [ -d "$PREFIX" ] && rm -rf -- "$PREFIX" && ok "removed $PREFIX"
+  if [ "$PURGE_DATA" = 1 ]; then
+    local mongo_mode; mongo_mode="$(env_get "$INSTALL_CONF" MONGODB_MODE 2>/dev/null || true)"
+    if [ "$mongo_mode" = local ] && command -v mongosh >/dev/null 2>&1; then
+      local admin_uri; admin_uri="$(env_get "$MONGO_ADMIN_ENV" MONGODB_ADMIN_URI 2>/dev/null || true)"
+      if [ -n "$admin_uri" ]; then
+        BZ_MURI="$admin_uri" BZ_DB="$MONGODB_DB" mongosh --quiet --norc --nodb --eval 'new Mongo(process.env.BZ_MURI).getDB(process.env.BZ_DB).dropDatabase()' >/dev/null 2>&1 && ok "dropped database $MONGODB_DB" || warn "could not drop database $MONGODB_DB"
+      fi
+    fi
+    rm -rf -- "$ETC" "$STATE" /var/lib/betazen-backups /var/lib/betazen-ops "$PROMPTS_DIR" "$LOGDIR" /var/spool/asterisk/recording
+    ok "data deleted"
+  fi
+  ok "uninstall finished; log: $ULOG"
+}
+
 # ---------------------------------------------------------------------- main
 if [ "$MODE" = rollback ]; then do_rollback; exit 0; fi
+if [ "$MODE" = uninstall ]; then do_uninstall; exit 0; fi
 preflight
 
 if [ "$MODE" = check ]; then exit 0; fi

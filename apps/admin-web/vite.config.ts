@@ -9,6 +9,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // The Documentation Center bundles ../../docs/*.md; the dev server must be allowed to read them.
+    fs: { allow: ['../..'] },
     proxy: { '/admin/v1': { target: 'http://127.0.0.1:3001', changeOrigin: false } },
   },
   build: {

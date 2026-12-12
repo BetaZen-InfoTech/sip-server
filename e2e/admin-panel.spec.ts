@@ -240,6 +240,7 @@ test.describe.serial('owner admin panel', () => {
 
     await openPage(page, 'Setup Center');
     await expect(page.getByRole('heading', { name: 'Setup Center' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Checklist' }).click(); // Phase 15: the wizard is the default tab
     await expect(page.getByTestId('setup-owner.mfa')).toContainText('Done');
     await expect(page.getByTestId('setup-smtp.email_otp')).toContainText('Action required');
     await expect(page.getByTestId('setup-telephony.trunks')).toContainText('Not available yet');
@@ -1360,11 +1361,166 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  // ---------------------------------------------------------------- Phase 15 (setup wizard, server, SSH, security, configuration, diagnostics, documentation)
+
+  test('Setup wizard: 14 steps with honest statuses, defer and resume an optional step, readiness report without secrets', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'changes a wizard step; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'Setup Center');
+    await expect(page.getByTestId('wizard')).toBeVisible();
+    await expect(page.locator('[data-testid^="step-"]')).toHaveCount(14);
+    await expect(page.getByTestId('wizard-progress')).toContainText('of 14 steps ready');
+    // Modules that arrive with other phases are "not installed yet", never green and never an error.
+    await expect(page.getByTestId('step-management_vpn')).toContainText('Not installed yet');
+    await expect(page.getByTestId('step-production_gate')).not.toContainText('Ready');
+    await noOverflow(page, 'Setup wizard');
+
+    const step = page.getByTestId('step-mobile');
+    await step.getByRole('button', { name: /Mobile calling/ }).click();
+    await step.getByRole('button', { name: 'Defer this step' }).click();
+    await expect(step.getByRole('button', { name: 'Defer', exact: true })).toBeDisabled(); // a reason is required
+    await step.getByLabel(/Why are you deferring/).fill('e2e: no mobile app yet');
+    await step.getByRole('button', { name: 'Defer', exact: true }).click();
+    await expect(step).toContainText('Deferred');
+    await step.getByRole('button', { name: 'Resume' }).click();
+    await expect(step.getByRole('button', { name: 'Defer this step' })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Readiness report' }).click();
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download Markdown' }).click()]);
+    expect(download.suggestedFilename()).toMatch(/^betazen-readiness-.*\.md$/);
+    const path = await download.path();
+    const text = path ? (await import('node:fs')).readFileSync(path, 'utf8') : '';
+    expect(text).toContain('Server readiness');
+    expect(text).not.toContain(EMAIL);
+    expect(text).not.toContain(PASSWORD);
+    expect(problems).toEqual([]);
+  });
+
+  test('Server and SSH pages: states without a privileged snapshot, uninstall plan, key validation, typed phrase before hardening', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Server');
+    await expect(page.getByRole('heading', { name: 'Server', exact: true })).toBeVisible();
+    await expect(page.getByTestId('server-overview')).toBeVisible();
+    await expect(page.getByTestId('disks')).toBeVisible();
+    await page.getByRole('tab', { name: 'Listening ports' }).click();
+    await expect(page.getByTestId('ports-table').or(page.getByTestId('ports-table-empty'))).toBeVisible();
+    await page.getByRole('tab', { name: 'Services' }).click();
+    await expect(page.getByTestId('services-table')).toBeVisible();
+    await page.getByRole('tab', { name: 'Uninstall' }).click();
+    await expect(page.getByTestId('uninstall')).toContainText('install.sh --uninstall');
+    await expect(page.getByTestId('uninstall')).toContainText('VPS SSH (root)');
+    await noOverflow(page, 'Server');
+
+    await openPage(page, 'SSH & root');
+    await expect(page.getByRole('heading', { name: 'SSH & root', exact: true })).toBeVisible();
+    await expect(page.getByTestId('ssh')).toBeVisible();
+    await page.getByLabel('Public key').fill('this is not a key');
+    await page.getByRole('button', { name: 'Add key' }).click();
+    await expect(page.getByTestId('ssh-key-error')).toContainText('Not a supported public key');
+    await page.getByLabel('Public key').fill('-----BEGIN OPENSSH PRIVATE KEY-----');
+    await page.getByRole('button', { name: 'Add key' }).click();
+    await expect(page.getByTestId('ssh-key-error')).toContainText('PRIVATE key');
+    await page.getByRole('tab', { name: 'Hardening' }).click();
+    await expect(page.getByTestId('ssh-hardening')).toBeVisible();
+    // Nothing can be applied before a login was verified and the console recovery was acknowledged.
+    await expect(page.getByRole('button', { name: 'Apply hardening…' })).toBeDisabled();
+    await noOverflow(page, 'SSH & root');
+    expect(problems.filter((p) => !/^HTTP 503 /.test(p))).toEqual([]);
+  });
+
+  test('Security: email OTP, security keys and alert mails show BLOCKED without their external input', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'Security');
+    await expect(page.getByTestId('email-otp-card')).toBeVisible();
+    await expect(page.getByTestId('email-otp-blocked')).toContainText('BLOCKED');
+    await expect(page.getByTestId('security-keys-card')).toBeVisible();
+    // The test origin is an IP or localhost, never the production admin hostname.
+    await expect(page.getByTestId('webauthn-blocked')).toContainText('BLOCKED');
+    await expect(page.getByTestId('webauthn-empty')).toBeVisible();
+    await expect(page.getByTestId('alerts-smtp-blocked')).toContainText('BLOCKED');
+    await expect(page.getByTestId('security-alert-history').or(page.getByTestId('security-alert-history-empty'))).toBeVisible();
+    await noOverflow(page, 'Security');
+    expect(problems).toEqual([]);
+  });
+
+  test('Configuration Center: sets, files with drift states, drift tab; Diagnostics: a run shows results by category', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'starts a diagnostics run; run against the local harness or a throw-away server instance');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Configuration Center');
+    await expect(page.getByTestId('config-sets-table')).toBeVisible();
+    await page.getByRole('button', { name: /^Open / }).first().click();
+    await expect(page.getByTestId('config-set')).toBeVisible();
+    await expect(page.getByTestId('config-files')).toBeVisible();
+    if (await page.getByTestId('config-revisions').isVisible()) {
+      await page.getByTestId('config-revisions').getByRole('button', { name: 'Diff' }).first().click();
+      await expect(page.getByTestId('diff').or(page.getByTestId('diff-empty'))).toBeVisible();
+    }
+    await page.getByRole('button', { name: 'Back to sets' }).click();
+    await page.getByRole('tab', { name: 'Drift' }).click();
+    await expect(page.getByTestId('config-drift')).toBeVisible();
+    await expect(page.getByTestId('drift-never').or(page.getByTestId('drift-counts'))).toBeVisible();
+    await noOverflow(page, 'Configuration Center');
+
+    await openPage(page, 'Diagnostics');
+    await expect(page.getByTestId('diag-empty')).toBeVisible();
+    await page.getByRole('button', { name: 'Run all' }).click();
+    await expect(page.getByTestId('diag-run')).toBeVisible();
+    await expect(page.getByTestId('diag-cat-network')).toBeVisible({ timeout: 100_000 });
+    await expect(page.getByTestId('diag-summary')).toContainText('pass');
+    await expect(page.getByTestId('diag-history')).toBeVisible();
+    await noOverflow(page, 'Diagnostics');
+    expect(problems.filter((p) => !/^HTTP 503 /.test(p))).toEqual([]);
+  });
+
+  test('Documentation Center: search finds a runbook, code blocks render, raw HTML stays text; supervision settings are off by default', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+
+    await openPage(page, 'Documentation');
+    await expect(page.getByTestId('docs-list')).toBeVisible();
+    await page.getByTestId('docs-search').fill('hardening');
+    await expect(page.getByTestId('docs-results')).toContainText('SSH keys and hardening');
+    await page.getByTestId('docs-results').getByRole('link', { name: 'SSH keys and hardening' }).click();
+    await expect(page.getByTestId('doc-body').getByRole('heading', { name: 'SSH keys and hardening', level: 1 })).toBeVisible();
+    await expect(page.getByTestId('doc-body').locator('pre').first()).toBeVisible();
+    await page.getByTestId('docs-search').fill('zzzqqq-no-such-term');
+    await expect(page.getByTestId('docs-no-results')).toBeVisible();
+    await page.getByTestId('docs-search').fill('');
+
+    // Deep link, and a document that contains HTML-looking text.
+    await page.goto('/#/docs/runbooks/README');
+    await expect(page.getByTestId('doc-body')).toContainText('<script>alert(1)</script>');
+    await expect(page.locator('[data-testid="doc-body"] script')).toHaveCount(0);
+    await page.goto('/#/docs/no/such/doc');
+    await expect(page.getByTestId('doc-missing')).toBeVisible();
+    await noOverflow(page, 'Documentation');
+
+    // Call supervision is off until the owner acknowledges the notice (no supervisor controls without a live call).
+    await openPage(page, 'Calls');
+    await page.getByRole('tab', { name: 'Settings' }).click();
+    await expect(page.getByTestId('supervision-policy')).toBeVisible();
+    await expect(page.getByLabel('Allow call supervision')).not.toBeChecked();
+    await expect(page.getByTestId('supervisor-controls')).toHaveCount(0);
+    await noOverflow(page, 'Calls settings');
+    expect(problems).toEqual([]);
+  });
+
   test('every page loads without an error, also straight from its address', async ({ page }) => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Server', 'SSH & root', 'Configuration Center', 'Diagnostics', 'Domains & SSL', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Documentation', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

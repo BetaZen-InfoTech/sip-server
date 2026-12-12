@@ -267,10 +267,14 @@ describe('OwnerAuthService', () => {
       await expectAuthError(auth.resendEmailOtp(open.challengeToken, { ...META, ip: '198.51.100.77' }), 'locked');
     });
 
-    it('reports email delivery failure and does not leave a usable OTP', async () => {
+    it('falls back to the console token when the email cannot be sent and leaves no usable OTP (Phase 15, ADR-78)', async () => {
       mailer.fail = true;
-      await expectAuthError(auth.startLogin({ email: EMAIL, password: PASSWORD }, META), 'delivery_failed');
+      const start = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
+      expect(start.deliveryFailed).toBe(true);
+      expect(start.possessionMethod).toBe('console_token');
       expect(await db.col('otp_challenges').countDocuments({ invalidated_at: null })).toBe(0);
+      // resending the email keeps failing explicitly
+      await expectAuthError(auth.resendEmailOtp(start.challengeToken, META), 'wrong_factor');
     });
 
     it('rejects an expired challenge', async () => {

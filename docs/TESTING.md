@@ -174,3 +174,44 @@ Automated tests written for release 0.7.x (not yet run together; the integration
 12. Restart `betazen-api` during a running backup and during an upgrade: the runs resume and finish correctly.
 
 Blocked until the owner provides input: SMTP account (alert email), S3-compatible storage (off-site), release signing key and hosting URL, real rate sheets, legal review; network and VPN rollback needs Phase 5.
+
+## Phase 15 tests and live checks
+
+Status: IMPLEMENTED. Specs are written; nothing is TESTED or VERIFIED until the integration run and the live checks below.
+
+| Area | Specs |
+|---|---|
+| Setup wizard, readiness report | `apps/api/test/setup/wizard.spec.ts`, `report.spec.ts` |
+| Server discovery, exposure, services | `apps/api/test/server/discovery.spec.ts`, `exposure.spec.ts`, `services.spec.ts` |
+| SSH keys and hardening | `apps/api/test/server/ssh-keys.spec.ts`, `ssh-service.spec.ts`, `apps/api/test/agent/ops-p15.spec.ts`, `helper-p15.spec.ts` |
+| Logging, `.env.example`, migration 0013 | `apps/api/test/logging/json-console.spec.ts`, `test/system/env-example.spec.ts`, `test/database/migration-0013.spec.ts` |
+| Admin API (setup, server, SSH) | `apps/api/test/http/setup-server-ssh-api.spec.ts` |
+| Email OTP and fallback, alerts | `apps/api/test/auth/email-otp.spec.ts`, `otp-fallback.spec.ts`, `test/security/security-alerts.spec.ts`, `test/http/security-p15-api.spec.ts` |
+| WebAuthn | `apps/api/test/auth/webauthn.spec.ts`, `cbor-cose.spec.ts` (software authenticator in `test/support/soft-authenticator.ts`) |
+| Configuration Center and drift | `apps/api/test/config-center/diff.spec.ts`, `drift.spec.ts`, `config-center.spec.ts`, `test/http/config-diagnostics-api.spec.ts` |
+| Diagnostics | `apps/api/test/diagnostics/sip-options.spec.ts`, `diagnostics.spec.ts` |
+| Supervision | `apps/api/test/telephony/supervision.spec.ts`, `test/http/supervision-api.spec.ts` |
+| Panel (browser) | `e2e/admin-panel.spec.ts`: the Phase 15 tests and the extended "every page loads" test (written, **not run**; they run after the merge) |
+
+The panel is checked in this phase by `npm run build -w @betazen/admin-web` (type check and bundle) only. There is no unit test runner for the panel code; the Markdown renderer and the search are exercised by the browser tests.
+
+How to run: `cd apps/api && NODE_OPTIONS=--experimental-vm-modules npx jest --maxWorkers=3`; browser tests as described above for the other phases. One jest run at a time.
+
+### Phase 15 live checks (dev server only, after the merge; none has run)
+
+1. Migration 0013 applies twice; the service role cannot remove `security_alerts`.
+2. Setup wizard "Check all" on the real server: evidence matches reality (OS, NTP, services, DNS, TLS, SIP runtime); the readiness report contains no secrets.
+3. Discovery job: the snapshot is produced, listeners show process names, no unexpected public listener (27017, 6379, 8088, 5038, 9464, 3000, 3001 closed or loopback).
+4. Service control: restart coturn, fail2ban and nginx (nginx -t first); an Asterisk restart with an active call is refused without the typed phrase; a `betazen-api` restart reconnects the panel.
+5. Reboot: schedule and cancel only, unless the owner approves a real reboot.
+6. SSH: key fingerprints match `ssh-keygen -lf`; add a test key, verify login, harden, confirm with a new login; second run: let the timer expire and see the automatic rollback; revert; access log summary. Needs the owner's key and presence. Never on the production server.
+7. Email OTP (needs SMTP): activation code received, sign-in asks email code and TOTP; break SMTP and the console-token fallback works; alert mails for new sign-in, failed verification and a configuration change.
+8. WebAuthn (needs a production admin hostname and an authenticator): register, sign in with the key, step-up with the key, counter increases, remove.
+9. Configuration Center: Asterisk revision diff; hand-edit a non-secret managed file and see drift by the timer and by scan; accept one file and reconcile another.
+10. Diagnostics: run all; SIP OPTIONS answered by Asterisk; results and fixes are sensible; report download.
+11. Supervision (needs two registered phones): internal call, listen, whisper (agent hears, caller does not), barge, stop; notice prompt played; refused for an application call by default; nothing in the application's webhooks.
+12. JSON logs in `journalctl -u betazen-api -o cat` contain no secret values; `logrotate -d` passes; the journald drop-in is applied.
+13. Documentation Center: all documents listed, search works, deep links from the wizard and the diagnostics work, the CSP shows zero violations.
+14. `sudo bash install.sh --uninstall --dry-run` prints the plan on the dev server (dry run only; never a real uninstall without the owner's approval).
+
+Blocked until the owner provides input: SMTP account, production admin hostname, an authenticator, SSH key, two SIP phones, a carrier trunk, S3-compatible storage.

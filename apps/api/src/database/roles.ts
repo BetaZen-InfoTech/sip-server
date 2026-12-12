@@ -36,6 +36,8 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   usage_ledger: ['find', 'insert'],
   // Retention run history is kept (TTL index removes old rows); the service never deletes them.
   retention_runs: ['find', 'insert', 'update'],
+  // Phase 15: security alert records are kept until their TTL (the service never deletes them).
+  security_alerts: ['find', 'insert', 'update'],
 };
 
 interface Privilege {

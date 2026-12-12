@@ -25,6 +25,13 @@ import { SipController } from './sip.controller';
 import { TenancyController } from './tenancy.controller';
 import { AiController, AppAiPolicyController, CallAiController } from './ai.controller'; // Phase 10
 import { DidRoutesController, IvrController, VoicePromptsController } from './ivr.controller'; // Phase 10
+import { SetupController } from './setup.controller'; // Phase 15
+import { ServerController } from './server.controller'; // Phase 15
+import { SshController } from './ssh.controller'; // Phase 15
+import { EmailOtpController, SecurityAlertsController, WebAuthnController } from './security-p15.controller'; // Phase 15
+import { ConfigCenterController } from './config-center.controller'; // Phase 15
+import { DiagnosticsController } from './diagnostics.controller'; // Phase 15
+import { SupervisionController } from './supervision.controller'; // Phase 15
 import {
   ApiError,
   ApiExceptionFilter,
@@ -46,7 +53,9 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController,
+        // Phase 15
+        SetupController, ServerController, SshController, EmailOtpController, WebAuthnController, SecurityAlertsController, ConfigCenterController, DiagnosticsController, SupervisionController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }
@@ -82,7 +91,7 @@ export async function createAdminApp(ctx: AppContext, opts: AdminAppOptions = {}
   server.use(requestIdMiddleware as express.RequestHandler);
   server.use(securityHeadersMiddleware);
   server.use(`/${ADMIN_PREFIX}`, generalLimiter.middleware('all'));
-  for (const p of ['auth/login', 'auth/possession', 'auth/second-factor', 'auth/resend', 'enrollment/begin', 'enrollment/complete', 'auth/step-up/start']) {
+  for (const p of ['auth/login', 'auth/possession', 'auth/second-factor', 'auth/resend', 'enrollment/begin', 'enrollment/complete', 'auth/step-up/start', 'auth/webauthn/options']) {
     server.use(`/${ADMIN_PREFIX}/${p}`, authLimiter.middleware('auth'));
   }
   // Phase 10: larger JSON for flow graphs and agent configs, raw WAV for prompt audio (both before the global 32 kb parser).

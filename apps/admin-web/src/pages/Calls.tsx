@@ -19,6 +19,8 @@ import {
 import { useStepUp } from '../StepUp';
 import { useAppNames } from './applications/hooks';
 import { CallAiControls } from './voice/CallAiControls';
+import { SupervisionPolicy } from './calls/SupervisionPolicy';
+import { SupervisorControls } from './calls/SupervisorControls';
 import { Badge, ErrorNote, Field, PageHeader, Spinner, SubmitButton, formatBytes, formatTime } from '../ui';
 
 type Tab = 'live' | 'history' | 'recordings' | 'cdr' | 'settings';
@@ -758,6 +760,10 @@ function CallDetail({ id, onBack }: { id: string; onBack: () => void }) {
             <CallAiControls session={data.session} onChanged={() => void load()} />
           </section>
 
+          <section className="card p-5" data-testid="detail-supervision">
+            <SupervisorControls session={data.session} />
+          </section>
+
           <section className="card p-5">
             <h2 className="font-medium">Legs</h2>
             <div className="mt-3 overflow-x-auto">
@@ -1217,6 +1223,7 @@ function SettingsTab() {
       <KillSwitch rt={active.runtime} reload={load} withStepUp={withStepUp} />
       <RuntimeForm rt={active.runtime} reload={load} withStepUp={withStepUp} />
       <PolicyForm policy={policy} reload={load} withStepUp={withStepUp} />
+      <SupervisionPolicy />
     </div>
   );
 }

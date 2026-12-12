@@ -7,7 +7,7 @@ import { z } from 'zod';
  */
 const schema = z.object({
   NODE_ENV: z.enum(['production', 'development', 'test']).default('production'),
-  BETAZEN_NODE_ID: z.string().default('primary-node'),
+  BETAZEN_NODE_ID: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'lower-case letters, digits and hyphens, at most 40 characters').default('primary-node'),
   /** Service connection (least-privilege user). mongodb:// or mongodb+srv:// */
   MONGODB_URI: z
     .string()

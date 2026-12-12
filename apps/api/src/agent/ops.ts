@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { z } from 'zod';
+import { OP_SCHEMAS_P15, PAYLOAD_SCHEMAS_P15, helperStepsP15, type OpNameP15 } from './ops-p15';
 
 /**
  * The complete list of privileged operations (ADR-12). The web application can only ask the
@@ -84,6 +85,8 @@ export const OP_SCHEMAS = {
   'asterisk.rollback': z.object({ revision: z.number().int().min(1).max(999_999_999) }).strict(),
   /** Read-only firewall summary written to the ops status directory. */
   'firewall.status': z.object({}).strict(),
+  // Phase 15 (ADR-76, ADR-77, ADR-80): server discovery and control, SSH, configuration drift.
+  ...OP_SCHEMAS_P15,
 } as const;
 
 /** Ports of this server's own services the TURN relay range must never cover (mirrors bz-helper valid_turn_range). */
@@ -111,6 +114,7 @@ export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>
     })
     .strict(),
   'update.rollback': z.object({ identities: z.array(z.string().regex(AGE_IDENTITY)).max(2) }).strict(),
+  ...PAYLOAD_SCHEMAS_P15,
 };
 
 export function isCidr(v: string): boolean {
@@ -236,6 +240,8 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
     case 'firewall.status':
       OP_SCHEMAS['firewall.status'].parse(raw);
       return [{ argv: ['firewall-status'] }];
+    default:
+      return helperStepsP15(op as OpNameP15, raw, payload);
   }
 }
 

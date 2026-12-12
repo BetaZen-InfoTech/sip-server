@@ -163,3 +163,23 @@ New settings rows: `monitoring.settings`, `alerts.settings`, `billing.settings`,
 Indexes added to existing collections: `call_sessions` `rating_cursor` (partial on `ended_at`), `cdr_records` `rating_cursor`, `recordings` `{state, started_at}`.
 
 Retention (fixed): metric samples 14 days, call quality 30 days, resolved alerts 180 days, retention runs 365 days; call events 180 days and the event outbox 30 days are unchanged. Owner-set retention (call sessions, CDR, usage records) is in Compliance; the ledger is never deleted.
+
+## 0013 setup and operations (Phase 15)
+
+Migration `0013_setup_ops`: idempotent; every collection has a `$jsonSchema` validator. Timestamps are UTC dates.
+
+| Collection | Purpose | Notes |
+|---|---|---|
+| `setup_steps` | last probe result, evidence, attestations and history per wizard step (`_id` = step id) | index on `status` |
+| `discovery_snapshots` | privileged server discovery results | TTL 30 days |
+| `ssh_operations` | login verifications, hardening runs, key requests | partial unique index `one_active_hardening` (only one run applying or pending); TTL 365 days |
+| `webauthn_credentials` | registered security keys (public key, counter, name) | unique `credential_id` |
+| `webauthn_challenges` | single-use challenges, stored hashed | TTL 1 hour after expiry |
+| `security_alerts` | security alert mail records | service role cannot remove; unique `dedupe_key`; TTL 180 days |
+| `configuration_drift` | one row per managed file (`_id` = file id): state, hashes, baseline, history | |
+| `diagnostic_runs` | diagnostics runs and results | partial unique `one_running_diagnostics`; TTL 90 days |
+| `supervision_sessions` | listen, whisper and barge sessions | partial unique `one_supervision_per_call`; TTL 365 days |
+
+New settings rows: `setup.wizard`, `security.alerts`, `security.alerts.cursor` (starts at the newest audit entry so history is never mailed), `calls.supervision`. Runtime-only rows: `security.email_otp_activation`, `security.email_otp_meta`, `server.reboot`.
+
+Not created, by design: `job_events` (job output is embedded in `privileged_jobs`, ADR-17), `generated_artifacts` (the Downloads Center of the network phase), `runbook_versions` (runbooks are versioned with the release, ADR-75), `configuration_versions` (these are the existing `config_versions`), `release_manifests` and `recovery_checks` (migration 0009).

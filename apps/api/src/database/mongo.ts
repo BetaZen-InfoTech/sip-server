@@ -90,6 +90,16 @@ export const COLLECTIONS = [
   'opt_outs',
   'compliance_requests',
   'retention_runs',
+  // 0013: setup wizard, server and SSH operations, WebAuthn, security alerts, drift, diagnostics, supervision
+  'setup_steps',
+  'discovery_snapshots',
+  'ssh_operations',
+  'webauthn_credentials',
+  'webauthn_challenges',
+  'security_alerts',
+  'configuration_drift',
+  'diagnostic_runs',
+  'supervision_sessions',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

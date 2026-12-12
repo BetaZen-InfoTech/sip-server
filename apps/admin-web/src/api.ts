@@ -94,12 +94,16 @@ export interface AuthState {
   possessionMethod: 'email_otp' | 'console_token';
   authenticated: boolean;
   session: SessionView | null;
+  /** Phase 15: a registered security key can be used on this address. */
+  webauthnAvailable?: boolean;
 }
 
 export interface Challenge {
   challengeToken: string;
   possessionMethod: 'email_otp' | 'console_token';
   expiresAt: string;
+  /** Phase 15: the email could not be sent and the challenge fell back to the console code. */
+  deliveryFailed?: boolean;
 }
 
 export type ChallengeResult =

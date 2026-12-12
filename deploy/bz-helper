@@ -27,6 +27,12 @@
 #   update-configure|update-inbox-scan|update-stage|update-apply-start|update-rollback-start|releases-index
 #                                                                Phase 12: age-encrypted backups, drills, restore, signed updates
 #   backup-create|backup-verify-run|backup-restore-run|update-apply-run|update-rollback-run   internal: started by systemd units only
+#   system-discover|service-control <unit> <action>|system-reboot-schedule <s>|system-reboot-cancel
+#   ssh-status|ssh-key-add <user> <fp>|ssh-key-remove <user> <fp>|ssh-login-check <run> <user> <fp> <since>
+#   ssh-harden-apply|ssh-harden-confirm|ssh-harden-rollback|ssh-harden-revert
+#   config-drift-scan|config-baseline <fileId|installer>|config-restore-baseline <fileId>
+#                                                                Phase 15: discovery, service control, reboot, SSH hardening with timed rollback, drift
+#   ssh-harden-rollback-run                                      internal: started by the systemd rollback timer only
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -1961,6 +1967,756 @@ op_turn_status() {
   ufw status numbered 2>/dev/null | grep -E "#[[:space:]]*$TURN_TAG[[:space:]]*\$" | sed 's/^/  /' || true
 }
 
+# ===================================================================== Phase 15 (ADR-76, ADR-77, ADR-80)
+# Server discovery, service control, delayed reboot, SSH keys and the SSH hardening workflow with a timed
+# rollback, configuration baselines and drift scanning. Results are root-owned JSON files in $OPS_DIR/p15
+# (0640 root:betazen-api); the API only reads them. Refusals use "ERROR: <code>: <text>" (exit 2).
+P15_DIR=$OPS_DIR/p15
+P15_STATE=$AST_STATE/p15
+BASELINE_DIR=$AST_STATE/managed-baseline
+SSHD_DROPIN_DIR=/etc/ssh/sshd_config.d
+SSH_DROPIN=$SSHD_DROPIN_DIR/00-betazen-hardening.conf
+BZ_MARKER="Managed by BetaZen SIP Controller"
+
+# --- BEGIN p15 validators (extracted by the local self-test; keep free of root-only code)
+valid_ssh_user() { [[ "$1" =~ ^(root|[a-z_][a-z0-9_-]{0,31})$ ]]; }
+valid_fp() { [[ "$1" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]; }
+valid_epoch() { [[ "$1" =~ ^[1-4][0-9]{9}$ ]] && [ "$1" -ge 1600000000 ] && [ "$1" -le 4000000000 ]; }
+valid_unit_action() { # <unit> <action>: the same allowlist as the API (ops-p15.ts UNIT_ACTIONS)
+  case "$1:$2" in
+    asterisk:start|asterisk:stop|asterisk:restart|asterisk:reload) return 0 ;;
+    nginx:start|nginx:reload|nginx:restart) return 0 ;;
+    coturn:start|coturn:restart) return 0 ;;
+    fail2ban:start|fail2ban:restart|fail2ban:reload) return 0 ;;
+    redis-server:start|redis-server:restart) return 0 ;;
+    betazen-api:restart) return 0 ;;
+    systemd-timesyncd:restart) return 0 ;;
+  esac
+  return 1
+}
+# Managed files: <id> -> path|secret(0/1)|reconcile|validate. Same table as ops-p15.ts MANAGED_FILES (a test compares them).
+p15_file_def() {
+  case "$1" in
+    asterisk.betazen_pjsip) echo "/etc/asterisk/betazen/pjsip.conf|1|asterisk_revision|asterisk" ;;
+    asterisk.betazen_extensions) echo "/etc/asterisk/betazen/extensions.conf|0|asterisk_revision|asterisk" ;;
+    asterisk.betazen_dir) echo "/etc/asterisk/betazen|0|asterisk_revision|none" ;;
+    asterisk.pjsip) echo "/etc/asterisk/pjsip.conf|0|baseline|asterisk" ;;
+    asterisk.extensions) echo "/etc/asterisk/extensions.conf|0|baseline|asterisk" ;;
+    asterisk.asterisk) echo "/etc/asterisk/asterisk.conf|0|baseline|asterisk" ;;
+    asterisk.modules) echo "/etc/asterisk/modules.conf|0|baseline|asterisk" ;;
+    asterisk.logger) echo "/etc/asterisk/logger.conf|0|baseline|asterisk" ;;
+    asterisk.rtp) echo "/etc/asterisk/rtp.conf|0|baseline|asterisk" ;;
+    asterisk.http) echo "/etc/asterisk/http.conf|0|baseline|asterisk" ;;
+    asterisk.ari) echo "/etc/asterisk/ari.conf|1|installer|asterisk" ;;
+    asterisk.manager) echo "/etc/asterisk/manager.conf|1|installer|asterisk" ;;
+    asterisk.cdr) echo "/etc/asterisk/cdr.conf|0|baseline|asterisk" ;;
+    asterisk.cdr_custom) echo "/etc/asterisk/cdr_custom.conf|0|baseline|asterisk" ;;
+    asterisk.cel) echo "/etc/asterisk/cel.conf|0|baseline|asterisk" ;;
+    asterisk.musiconhold) echo "/etc/asterisk/musiconhold.conf|0|baseline|asterisk" ;;
+    nginx.default_site) echo "/etc/nginx/sites-available/betazen-default|0|baseline|nginx" ;;
+    nginx.domains_site) echo "/etc/nginx/sites-available/betazen-domains|0|baseline|nginx" ;;
+    nginx.hardening) echo "/etc/nginx/conf.d/betazen-hardening.conf|0|baseline|nginx" ;;
+    nginx.ratelimit) echo "/etc/nginx/conf.d/betazen-ratelimit.conf|0|baseline|nginx" ;;
+    nginx.headers) echo "/etc/nginx/snippets/betazen-headers.conf|0|baseline|nginx" ;;
+    nginx.server_common) echo "/etc/nginx/snippets/betazen-server-common.conf|0|baseline|nginx" ;;
+    nginx.public_api) echo "/etc/nginx/snippets/betazen-public-api.conf|0|baseline|nginx" ;;
+    nginx.rtc_ws) echo "/etc/nginx/snippets/betazen-rtc-ws.conf|0|baseline|nginx" ;;
+    nginx.admin_app) echo "/etc/nginx/snippets/betazen-admin-app.conf|0|baseline|nginx" ;;
+    coturn.conf) echo "/etc/turnserver.conf|1|installer|none" ;;
+    sshd.hardening) echo "/etc/ssh/sshd_config.d/00-betazen-hardening.conf|0|installer|sshd" ;;
+    sudoers.agent) echo "/etc/sudoers.d/betazen-agent|0|installer|sudoers" ;;
+    systemd.api) echo "/etc/systemd/system/betazen-api.service|0|baseline|systemd" ;;
+    systemd.agent) echo "/etc/systemd/system/betazen-agent.service|0|baseline|systemd" ;;
+    systemd.backup_service) echo "/etc/systemd/system/betazen-backup.service|0|baseline|systemd" ;;
+    systemd.backup_timer) echo "/etc/systemd/system/betazen-backup.timer|0|baseline|systemd" ;;
+    systemd.drift_service) echo "/etc/systemd/system/betazen-drift.service|0|baseline|systemd" ;;
+    systemd.drift_timer) echo "/etc/systemd/system/betazen-drift.timer|0|baseline|systemd" ;;
+    fail2ban.jail) echo "/etc/fail2ban/jail.d/betazen.conf|0|baseline|fail2ban" ;;
+    logrotate.betazen) echo "/etc/logrotate.d/betazen-sip|0|baseline|logrotate" ;;
+    journald.betazen) echo "/etc/systemd/journald.conf.d/betazen.conf|0|baseline|systemd" ;;
+    mongod.conf) echo "/etc/mongod.conf|0|installer|none" ;;
+    cli.wrapper) echo "/usr/local/sbin/betazen-sip|0|installer|none" ;;
+    helper) echo "/usr/lib/betazen-sip/helpers/bz-helper|0|installer|none" ;;
+    *) return 1 ;;
+  esac
+}
+p15_file_ids() { echo "asterisk.betazen_pjsip asterisk.betazen_extensions asterisk.betazen_dir asterisk.pjsip asterisk.extensions asterisk.asterisk asterisk.modules asterisk.logger asterisk.rtp asterisk.http asterisk.ari asterisk.manager asterisk.cdr asterisk.cdr_custom asterisk.cel asterisk.musiconhold nginx.default_site nginx.domains_site nginx.hardening nginx.ratelimit nginx.headers nginx.server_common nginx.public_api nginx.rtc_ws nginx.admin_app coturn.conf sshd.hardening sudoers.agent systemd.api systemd.agent systemd.backup_service systemd.backup_timer systemd.drift_service systemd.drift_timer fail2ban.jail logrotate.betazen journald.betazen mongod.conf cli.wrapper helper"; }
+valid_file_id() { p15_file_def "$1" >/dev/null; }
+# --- END p15 validators
+
+# --- BEGIN p15 parsers (extracted by the local self-test; pure, no root-only code)
+P15_KEY_TYPES="ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 sk-ssh-ed25519@openssh.com sk-ecdsa-sha2-nistp256@openssh.com ssh-rsa"
+# stdin: sshd log lines (journalctl -o short-unix, or rsyslog with an ISO timestamp).
+# stdout, one TSV line per accepted login: <epoch> <user> <method> <ip> <fingerprint|->
+p15_parse_accepted() {
+  local line ts re='Accepted (publickey|password|keyboard-interactive/pam) for ([^ ]+) from ([^ ]+) port [0-9]+ ssh2(: [^ ]+ (SHA256:[^ ]+))?'
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ $re ]]; then
+      # copy the captures first: the next [[ =~ ]] overwrites BASH_REMATCH
+      local m_method="${BASH_REMATCH[1]}" m_user="${BASH_REMATCH[2]}" m_ip="${BASH_REMATCH[3]}" m_fp="${BASH_REMATCH[5]:--}"
+      ts="${line%% *}"
+      if [[ "$ts" =~ ^[0-9]{10}(\.[0-9]+)?$ ]]; then ts="${ts%%.*}"; else ts="$(date -d "$ts" +%s 2>/dev/null || echo 0)"; fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "$ts" "$m_user" "$m_method" "$m_ip" "$m_fp"
+    fi
+  done
+}
+# stdin: sshd log lines. stdout: the source address of every failed login attempt.
+p15_parse_failed() {
+  local line re='Failed (password|publickey|keyboard-interactive/pam) for (invalid user )?[^ ]+ from ([^ ]+) port [0-9]+'
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ $re ]]; then printf '%s\n' "${BASH_REMATCH[3]}"; fi
+  done
+}
+# stdin: `ss -H -tulnp`. stdout, TSV: <proto> <address> <port> <process|-> <pid|->
+p15_parse_ss() {
+  local line proto local_addr proc addr port re='users:\(\("([^"]*)",pid=([0-9]+)'
+  while IFS= read -r line || [ -n "$line" ]; do
+    proto=""; local_addr=""; proc=""
+    read -r proto _ _ _ local_addr _ proc <<<"$line" || true
+    case "$proto" in tcp|udp) ;; *) continue ;; esac
+    [ -n "$local_addr" ] || continue
+    addr="${local_addr%:*}"; port="${local_addr##*:}"
+    addr="${addr#[}"; addr="${addr%]}"; addr="${addr%%\%*}"
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] || continue
+    if [[ "$proc" =~ $re ]]; then printf '%s\t%s\t%s\t%s\t%s\n' "$proto" "$addr" "$port" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else printf '%s\t%s\t%s\t-\t-\n' "$proto" "$addr" "$port"; fi
+  done
+}
+# stdin: one public key line (authorized_keys syntax). stdout, TSV: <hasOptions 0|1> <type> <base64> <comment>
+# Exit 1 when no known key type is found. Anything before the type counts as options (command=, from= ...).
+p15_parse_key_line() {
+  local line tok i=0 found="" type="" blob="" comment="" opts=0 t
+  IFS= read -r line || true
+  for tok in $line; do
+    if [ -z "$found" ]; then
+      for t in $P15_KEY_TYPES; do if [ "$tok" = "$t" ]; then found=1; type="$tok"; break; fi; done
+      [ -n "$found" ] || opts=1
+    elif [ -z "$blob" ]; then
+      [[ "$tok" =~ ^[A-Za-z0-9+/]+={0,3}$ ]] || return 1
+      blob="$tok"
+    else
+      comment="${comment:+$comment }$tok"
+    fi
+    i=$((i + 1))
+  done
+  [ -n "$found" ] && [ -n "$blob" ] || return 1
+  printf '%s\t%s\t%s\t%s\n' "$opts" "$type" "$blob" "$comment"
+}
+# <base64 key blob>: prints the key type string embedded at the start of the blob (must equal the declared type).
+p15_blob_type() (
+  set +o pipefail
+  local hex n
+  hex="$(printf '%s' "$1" | base64 -d 2>/dev/null | head -c 80 | od -An -v -tx1 | tr -d ' \n')"
+  [ "${#hex}" -ge 8 ] || exit 1
+  n=$((16#${hex:0:8}))
+  [ "$n" -ge 3 ] && [ "$n" -le 40 ] && [ "${#hex}" -ge $((8 + n * 2)) ] || exit 1
+  printf '%b' "$(printf '%s' "${hex:8:$((n * 2))}" | sed 's/../\\x&/g')"
+)
+# --- END p15 parsers
+
+p15_init() { install -d -m 0750 "$OPS_DIR" "$P15_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR" "$P15_DIR"; install -d -m 0700 "$AST_STATE" "$P15_STATE"; }
+p15_write() { # <file name in p15/> <json>
+  local tmp; tmp="$(mktemp "$P15_DIR/.tmp.XXXXXX")"
+  printf '%s\n' "$2" > "$tmp"; own_ops "$tmp"; mv -f "$tmp" "$P15_DIR/$1"
+}
+need_cmds() { local c; for c in "$@"; do command -v "$c" >/dev/null || die "$c is not installed"; done; }
+
+# ---------------------------------------------------------------------- discovery (read-only)
+p15_ver() { # <command> [args]: first output line, at most 80 characters, empty when the command is missing
+  command -v "$1" >/dev/null 2>&1 || return 0
+  ( set +o pipefail; "$@" 2>&1 | head -n 1 | cut -c1-80 ) || true
+}
+op_system_discover() {
+  [ "$#" -eq 0 ] || die "usage: system-discover"
+  need_cmds jq; p15_init
+  local pretty id vid kernel arch virt
+  pretty="$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"; id="$(. /etc/os-release 2>/dev/null; echo "${ID:-unknown}")"; vid="$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID:-unknown}")"
+  kernel="$(uname -r)"; arch="$(uname -m)"; virt="$(systemd-detect-virt 2>/dev/null || true)"
+  [ "$virt" != none ] || virt=""
+  local cpu_model cores threads
+  cpu_model="$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)"
+  threads="$(nproc --all 2>/dev/null || echo 1)"
+  cores="$( (lscpu -p=core,socket 2>/dev/null | grep -v '^#' | sort -u | wc -l) || echo "$threads")"; [ "${cores:-0}" -ge 1 ] 2>/dev/null || cores="$threads"
+  local mt ma st sf
+  mt="$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\) kB/\1/p' /proc/meminfo)"; ma="$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\) kB/\1/p' /proc/meminfo)"
+  st="$(sed -n 's/^SwapTotal:[[:space:]]*\([0-9]*\) kB/\1/p' /proc/meminfo)"; sf="$(sed -n 's/^SwapFree:[[:space:]]*\([0-9]*\) kB/\1/p' /proc/meminfo)"
+  local disks
+  disks="$(df -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs --output=target,fstype,size,used,avail,itotal,iavail 2>/dev/null | tail -n +2 | head -n 32 \
+    | jq -R -s -c 'split("\n") | map(select(length > 0) | split(" ") | map(select(length > 0))) | map(select(length == 7)) | map({mount: .[0], fs: .[1], totalBytes: (.[2]|tonumber), usedBytes: (.[3]|tonumber), availBytes: (.[4]|tonumber), inodesTotal: (try (.[5]|tonumber) catch null), inodesFree: (try (.[6]|tonumber) catch null)})')" || disks="[]"
+  [ -n "$disks" ] || disks="[]"
+  local ifs
+  ifs="$(ip -j addr 2>/dev/null | jq -c '[.[:64][] | {name: .ifname, state: ((.operstate // "unknown") | ascii_downcase), addresses: [(.addr_info // [])[:16][] | select(.family == "inet" or .family == "inet6") | {family: .family, address: .local, prefix: .prefixlen, scope: (.scope // "global")}]}]' 2>/dev/null)" || ifs="[]"
+  [ -n "$ifs" ] || ifs="[]"
+  local listening
+  listening="$(ss -H -tulnp 2>/dev/null | p15_parse_ss | head -n 500 \
+    | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")) | map({proto: .[0], address: .[1], port: (.[2]|tonumber), process: (if .[3] == "-" then null else .[3] end), pid: (if .[4] == "-" then null else (.[4]|tonumber) end), user: null})')" || listening="[]"
+  [ -n "$listening" ] || listening="[]"
+  # Resolve the owning user of each listener from /proc.
+  listening="$(jq -c --argjson names "$(for pid in $(jq -r '.[] | select(.pid != null) | .pid' <<<"$listening" | sort -u | head -n 200); do printf '%s\t%s\n' "$pid" "$(stat -c %U "/proc/$pid" 2>/dev/null || true)"; done | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")) | map({key: .[0], value: (.[1] // "")}) | from_entries')" 'map(if .pid != null and ($names[(.pid|tostring)] // "") != "" then .user = $names[(.pid|tostring)] else . end)' <<<"$listening")" || true
+  local ntp_sync="" ntp_on="" tz="" ntp_service=""
+  while IFS='=' read -r k v; do case "$k" in NTPSynchronized) ntp_sync="$v" ;; NTP) ntp_on="$v" ;; Timezone) tz="$v" ;; esac; done < <(timedatectl show -p NTPSynchronized -p NTP -p Timezone 2>/dev/null || true)
+  if systemctl is-active --quiet systemd-timesyncd 2>/dev/null; then ntp_service=systemd-timesyncd; elif systemctl is-active --quiet chrony 2>/dev/null; then ntp_service=chrony; elif systemctl is-active --quiet chronyd 2>/dev/null; then ntp_service=chronyd; fi
+  local services="[]" u unit active sub enabled
+  for u in asterisk nginx mongod redis-server fail2ban coturn betazen-api betazen-agent ssh ufw certbot.timer systemd-timesyncd; do
+    unit="$u"; case "$u" in *.*) ;; *) unit="$u.service" ;; esac
+    active="$(systemctl show -p ActiveState --value -- "$unit" 2>/dev/null || true)"; sub="$(systemctl show -p SubState --value -- "$unit" 2>/dev/null || true)"; enabled="$(systemctl show -p UnitFileState --value -- "$unit" 2>/dev/null || true)"
+    services="$(jq -c --arg u "$u" --arg a "${active:-unknown}" --arg s "${sub:-unknown}" --arg e "$enabled" '. + [{unit: $u, active: $a, sub: $s, enabled: (if $e == "" then null else $e end)}]' <<<"$services")"
+  done
+  local versions
+  versions="$(jq -nc --arg a "$(p15_ver asterisk -V)" --arg n "$(p15_ver nginx -v)" --arg m "$(p15_ver mongod --version)" --arg r "$(p15_ver redis-server --version)" --arg nd "$(p15_ver node -v)" \
+    --arg c "$(p15_ver turnserver --version)" --arg o "$(p15_ver openssl version)" --arg s "$(p15_ver ssh -V)" --arg ce "$(p15_ver certbot --version)" --arg u "$(p15_ver ufw version)" \
+    '{asterisk: $a, nginx: $n, mongod: $m, redis: $r, node: $nd, coturn: $c, openssl: $o, openssh: $s, certbot: $ce, ufw: $u} | map_values(if . == "" then null else . end)')"
+  local reboot=false pending="null"
+  [ -f /var/run/reboot-required ] && reboot=true
+  if [ -x /usr/lib/update-notifier/apt-check ]; then pending="$( (/usr/lib/update-notifier/apt-check 2>&1 || true) | sed -n 's/^\([0-9]*\);.*/\1/p' | head -n 1)"; [[ "$pending" =~ ^[0-9]+$ ]] || pending="null"; fi
+  local fw_active=null fw_def=""
+  if command -v ufw >/dev/null; then
+    if ufw status verbose 2>/dev/null | grep -q '^Status: active'; then fw_active=true; else fw_active=false; fi
+    fw_def="$(ufw status verbose 2>/dev/null | sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' | head -n 1)"
+  fi
+  local json
+  json="$(jq -nc --arg at "$(now_utc)" --arg pretty "$pretty" --arg id "$id" --arg vid "$vid" --arg kernel "$kernel" --arg arch "$arch" --arg virt "$virt" \
+    --arg cpu "$cpu_model" --argjson cores "${cores:-1}" --argjson threads "${threads:-1}" \
+    --argjson mt "$(( ${mt:-0} * 1024 ))" --argjson ma "$(( ${ma:-0} * 1024 ))" --argjson st "$(( ${st:-0} * 1024 ))" --argjson sf "$(( ${sf:-0} * 1024 ))" \
+    --argjson disks "$disks" --argjson ifs "$ifs" --argjson listening "$listening" --arg ntp_sync "$ntp_sync" --arg ntp_service "$ntp_service" --arg tz "$tz" \
+    --argjson services "$services" --argjson versions "$versions" --argjson reboot "$reboot" --argjson pending "$pending" --argjson fw_active "$fw_active" --arg fw_def "$fw_def" '
+    {v: 1, at: $at,
+     os: {prettyName: $pretty, id: $id, versionId: $vid, kernel: $kernel, arch: $arch, virtualization: (if $virt == "" then null else $virt end)},
+     cpu: {model: (if $cpu == "" then null else $cpu end), cores: $cores, threads: $threads},
+     memory: {totalBytes: $mt, availableBytes: $ma, swapTotalBytes: $st, swapFreeBytes: $sf},
+     disks: $disks, interfaces: $ifs, listening: $listening,
+     time: {ntpSynchronized: (if $ntp_sync == "yes" then true elif $ntp_sync == "no" then false else null end), ntpService: (if $ntp_service == "" then null else $ntp_service end), timezone: (if $tz == "" then null else $tz end)},
+     services: $services, versions: $versions, rebootRequired: $reboot, pendingUpdates: $pending,
+     firewall: {active: $fw_active, defaultIncoming: (if $fw_def == "" then null else $fw_def end)}}')"
+  p15_write discovery.json "$json"
+  say "discovery written: $(jq -r '"\(.os.prettyName), \(.cpu.threads) CPU thread(s), \(.listening | length) listener(s), \(.services | length) service(s)"' <<<"$json")"
+}
+
+# ---------------------------------------------------------------------- services and reboot
+op_service_control() {
+  [ "$#" -eq 2 ] || die "usage: service-control <unit> <action>"
+  local unit="$1" action="$2"
+  valid_unit_action "$unit" "$action" || die "unit_not_allowed: $action is not allowed for $unit"
+  case "$unit" in
+    nginx)
+      command -v nginx >/dev/null || die "nginx is not installed"
+      nginx -t 2>&1 || die "nginx_test_failed: nginx -t rejected the current configuration; nothing was changed"
+      ;;
+    coturn)
+      [ "$(renv_get TURN_ENABLED)" = 1 ] || die "turn_disabled: TURN is not enabled; enable it on the WebRTC page first"
+      ;;
+    systemd-timesyncd)
+      [ "$(timedatectl show -p NTP --value 2>/dev/null || true)" = yes ] && systemctl is-enabled --quiet systemd-timesyncd 2>/dev/null || die "unit_inactive: systemd-timesyncd is not the active time service on this server"
+      ;;
+  esac
+  if [ "$unit" = betazen-api ]; then
+    # The job must be able to finish first: the restart runs 3 seconds later, outside this process.
+    systemd-run --quiet --collect --unit="betazen-api-restart-$(date +%s)" --on-active=3 /bin/systemctl restart betazen-api
+    say "betazen-api will restart in 3 seconds"
+    return 0
+  fi
+  case "$unit:$action" in
+    asterisk:reload)
+      command -v asterisk >/dev/null || die "asterisk is not installed"
+      asterisk -rx "core reload" 2>&1 || die "unit_inactive: asterisk did not accept the reload (is it running?)"
+      ;;
+    fail2ban:reload) fail2ban-client reload 2>&1 || die "fail2ban reload failed" ;;
+    *) systemctl "$action" "$unit" 2>&1 || die "systemctl $action $unit failed" ;;
+  esac
+  case "$action" in
+    start|restart)
+      local i
+      for i in 1 2 3 4 5 6; do systemctl is-active --quiet "$unit" && break; sleep 1; done
+      systemctl is-active --quiet "$unit" || die "unit_inactive: $unit is not active after $action (journalctl -u $unit)"
+      ;;
+    stop) ! systemctl is-active --quiet "$unit" || die "$unit is still active after stop" ;;
+  esac
+  say "$unit: $action done; state $(systemctl is-active "$unit" 2>/dev/null || true)"
+}
+
+op_system_reboot_schedule() {
+  [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9]{2,3}$ ]] && [ "$1" -ge 60 ] && [ "$1" -le 600 ] || die "usage: system-reboot-schedule <60-600 seconds>"
+  need_cmds jq; p15_init
+  systemctl stop betazen-reboot.timer 2>/dev/null || true
+  systemctl reset-failed betazen-reboot.timer betazen-reboot.service 2>/dev/null || true
+  systemd-run --quiet --collect --unit=betazen-reboot --on-active="${1}s" --timer-property=AccuracySec=1s /bin/systemctl reboot
+  local when; when="$(date -u -d "+$1 seconds" +%Y-%m-%dT%H:%M:%SZ)"
+  p15_write reboot.json "$(jq -nc --arg w "$when" --arg at "$(now_utc)" '{v: 1, scheduledFor: $w, scheduledAt: $at}')"
+  say "reboot scheduled for $when (cancel it with the panel or: systemctl stop betazen-reboot.timer)"
+}
+op_system_reboot_cancel() {
+  [ "$#" -eq 0 ] || die "usage: system-reboot-cancel"
+  need_cmds jq; p15_init
+  if systemctl is-active --quiet betazen-reboot.timer 2>/dev/null; then
+    systemctl stop betazen-reboot.timer 2>&1 || die "could not stop betazen-reboot.timer"
+    say "scheduled reboot cancelled"
+  else
+    say "no reboot was scheduled"
+  fi
+  p15_write reboot.json "$(jq -nc --arg at "$(now_utc)" '{v: 1, scheduledFor: null, scheduledAt: $at}')"
+}
+
+# ---------------------------------------------------------------------- SSH
+sshd_bin() { command -v sshd 2>/dev/null || echo /usr/sbin/sshd; }
+ssh_reload() { # a socket-activated sshd (ssh.socket only) reads the new configuration on the next connection
+  if systemctl is-active --quiet ssh.service 2>/dev/null; then systemctl reload ssh.service
+  elif systemctl is-active --quiet sshd.service 2>/dev/null; then systemctl reload sshd.service
+  fi
+}
+ssh_effective() { # [user]: prints sshd -T effective settings (lower-case keys)
+  if [ "$#" -ge 1 ]; then "$(sshd_bin)" -T -C "user=$1,host=bz,addr=192.0.2.1" 2>/dev/null; else "$(sshd_bin)" -T 2>/dev/null; fi
+}
+ssh_log_lines() { # <sinceEpoch>: sshd log lines since then (journal first, auth.log as fallback)
+  local out=""
+  if command -v journalctl >/dev/null; then
+    out="$(journalctl SYSLOG_IDENTIFIER=sshd + SYSLOG_IDENTIFIER=sshd-session --since "@$1" -o short-unix --no-pager 2>/dev/null || true)"
+  fi
+  if [ -z "$out" ] && [ -r /var/log/auth.log ]; then out="$(grep -E 'sshd(-session)?\[' /var/log/auth.log 2>/dev/null || true)"; fi
+  printf '%s\n' "$out"
+}
+ssh_login_seen() { # <since> <user> <fingerprint> <strictly-after 0|1>: prints "<epoch>\t<ip>" of the newest matching login, returns 1 when none
+  local since="$1" user="$2" fp="$3" after="$4" ep u m ip f best=""
+  while IFS=$'\t' read -r ep u m ip f; do
+    [ "$m" = publickey ] && [ "$u" = "$user" ] && [ "$f" = "$fp" ] || continue
+    [[ "$ep" =~ ^[0-9]+$ ]] || continue
+    if [ "$after" = 1 ]; then [ "$ep" -gt "$since" ] || continue; else [ "$ep" -ge "$since" ] || continue; fi
+    best="$ep"$'\t'"$ip"
+  done < <(ssh_log_lines "$since" | p15_parse_accepted)
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
+}
+ssh_user_info() { # <user>: sets SSH_HOME, SSH_UID; dies unless the user may carry the owner's key
+  local u="$1" line shell
+  valid_ssh_user "$u" || die "ssh_user_not_allowed: invalid user name"
+  line="$(getent passwd "$u")" || die "ssh_user_not_allowed: user $u does not exist"
+  IFS=: read -r _ _ SSH_UID _ _ SSH_HOME shell <<<"$line"
+  if [ "$u" != root ]; then
+    [ "$SSH_UID" -ge 1000 ] 2>/dev/null || die "ssh_user_not_allowed: $u is a system account"
+    case "$shell" in */nologin|*/false|"") die "ssh_user_not_allowed: $u has no login shell" ;; esac
+    case "$u" in betazen-*|asterisk|mongodb|redis|turnserver|www-data|nobody) die "ssh_user_not_allowed: $u is a service account" ;; esac
+  fi
+  [ -d "$SSH_HOME" ] || die "ssh_user_not_allowed: home directory of $u is missing"
+}
+ssh_authkeys_ok() { # <user> <create 0|1>: prints the authorized_keys path; refuses symlinks and foreign owners
+  local u="$1" create="$2" dir="$SSH_HOME/.ssh" file="$SSH_HOME/.ssh/authorized_keys"
+  if [ ! -e "$dir" ] && [ "$create" = 1 ]; then install -d -m 0700 -o "$u" -g "$(id -gn "$u")" "$dir"; fi
+  if [ -e "$dir" ]; then
+    [ ! -L "$dir" ] && [ -d "$dir" ] || die "ssh_user_not_allowed: $dir is a symbolic link or not a directory"
+    [ "$(stat -c %U "$dir")" = "$u" ] || die "ssh_user_not_allowed: $dir is not owned by $u"
+  fi
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    [ ! -L "$file" ] && [ -f "$file" ] || die "ssh_user_not_allowed: $file is a symbolic link or not a regular file"
+    [ "$(stat -c %U "$file")" = "$u" ] || die "ssh_user_not_allowed: $file is not owned by $u"
+  fi
+  printf '%s\n' "$file"
+}
+key_fingerprint() { # <line>: SHA256:... of a public key line; prints "<bits> <fingerprint>"
+  local tmp out; tmp="$(mktemp)"; printf '%s\n' "$1" > "$tmp"
+  out="$(ssh-keygen -lf "$tmp" 2>/dev/null | head -n 1)" || out=""
+  rm -f "$tmp"
+  [[ "$out" =~ ^([0-9]+)\ (SHA256:[A-Za-z0-9+/]{43})\  ]] || return 1
+  printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+}
+authkeys_atomic() { # <user> <file> <content-file>
+  local tmp; tmp="$(mktemp "$(dirname "$2")/.bz-authkeys.XXXXXX")"
+  cat "$3" > "$tmp"; chmod 0600 "$tmp"; chown "$1:$(id -gn "$1")" "$tmp"; mv -f "$tmp" "$2"
+}
+harden_state() { echo "$P15_DIR/ssh-harden-$1.json"; }
+pending_harden_run() { # prints the runId of an unfinished hardening run, if any
+  local f
+  for f in "$P15_DIR"/ssh-harden-*.json; do
+    [ -f "$f" ] || continue
+    if [ "$(jq -r '.state // ""' "$f" 2>/dev/null)" = pending_confirm ]; then jq -r '.runId' "$f"; return 0; fi
+  done
+  return 1
+}
+
+op_ssh_status() {
+  [ "$#" -eq 0 ] || die "usage: ssh-status"
+  need_cmds jq ssh-keygen; p15_init
+  local eff dropins="[]" users="[]" f name sets managed
+  eff="$(ssh_effective || true)"
+  local ports pw root_login pubkey kbd methods
+  ports="$(sed -n 's/^port \([0-9]*\)$/\1/p' <<<"$eff" | jq -R -s -c 'split("\n") | map(select(length > 0) | tonumber)')"
+  pw="$(sed -n 's/^passwordauthentication //p' <<<"$eff" | head -n 1)"; root_login="$(sed -n 's/^permitrootlogin //p' <<<"$eff" | head -n 1)"
+  pubkey="$(sed -n 's/^pubkeyauthentication //p' <<<"$eff" | head -n 1)"; kbd="$(sed -n 's/^kbdinteractiveauthentication //p' <<<"$eff" | head -n 1)"
+  methods="$(sed -n 's/^authenticationmethods //p' <<<"$eff" | head -n 1)"
+  for f in "$SSHD_DROPIN_DIR"/*.conf; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"; managed=false; grep -qF "$BZ_MARKER" "$f" && managed=true
+    sets="$(sed -n 's/^[[:space:]]*\([A-Za-z][A-Za-z0-9]*\)[[:space:]].*/\1/p' "$f" | tr 'A-Z' 'a-z' | sort -u | head -n 20 | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+    dropins="$(jq -c --arg n "$name" --argjson m "$managed" --argjson s "$sets" '. + [{name: $n, managed: $m, sets: $s}]' <<<"$dropins")"
+  done
+  local u
+  while IFS=: read -r u _ uid _ _ home shell; do
+    if [ "$u" != root ]; then
+      [ "$uid" -ge 1000 ] 2>/dev/null || continue
+      case "$shell" in */nologin|*/false|"") continue ;; esac
+      case "$u" in betazen-*|asterisk|mongodb|redis|turnserver|www-data|nobody) continue ;; esac
+    fi
+    [ "$(jq 'length' <<<"$users")" -lt 10 ] || break
+    local akf=missing keys="[]" locked=null st
+    st="$(passwd -S "$u" 2>/dev/null | awk '{print $2}' || true)"
+    case "$st" in L|LK) locked=true ;; P|PS) locked=false ;; esac
+    local file="$home/.ssh/authorized_keys"
+    if [ -L "$home/.ssh" ] || [ -L "$file" ]; then akf=symlink
+    elif [ -f "$file" ]; then
+      if [ -r "$file" ]; then
+        akf=ok
+        local line n=0 parsed opts type blob comment fpl bits fp m
+        while IFS= read -r line || [ -n "$line" ]; do
+          [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+          n=$((n + 1)); [ "$n" -le 50 ] || break
+          parsed="$(printf '%s\n' "$line" | p15_parse_key_line)" || continue
+          IFS=$'\t' read -r opts type blob comment <<<"$parsed"
+          fpl="$(key_fingerprint "$line")" || continue
+          read -r bits fp <<<"$fpl"
+          m=false; [[ "$comment" == bz-managed* ]] && m=true
+          [[ "$type" == ssh-rsa ]] || bits=null
+          keys="$(jq -c --arg t "$type" --argjson b "$bits" --arg f "$fp" --arg c "${comment:0:80}" --argjson m "$m" --argjson o "$([ "$opts" = 1 ] && echo true || echo false)" '. + [{type: $t, bits: $b, fingerprint: $f, comment: $c, managed: $m, hasOptions: $o}]' <<<"$keys")"
+        done < "$file"
+      else akf=unreadable; fi
+    fi
+    users="$(jq -c --arg u "$u" --argjson uid "$uid" --arg sh "$shell" --argjson l "$locked" --arg a "$akf" --argjson k "$keys" '. + [{user: $u, uid: $uid, shell: $sh, passwordLocked: $l, authorizedKeysFile: $a, keys: $k}]' <<<"$users")"
+  done < /etc/passwd
+  # Access summary for the last 7 days.
+  local since logs acc fails
+  since="$(date -d '-7 days' +%s)"; logs="$(ssh_log_lines "$since")"
+  acc="$(p15_parse_accepted <<<"$logs" | tail -n 500 | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")) | map({at: (.[0]|tonumber|todate), user: .[1], method: .[2], ip: .[3], fingerprint: (if .[4] == "-" then null else .[4] end)})')"
+  [ -n "$acc" ] || acc="[]"
+  fails="$(p15_parse_failed <<<"$logs" | sort | uniq -c | sort -rn | head -n 20 | jq -R -s -c 'split("\n") | map(select(length > 0) | sub("^ *"; "") | split(" ")) | map({ip: .[1], count: (.[0]|tonumber)})')"
+  [ -n "$fails" ] || fails="[]"
+  local failed_total; failed_total="$(p15_parse_failed <<<"$logs" | grep -c . || true)"
+  local f2b_active=false f2b_banned=null
+  if systemctl is-active --quiet fail2ban 2>/dev/null; then
+    f2b_active=true
+    f2b_banned="$(fail2ban-client status sshd 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"; [[ "$f2b_banned" =~ ^[0-9]+$ ]] || f2b_banned=null
+  fi
+  p15_write ssh.json "$(jq -nc --arg at "$(now_utc)" --arg since "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)" --argjson ports "${ports:-[]}" --arg pw "$pw" --arg rl "$root_login" --arg pk "$pubkey" --arg kb "$kbd" --arg me "$methods" \
+    --argjson dropins "$dropins" --argjson users "$users" --argjson acc "$acc" --argjson fails "$fails" --argjson ft "${failed_total:-0}" --argjson fa "$f2b_active" --argjson fb "$f2b_banned" '
+    def nn: if . == "" then null else . end;
+    {v: 1, at: $at, effective: {passwordAuthentication: ($pw | if . == "" then "unknown" else . end), permitRootLogin: ($rl | if . == "" then "unknown" else . end), pubkeyAuthentication: ($pk | nn), kbdInteractiveAuthentication: ($kb | nn), authenticationMethods: ($me | nn), ports: $ports},
+     dropins: $dropins, users: $users,
+     access: {since: $since, accepted: ($acc | reverse | .[:50]), acceptedCount: ($acc | group_by(.user) | map({key: .[0].user, value: length}) | from_entries), failedCount: $ft, topFailedIps: $fails, fail2ban: {active: $fa, banned: $fb}}}')"
+  say "ssh status written: $(jq -r '"\(.users | length) user(s), password authentication \(.effective.passwordAuthentication), root login \(.effective.permitRootLogin)"' "$P15_DIR/ssh.json")"
+}
+
+op_ssh_key_add() {
+  [ "$#" -eq 2 ] || die "usage: ssh-key-add <user> <fingerprint> (key and label on stdin)"
+  local user="$1" fp="$2" line label
+  valid_ssh_user "$user" || die "ssh_user_not_allowed: invalid user"; valid_fp "$fp" || die "invalid fingerprint"
+  need_cmds jq ssh-keygen; p15_init
+  IFS= read -r -n 16384 line || true; IFS= read -r label || true
+  [[ "$label" =~ ^[[:print:]]{0,60}$ ]] || die "ssh_key_invalid: the label may contain printable ASCII only (60 characters)"
+  local parsed opts type blob comment
+  parsed="$(printf '%s\n' "$line" | p15_parse_key_line)" || die "ssh_key_invalid: not a public key line"
+  IFS=$'\t' read -r opts type blob comment <<<"$parsed"
+  [ "$opts" = 0 ] || die "ssh_key_invalid: keys with options (command=, from= ...) are not accepted"
+  [ "$(p15_blob_type "$blob" || true)" = "$type" ] || die "ssh_key_invalid: the key data does not match its declared type"
+  local fpl bits got
+  fpl="$(key_fingerprint "$type $blob")" || die "ssh_key_invalid: ssh-keygen could not read the key"
+  read -r bits got <<<"$fpl"
+  [ "$got" = "$fp" ] || die "ssh_key_invalid: fingerprint mismatch"
+  if [ "$type" = ssh-rsa ] && [ "$bits" -lt 3072 ]; then die "ssh_key_weak: RSA keys need at least 3072 bits"; fi
+  ssh_user_info "$user"
+  local file; file="$(ssh_authkeys_ok "$user" 1)"
+  local work; work="$(mktemp)"; trap "rm -f -- '$work'" EXIT
+  [ ! -f "$file" ] || cat "$file" > "$work"
+  [ -z "$(tail -c1 "$work")" ] || echo >> "$work"
+  local n=0 l f2
+  while IFS= read -r l || [ -n "$l" ]; do
+    [[ "$l" =~ ^[[:space:]]*(#|$) ]] && continue
+    n=$((n + 1))
+    f2="$(key_fingerprint "$l" 2>/dev/null | cut -d' ' -f2 || true)"
+    [ "$f2" != "$fp" ] || die "ssh_key_exists: this key is already authorized for $user"
+  done < "$work"
+  [ "$n" -lt 50 ] || die "ssh_key_invalid: $user already has 50 keys"
+  printf '%s %s bz-managed%s\n' "$type" "$blob" "${label:+ $label}" >> "$work"
+  authkeys_atomic "$user" "$file" "$work"
+  say "key $fp added for $user"
+  op_ssh_status >/dev/null || true
+}
+
+op_ssh_key_remove() {
+  [ "$#" -eq 2 ] || die "usage: ssh-key-remove <user> <fingerprint>"
+  local user="$1" fp="$2"
+  valid_ssh_user "$user" || die "ssh_user_not_allowed: invalid user"; valid_fp "$fp" || die "invalid fingerprint"
+  need_cmds jq ssh-keygen; p15_init; ssh_user_info "$user"
+  local file; file="$(ssh_authkeys_ok "$user" 0)"
+  [ -f "$file" ] || die "ssh_key_not_found: $user has no authorized_keys file"
+  local work; work="$(mktemp)"; trap "rm -f -- '$work'" EXIT
+  local l f2 total=0 removed=0
+  while IFS= read -r l || [ -n "$l" ]; do
+    if [[ "$l" =~ ^[[:space:]]*(#|$) ]]; then printf '%s\n' "$l" >> "$work"; continue; fi
+    f2="$(key_fingerprint "$l" 2>/dev/null | cut -d' ' -f2 || true)"
+    if [ "$f2" = "$fp" ]; then removed=$((removed + 1)); continue; fi
+    total=$((total + 1)); printf '%s\n' "$l" >> "$work"
+  done < "$file"
+  [ "$removed" -ge 1 ] || die "ssh_key_not_found: no key with that fingerprint for $user"
+  if [ "$total" -eq 0 ] && [ "$(ssh_effective | sed -n 's/^passwordauthentication //p' | head -n 1)" = no ]; then
+    die "ssh_last_key: this is the last key of $user and password login is off; removing it would lock you out"
+  fi
+  local run
+  if run="$(pending_harden_run)" && [ "$(jq -r '.fingerprint' "$(harden_state "$run")")" = "$fp" ]; then
+    die "ssh_last_key: this key is the proof of the SSH hardening run that is waiting for confirmation"
+  fi
+  authkeys_atomic "$user" "$file" "$work"
+  say "key $fp removed from $user"
+  op_ssh_status >/dev/null || true
+}
+
+op_ssh_login_check() {
+  [ "$#" -eq 4 ] || die "usage: ssh-login-check <runId> <user> <fingerprint> <since>"
+  local run="$1" user="$2" fp="$3" since="$4"
+  valid_run_id "$run" || die "invalid run id"; valid_ssh_user "$user" || die "invalid user"; valid_fp "$fp" || die "invalid fingerprint"; valid_epoch "$since" || die "invalid time"
+  need_cmds jq; p15_init
+  local seen ep ip found=false
+  if seen="$(ssh_login_seen "$since" "$user" "$fp" 0)"; then IFS=$'\t' read -r ep ip <<<"$seen"; found=true; fi
+  p15_write "ssh-login-$run.json" "$(jq -nc --arg r "$run" --argjson f "$found" --arg ep "${ep:-0}" --arg ip "${ip:-}" --arg at "$(now_utc)" \
+    '{v: 1, runId: $r, found: $f, checkedAt: $at, at: (if $f then ($ep|tonumber|todate) else null end), ip: (if $f then $ip else null end)}')"
+  if [ "$found" = true ]; then say "login seen: $user with $fp from $ip"; else say "no login with $fp for $user since the verification started: open the SSH connection and check again"; fi
+}
+
+op_ssh_harden_apply() {
+  [ "$#" -eq 6 ] || die "usage: ssh-harden-apply <runId> <user> <fingerprint> <verifiedSince> <permitRootLogin> <seconds>"
+  local run="$1" user="$2" fp="$3" since="$4" permit="$5" secs="$6"
+  valid_run_id "$run" || die "invalid run id"; valid_ssh_user "$user" || die "invalid user"; valid_fp "$fp" || die "invalid fingerprint"; valid_epoch "$since" || die "invalid time"
+  case "$permit" in prohibit-password|no) ;; *) die "invalid PermitRootLogin value" ;; esac
+  [[ "$secs" =~ ^[0-9]{3}$ ]] && [ "$secs" -ge 120 ] && [ "$secs" -le 900 ] || die "rollback seconds must be 120-900"
+  [ "$user" != root ] || [ "$permit" = prohibit-password ] || die "ssh_root_lockout: root login with a key needs PermitRootLogin prohibit-password"
+  need_cmds jq ssh-keygen; p15_init; ssh_user_info "$user"
+  [ ! -e "$(harden_state "$run")" ] || die "ssh_run_not_pending: this run already exists"
+  if pending_harden_run >/dev/null; then die "ssh_hardening_active: another hardening run is waiting for confirmation"; fi
+  # The helper checks the proof itself: the API's word is not enough to switch password login off.
+  ssh_login_seen "$since" "$user" "$fp" 0 >/dev/null || die "ssh_login_not_found: sshd's log shows no key login of $user with $fp since the verification started"
+  local file found=0 l f2; file="$(ssh_authkeys_ok "$user" 0)"
+  if [ -f "$file" ]; then
+    while IFS= read -r l || [ -n "$l" ]; do
+      [[ "$l" =~ ^[[:space:]]*(#|$) ]] && continue
+      f2="$(key_fingerprint "$l" 2>/dev/null | cut -d' ' -f2 || true)"; [ "$f2" != "$fp" ] || found=1
+    done < "$file"
+  fi
+  [ "$found" = 1 ] || die "ssh_login_not_found: the key is no longer in $user's authorized_keys"
+  [ -d "$SSHD_DROPIN_DIR" ] || die "sshd_config_invalid: $SSHD_DROPIN_DIR does not exist (this sshd does not read drop-in files)"
+  grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config 2>/dev/null || die "sshd_config_invalid: /etc/ssh/sshd_config does not include sshd_config.d; the controller never edits sshd_config"
+  # Save the previous state (root-only), then write the drop-in.
+  local prev="$P15_STATE/ssh-prev-$run.conf" absent="$P15_STATE/ssh-prev-$run.absent"
+  rm -f "$prev" "$absent"
+  if [ -f "$SSH_DROPIN" ]; then cp -a "$SSH_DROPIN" "$prev"; else : > "$absent"; fi
+  restore_prev() {
+    if [ -f "$prev" ]; then cp -a "$prev" "$SSH_DROPIN"; else rm -f "$SSH_DROPIN"; fi
+  }
+  local tmp; tmp="$(mktemp "$SSHD_DROPIN_DIR/.bz-harden.XXXXXX")"
+  {
+    echo "# $BZ_MARKER (SSH hardening run $run)"
+    echo "PasswordAuthentication no"
+    echo "KbdInteractiveAuthentication no"
+    echo "PubkeyAuthentication yes"
+    echo "PermitRootLogin $permit"
+  } > "$tmp"
+  chown root:root "$tmp"; chmod 0644 "$tmp"; mv -f "$tmp" "$SSH_DROPIN"
+  if ! "$(sshd_bin)" -t 2>&1; then restore_prev; die "sshd_config_invalid: sshd -t rejected the new configuration; the previous state was restored"; fi
+  local eff; eff="$(ssh_effective "$user" || true)"
+  if ! { grep -qx 'passwordauthentication no' <<<"$eff" && grep -qx 'kbdinteractiveauthentication no' <<<"$eff" && grep -qx 'pubkeyauthentication yes' <<<"$eff" && grep -qx "permitrootlogin $permit" <<<"$eff"; }; then
+    restore_prev; die "sshd_effective_mismatch: sshd -T does not show the intended values (another setting wins); the previous state was restored"
+  fi
+  ssh_reload || { restore_prev; ssh_reload || true; die "sshd did not reload; the previous state was restored"; }
+  local unit="betazen-ssh-rollback-${run:0:8}" applied deadline
+  if ! systemd-run --quiet --collect --unit="$unit" --on-active="${secs}s" "$SELF" ssh-harden-rollback-run "$run"; then
+    restore_prev; ssh_reload || true; die "could not schedule the automatic rollback; the previous state was restored"
+  fi
+  applied="$(date +%s)"; deadline="$(date -u -d "@$((applied + secs))" +%Y-%m-%dT%H:%M:%SZ)"
+  p15_write "ssh-harden-$run.json" "$(jq -nc --arg r "$run" --arg u "$user" --arg fp "$fp" --arg p "$permit" --arg at "$(date -u -d "@$applied" +%Y-%m-%dT%H:%M:%SZ)" --argjson ae "$applied" --arg dl "$deadline" --argjson s "$secs" --arg unit "$unit" \
+    '{v: 1, runId: $r, state: "pending_confirm", user: $u, fingerprint: $fp, permitRootLogin: $p, appliedAt: $at, appliedEpoch: $ae, deadline: $dl, rollbackSeconds: $s, timerUnit: $unit}')"
+  say "SSH hardened: password and keyboard-interactive login are off. OPEN A NEW SSH SESSION with the key now and press Confirm in the panel before $deadline, or the previous state is restored automatically."
+  op_ssh_status >/dev/null || true
+}
+
+op_ssh_harden_confirm() {
+  [ "$#" -eq 1 ] && valid_run_id "$1" || die "usage: ssh-harden-confirm <runId>"
+  need_cmds jq; p15_init
+  local f; f="$(harden_state "$1")"
+  [ -f "$f" ] && [ "$(jq -r '.state' "$f")" = pending_confirm ] || die "ssh_run_not_pending: this run is not waiting for confirmation"
+  local user fp applied unit; user="$(jq -r '.user' "$f")"; fp="$(jq -r '.fingerprint' "$f")"; applied="$(jq -r '.appliedEpoch' "$f")"; unit="$(jq -r '.timerUnit' "$f")"
+  ssh_login_seen "$applied" "$user" "$fp" 1 >/dev/null || die "ssh_no_new_login: no NEW key login of $user was seen after the change; open a new SSH session with the key first (the rollback timer is still running)"
+  systemctl stop "$unit.timer" 2>/dev/null || true
+  p15_write "ssh-harden-$1.json" "$(jq -c --arg at "$(now_utc)" '.state = "confirmed" | .confirmedAt = $at' "$f")"
+  say "SSH hardening confirmed; the automatic rollback was cancelled"
+  op_ssh_status >/dev/null || true
+}
+
+ssh_do_rollback() { # <runId> <manual|timer>
+  local run="$1" how="$2" f; f="$(harden_state "$run")"
+  [ -f "$f" ] || { [ "$how" = timer ] && return 0; die "ssh_run_not_pending: unknown run"; }
+  if [ "$(jq -r '.state' "$f")" != pending_confirm ]; then [ "$how" = timer ] && return 0; die "ssh_run_not_pending: this run is not waiting for confirmation"; fi
+  local prev="$P15_STATE/ssh-prev-$run.conf" absent="$P15_STATE/ssh-prev-$run.absent" unit; unit="$(jq -r '.timerUnit' "$f")"
+  if [ -f "$prev" ]; then cp -a "$prev" "$SSH_DROPIN"; elif [ -f "$absent" ]; then rm -f "$SSH_DROPIN"; else
+    p15_write "ssh-harden-$run.json" "$(jq -c --arg at "$(now_utc)" '.state = "rollback_failed" | .rolledBackAt = $at | .error = "the saved previous state is missing"' "$f")"
+    die "the saved previous SSH state is missing: on the provider console remove $SSH_DROPIN and run: systemctl reload ssh"
+  fi
+  if ! "$(sshd_bin)" -t 2>&1; then
+    p15_write "ssh-harden-$run.json" "$(jq -c --arg at "$(now_utc)" '.state = "rollback_failed" | .rolledBackAt = $at | .error = "sshd -t failed after the restore"' "$f")"
+    die "sshd_config_invalid: sshd -t failed after the restore: on the provider console fix $SSH_DROPIN and run: systemctl reload ssh"
+  fi
+  ssh_reload || true
+  [ "$how" = timer ] || systemctl stop "$unit.timer" 2>/dev/null || true
+  p15_write "ssh-harden-$run.json" "$(jq -c --arg at "$(now_utc)" --arg how "$how" '.state = "rolled_back" | .rolledBackAt = $at | .rollbackBy = $how' "$f")"
+  say "SSH hardening rolled back ($how): the previous sshd settings are active again"
+  op_ssh_status >/dev/null || true
+}
+op_ssh_harden_rollback() { [ "$#" -eq 1 ] && valid_run_id "$1" || die "usage: ssh-harden-rollback <runId>"; need_cmds jq; p15_init; ssh_do_rollback "$1" manual; }
+op_ssh_harden_rollback_run() { refuse_sudo; [ "$#" -eq 1 ] && valid_run_id "$1" || die "usage: ssh-harden-rollback-run <runId>"; need_cmds jq; p15_init; ssh_do_rollback "$1" timer; }
+
+op_ssh_harden_revert() {
+  [ "$#" -eq 0 ] || die "usage: ssh-harden-revert"
+  need_cmds jq; p15_init
+  if pending_harden_run >/dev/null; then die "ssh_hardening_active: a hardening run is waiting for confirmation"; fi
+  if [ -f "$SSH_DROPIN" ]; then
+    grep -qF "$BZ_MARKER" "$SSH_DROPIN" || die "$SSH_DROPIN is not managed by BetaZen; not touching it"
+    local keep; keep="$(mktemp)"; cp -a "$SSH_DROPIN" "$keep"
+    rm -f "$SSH_DROPIN"
+    if ! "$(sshd_bin)" -t 2>&1; then cp -a "$keep" "$SSH_DROPIN"; rm -f "$keep"; die "sshd_config_invalid: sshd -t failed after removing the drop-in; it was put back"; fi
+    rm -f "$keep"
+    ssh_reload || true
+  fi
+  p15_write ssh-revert.json "$(jq -nc --arg at "$(now_utc)" '{v: 1, revertedAt: $at}')"
+  say "SSH hardening drop-in removed; password login follows sshd_config and the other drop-ins again"
+  op_ssh_status >/dev/null || true
+}
+
+# ---------------------------------------------------------------------- configuration baselines and drift
+p15_sha() { sha256sum < "$1" | cut -d' ' -f1; }
+baseline_index() { [ -f "$BASELINE_DIR/index.json" ] && cat "$BASELINE_DIR/index.json" || echo '{"files":{}}'; }
+baseline_put() { # <id> <sha256> <source> <copy-from|->
+  local idx tmp; idx="$(baseline_index)"
+  install -d -m 0700 "$BASELINE_DIR" "$BASELINE_DIR/files"
+  tmp="$(mktemp "$BASELINE_DIR/.idx.XXXXXX")"
+  jq -c --arg id "$1" --arg sha "$2" --arg src "$3" --arg at "$(now_utc)" '.files[$id] = {sha256: $sha, source: $src, at: $at}' <<<"$idx" > "$tmp"
+  chmod 0600 "$tmp"; mv -f "$tmp" "$BASELINE_DIR/index.json"
+  if [ "$4" != - ]; then install -m 0600 "$4" "$BASELINE_DIR/files/$1"; else rm -f "$BASELINE_DIR/files/$1"; fi
+}
+p15_redact_diff() { sed -E '/(secret|password|passwd|token|key)[[:space:]]*[=:]/I s/^(.).*$/\1[REDACTED]/'; }
+
+op_config_baseline() {
+  [ "$#" -eq 1 ] || die "usage: config-baseline <fileId|installer>"
+  need_cmds jq; p15_init
+  local id path secret def
+  if [ "$1" = installer ]; then
+    local n=0 cur oldsrc oldsha
+    for id in $(p15_file_ids); do
+      def="$(p15_file_def "$id")"; IFS='|' read -r path secret _ _ <<<"$def"
+      case "$id" in asterisk.betazen_*) continue ;; esac
+      [ -f "$path" ] || continue
+      cur="$(p15_sha "$path")"
+      oldsrc="$(baseline_index | jq -r --arg id "$id" '.files[$id].source // ""')"; oldsha="$(baseline_index | jq -r --arg id "$id" '.files[$id].sha256 // ""')"
+      # An owner acceptance stays while the file is unchanged since; everything else follows the installer.
+      if [ "$oldsrc" = owner_accept ] && [ "$oldsha" = "$cur" ]; then continue; fi
+      if [ "$secret" = 1 ]; then baseline_put "$id" "$cur" installer -; else baseline_put "$id" "$cur" installer "$path"; fi
+      n=$((n + 1))
+    done
+    say "installer baseline recorded for $n file(s)"
+    return 0
+  fi
+  valid_file_id "$1" || die "unknown managed file"
+  id="$1"; case "$id" in asterisk.betazen_*) die "reconcile_unsupported: the generated Asterisk files are compared with the applied revision, not with a baseline" ;; esac
+  def="$(p15_file_def "$id")"; IFS='|' read -r path secret _ _ <<<"$def"
+  [ -f "$path" ] || die "$path does not exist"
+  if [ "$secret" = 1 ]; then baseline_put "$id" "$(p15_sha "$path")" owner_accept -; else baseline_put "$id" "$(p15_sha "$path")" owner_accept "$path"; fi
+  say "current content of $id accepted as the baseline"
+}
+
+op_config_restore_baseline() {
+  [ "$#" -eq 1 ] || die "usage: config-restore-baseline <fileId>"
+  valid_file_id "$1" || die "unknown managed file"
+  need_cmds jq; p15_init
+  local id="$1" path secret reconcile validate def
+  def="$(p15_file_def "$id")"; IFS='|' read -r path secret reconcile validate <<<"$def"
+  [ "$secret" = 0 ] && [ "$reconcile" = baseline ] || die "reconcile_unsupported: $id cannot be restored from a baseline; re-run the installer (sudo bash install.sh)"
+  local copy="$BASELINE_DIR/files/$id" want
+  [ -f "$copy" ] || die "baseline_missing: no baseline copy of $id was recorded"
+  want="$(baseline_index | jq -r --arg id "$id" '.files[$id].sha256 // ""')"
+  [ "$(p15_sha "$copy")" = "$want" ] || die "the stored baseline copy of $id is damaged; accept the current file again or re-run the installer"
+  local keep tmp; keep="$(mktemp)"; trap "rm -f -- '$keep'" EXIT
+  if [ -f "$path" ]; then cp -a "$path" "$keep"; else : > "$keep"; fi
+  local had=0; [ -f "$path" ] && had=1
+  tmp="$(mktemp "$(dirname "$path")/.bz-restore.XXXXXX")"
+  cp "$copy" "$tmp"
+  if [ "$had" = 1 ]; then chown --reference="$path" "$tmp"; chmod --reference="$path" "$tmp"; else chown root:root "$tmp"; chmod 0644 "$tmp"; fi
+  mv -f "$tmp" "$path"
+  local why=""
+  case "$validate" in
+    nginx) if nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1 || why="nginx reload failed"; else why="nginx -t failed"; fi ;;
+    systemd) systemctl daemon-reload 2>&1 || why="systemctl daemon-reload failed" ;;
+    fail2ban) fail2ban-client reload 2>&1 || why="fail2ban reload failed" ;;
+    asterisk) asterisk -rx "core reload" >/dev/null 2>&1 || why="asterisk did not accept the reload" ;;
+    logrotate) logrotate -d "$path" >/dev/null 2>&1 || why="logrotate rejected the file" ;;
+  esac
+  if [ -n "$why" ]; then
+    if [ "$had" = 1 ]; then cp -a "$keep" "$path"; else rm -f "$path"; fi
+    case "$validate" in nginx) systemctl reload nginx 2>/dev/null || true ;; systemd) systemctl daemon-reload 2>/dev/null || true ;; esac
+    die "restore of $id failed validation ($why); the drifted content was put back"
+  fi
+  say "$id restored from its baseline and validated"
+  op_config_drift_scan >/dev/null || true
+}
+
+op_config_drift_scan() {
+  [ "$#" -eq 0 ] || die "usage: config-drift-scan"
+  need_cmds jq; p15_init
+  local trigger=job
+  [ -z "${INVOCATION_ID:-}" ] || trigger=timer
+  [ "${BZ_TRIGGER:-}" != installer ] || trigger=installer
+  local idx; idx="$(baseline_index)"
+  local arev="" aps="" ads="" adate="" ln
+  if [ -f "$AST_KEEP/applied-revision" ]; then ln="$(head -n 1 "$AST_KEEP/applied-revision")"; read -r arev aps ads adate _ <<<"$ln"; [[ "$arev" =~ ^[0-9]+$ ]] || arev=""; fi
+  local files="[]" id def path secret reconcile validate state exists symlink sha size mode owner mtime marker base bsha bsrc bat preview
+  for id in $(p15_file_ids); do
+    def="$(p15_file_def "$id")"; IFS='|' read -r path secret reconcile validate <<<"$def"
+    exists=false; symlink=false; sha=""; size=""; mode=""; owner=""; mtime=""; marker=false; preview=""
+    local extra="null"
+    if [ "$id" = asterisk.betazen_dir ]; then
+      [ -d "$path" ] || continue
+      exists=true; owner="$(stat -c %U:%G "$path")"; mode="$(stat -c %a "$path")"
+      extra="$(find "$path" -maxdepth 1 -type f ! -name '.*' ! -name pjsip.conf ! -name extensions.conf 2>/dev/null | head -n 20 | while IFS= read -r x; do printf '%s\t%s\n' "$x" "$(p15_sha "$x")"; done | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t")) | map({path: .[0], sha256: .[1]})')"
+      [ "$(jq 'length' <<<"$extra")" -gt 0 ] && state=unmanaged_extra || state=in_sync
+      files="$(jq -c --arg id "$id" --arg p "$path" --arg st "$state" --arg o "$owner" --arg m "$mode" --argjson ex "$extra" --argjson sec "$([ "$secret" = 1 ] && echo true || echo false)" \
+        '. + [{id: $id, path: $p, exists: true, symlink: false, sha256: null, size: null, mode: $m, owner: $o, mtime: null, marker: false, secret: $sec, baseline: null, state: $st} + (if ($ex | length) > 0 then {extra: $ex} else {} end)]' <<<"$files")"
+      continue
+    fi
+    if [ -L "$path" ]; then symlink=true; fi
+    if [ -e "$path" ]; then
+      exists=true
+      if [ -r "$path" ] && [ -f "$path" ]; then
+        sha="$(p15_sha "$path")"; size="$(stat -L -c %s "$path")"; mode="$(stat -L -c %a "$path")"; owner="$(stat -L -c %U:%G "$path")"; mtime="$(date -u -d "@$(stat -L -c %Y "$path")" +%Y-%m-%dT%H:%M:%SZ)"
+        grep -qF "$BZ_MARKER" "$path" 2>/dev/null && marker=true
+      fi
+    fi
+    bsha=""; bsrc=""; bat=""
+    case "$id" in
+      asterisk.betazen_pjsip) if [ -n "$arev" ]; then bsha="$aps"; bsrc=applied_revision; bat="$adate"; fi ;;
+      asterisk.betazen_extensions) if [ -n "$arev" ]; then bsha="$ads"; bsrc=applied_revision; bat="$adate"; fi ;;
+      *) bsha="$(jq -r --arg id "$id" '.files[$id].sha256 // ""' <<<"$idx")"; bsrc="$(jq -r --arg id "$id" '.files[$id].source // ""' <<<"$idx")"; bat="$(jq -r --arg id "$id" '.files[$id].at // ""' <<<"$idx")" ;;
+    esac
+    if [ "$exists" = false ] && [ -z "$bsha" ]; then continue; fi
+    if [ "$exists" = false ]; then state=missing
+    elif [ -z "$sha" ]; then state=unreadable
+    elif [ -z "$bsha" ]; then state=unknown_baseline
+    elif [ "$sha" = "$bsha" ]; then state=in_sync
+    else state=drifted; fi
+    if [ "$state" = drifted ] && [ "$secret" = 0 ] && [ -f "$BASELINE_DIR/files/$id" ]; then
+      preview="$( (diff -u "$BASELINE_DIR/files/$id" "$path" 2>/dev/null || true) | p15_redact_diff | head -n 200)"
+    fi
+    files="$(jq -c --arg id "$id" --arg p "$path" --argjson ex "$exists" --argjson sl "$symlink" --arg sha "$sha" --arg size "$size" --arg mode "$mode" --arg owner "$owner" --arg mtime "$mtime" --argjson mk "$marker" \
+      --argjson sec "$([ "$secret" = 1 ] && echo true || echo false)" --arg bsha "$bsha" --arg bsrc "$bsrc" --arg bat "$bat" --arg st "$state" --arg pv "$preview" '
+      def nn: if . == "" then null else . end;
+      . + [{id: $id, path: $p, exists: $ex, symlink: $sl, sha256: ($sha | nn), size: ($size | if . == "" then null else tonumber end), mode: ($mode | nn), owner: ($owner | nn), mtime: ($mtime | nn), marker: $mk, secret: $sec,
+            baseline: (if $bsha == "" then null else {sha256: $bsha, source: $bsrc, at: ($bat | if . == "" then "1970-01-01T00:00:00Z" else . end)} end), state: $st}
+           + (if $pv == "" then {} else {preview: {lines: ($pv | split("\n")), truncated: (($pv | split("\n") | length) >= 200)}} end)]' <<<"$files")"
+  done
+  p15_write drift.json "$(jq -nc --arg at "$(now_utc)" --arg tr "$trigger" --argjson rev "${arev:-null}" --arg ps "$aps" --arg ds "$ads" --argjson files "$files" '
+    {v: 1, at: $at, trigger: $tr, asterisk: {appliedRevision: $rev, appliedPjsipSha256: (if $ps == "" then null else $ps end), appliedDialplanSha256: (if $ds == "" then null else $ds end)}, files: $files}')"
+  say "drift scan: $(jq -r '[.files[] | .state] | group_by(.) | map("\(.[0]) \(length)") | join(", ")' "$P15_DIR/drift.json")"
+}
+
 op="${1:-}"; [ "$#" -gt 0 ] && shift
 case "$op" in
   tls-issue) op_tls_issue "$@" ;;
@@ -1992,5 +2748,21 @@ case "$op" in
   releases-index) op_releases_index "$@" ;;
   asterisk-rollback) op_asterisk_rollback "$@" ;;
   firewall-status) op_firewall_status "$@" ;;
+  system-discover) op_system_discover "$@" ;;
+  service-control) op_service_control "$@" ;;
+  system-reboot-schedule) op_system_reboot_schedule "$@" ;;
+  system-reboot-cancel) op_system_reboot_cancel "$@" ;;
+  ssh-status) op_ssh_status "$@" ;;
+  ssh-key-add) op_ssh_key_add "$@" ;;
+  ssh-key-remove) op_ssh_key_remove "$@" ;;
+  ssh-login-check) op_ssh_login_check "$@" ;;
+  ssh-harden-apply) op_ssh_harden_apply "$@" ;;
+  ssh-harden-confirm) op_ssh_harden_confirm "$@" ;;
+  ssh-harden-rollback) op_ssh_harden_rollback "$@" ;;
+  ssh-harden-rollback-run) op_ssh_harden_rollback_run "$@" ;;
+  ssh-harden-revert) op_ssh_harden_revert "$@" ;;
+  config-drift-scan) op_config_drift_scan "$@" ;;
+  config-baseline) op_config_baseline "$@" ;;
+  config-restore-baseline) op_config_restore_baseline "$@" ;;
   *) die "unknown operation" ;;
 esac

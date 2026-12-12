@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, type SetupItem } from '../api';
-import { Badge, ErrorNote, PageHeader, Spinner } from '../ui';
+import { Badge, ErrorNote, PageHeader, Spinner, Tabs } from '../ui';
+import { Report } from './setup/Report';
+import { Wizard } from './setup/Wizard';
 
 const GROUPS: { id: SetupItem['group']; title: string }[] = [
   { id: 'security', title: 'Security' },
@@ -16,7 +18,21 @@ const STATUS: Record<SetupItem['status'], { tone: 'green' | 'amber' | 'red' | 'g
   not_available: { tone: 'gray', label: 'Not available yet' },
 };
 
+/** Setup Center: the step wizard (default), the evidence checklist and the readiness report. */
 export function Setup() {
+  const [tab, setTab] = useState<'wizard' | 'checklist' | 'report'>('wizard');
+  return (
+    <>
+      {tab !== 'checklist' && <PageHeader title="Setup Center" description="Step by step from a fresh server to a production-ready controller." />}
+      <Tabs label="Setup Center" value={tab} onChange={setTab} tabs={[{ id: 'wizard', label: 'Wizard' }, { id: 'checklist', label: 'Checklist' }, { id: 'report', label: 'Readiness report' }]} />
+      {tab === 'wizard' && <Wizard />}
+      {tab === 'checklist' && <Checklist />}
+      {tab === 'report' && <Report />}
+    </>
+  );
+}
+
+function Checklist() {
   const [items, setItems] = useState<SetupItem[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
