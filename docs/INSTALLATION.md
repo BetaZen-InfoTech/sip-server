@@ -209,3 +209,18 @@ New `install.sh` flags:
 New stage `s150_ops` installs the `age` encryption tool and the MongoDB database tools (`mongodump`, `mongorestore`, `mongosh`), creates `/var/lib/betazen-backups`, `/var/lib/betazen-ops` and `/etc/betazen-sip/backup`, and installs the (initially disabled) backup timer. A failed tool installation is a warning: backups then report `tools_missing`. The health check now also lists the loopback-only metrics port 9464. No new public port is opened.
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for signing and hosting releases and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for backups.
+
+## 10. Phase 13: hardening stages (release 0.7.x)
+
+Two stages run on every install and upgrade (they are in `ALWAYS_STAGES`) and are safe to repeat:
+
+| Stage | What it does |
+|---|---|
+| `s152_sip_guard` | Checks that nginx has `ngx_http_auth_request_module` (needed for the WebSocket ticket check; stops with a clear message when missing), makes sure `/var/log/asterisk/security.log` exists, writes the default fail2ban jail `betazen-asterisk` (SIP ports 5060 and 5061 only) **only when the file does not exist**, reloads fail2ban, and reports whether the ticket listener `127.0.0.1:3002` is up (it starts with `betazen-api`; warns when it is bound to anything else). |
+| `s155_hardening` | Writes systemd drop-ins `20-betazen-hardening.conf` for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod` (a local one only). It never edits the base units; a service that fails to restart with its drop-in gets the drop-in removed again and the installer warns. Asterisk with active calls is not restarted: the drop-in applies at its next restart. |
+
+Also changed on upgrade: the nginx `/rtc/ws` snippet (ticket check, no query string in the access log, `proxy_bind 127.0.0.2`), two lines in `betazen-ratelimit.conf` (`betazen_rtcws` zone and the `betazen_noargs` log format), the RTP range written to `runtime.env` by `s118_webrtc`, and one directory for backup holds in `s150_ops`.
+
+**Ports.** No new public port and no new firewall rule. Port **3002** is the ticket check and listens on `127.0.0.1` only; nginx is the only caller. The health check lists it with the other loopback ports (3001, 9464, 8088).
+
+**After the upgrade, as the owner:** approve the AI disclosure template, review SIP security (destinations, limits, bans), and run the checks in [TESTING.md](TESTING.md) (Phase 13 live checks). WebRTC clients must request a ticket before connecting; see [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md).

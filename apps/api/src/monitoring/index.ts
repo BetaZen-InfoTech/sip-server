@@ -27,6 +27,8 @@ export interface MonitoringDeps {
   mailer?: AlertMailer;
   procRoot?: string;
   metricsPort?: number;
+  /** Phase 13: gauges whose source lives in another module. The object is read on every collection pass, so it can be completed after construction. */
+  hardening?: CollectorDeps['hardening'];
   /** Tests: collector, sampler and SMTP overrides. */
   test?: { collector?: Partial<CollectorDeps>; sampler?: RtpSamplerOptions; smtp?: SmtpSettingsOptions };
 }
@@ -64,7 +66,7 @@ export interface MonitoringModule {
 }
 
 export function createMonitoringModule(d: MonitoringDeps): MonitoringModule {
-  const collector = new MetricsCollector({ store: d.store, config: d.config, calls: d.calls, cdr: d.cdr, now: d.now, log: d.log, procRoot: d.procRoot, ...d.test?.collector });
+  const collector = new MetricsCollector({ store: d.store, config: d.config, calls: d.calls, cdr: d.cdr, now: d.now, log: d.log, procRoot: d.procRoot, hardening: d.hardening, ...d.test?.collector });
   const smtp = new SmtpSettingsService(d.store, d.vault, d.audit, d.now, d.test?.smtp);
   const mailer = d.mailer ?? createAlertMailer(smtp, d.now);
   const alerts = new AlertService({ store: d.store, audit: d.audit, collector, mailer: () => mailer, now: d.now, log: d.log, smtpConfigured: async () => (await smtp.get()).configured });

@@ -57,3 +57,17 @@ Money is stored as integer micro-units (one millionth of a currency unit) and ro
 Limits: DID and recording snapshots count current allocations only (history is not kept); AI usage kinds have a record format but no producer until Phase 10; amounts exist only after you enter rate cards and the operator tariff.
 
 `/v1/billing/*` lets an application read its own price-side summary and statements (scope `billing:read`). Cost, margin and trunk data are never exposed.
+
+## Phase 13 hardening gauges and alerts
+
+| Alert rule (gauge) | Meaning | Warn / critical |
+|---|---|---|
+| `fraud.refusals` (`fraud.refusals_1h`) | calls refused by fraud protection in the last hour | 10 / 100 |
+| `fraud.spend_cut` (`fraud.cuts_24h`) | live calls ended by a daily spend cap in 24 hours | 1 / none |
+| `sip.bans` (`sip.bans_active`) | addresses currently banned for failed SIP authentication | 5 / 50 |
+| `sip.orphans` | application endpoints without an application or voice account | 1 / none |
+| `backup.offsite_pending` (`backup.offsite_pending_age`) | age of the oldest backup held until its off-site upload | 26 h / 72 h |
+| `ai.circuit_open` (`ai.circuits_open`) | AI provider circuits currently open (for 2 minutes) | 1 / none |
+| `rtc.ws_denied` (`rtc.ws_auth_denied_1h`) | WebSocket connections refused for a missing, used or expired ticket in the last hour | 50 / 500 |
+
+Each has a Prometheus family and a rule whose thresholds can be tuned on the Alerts page. A source that cannot be read reports "not measured" and never fires.

@@ -26,10 +26,11 @@ import type { OpsStatusT } from './ops-status';
 
 export const SETTING_MAINTENANCE = 'ops.maintenance';
 
-const SCOPES = ['database', 'asterisk', 'recordings', 'master_key'] as const;
+const SCOPES = ['database', 'asterisk', 'recordings', 'prompts', 'master_key'] as const;
 export const RestoreInput = z
   .object({
-    scope: z.array(z.enum(SCOPES)).min(1).max(4).default(['database']),
+    scope: z.array(z.enum(SCOPES)).min(1).max(5).default(['database']),
+    acceptUnauthenticated: z.boolean().optional(),
     confirm: z.string().max(100),
     passphrase: z.string().min(1).max(256).optional(),
     drainTimeoutS: z.number().int().min(0).max(3600).default(300),
@@ -186,6 +187,9 @@ export class RestoreService {
     const unknown = backup.migrations.filter((m) => !known.has(m));
     if (unknown.length) throw new OpsError(409, 'newer_schema', `the backup was made by a newer release (${unknown.join(', ')}); upgrade first`);
     const scope = [...new Set(p.scope)];
+    // Prompt metadata without its audio breaks IVR and AI calls: a database restore brings the prompt files along when the backup holds them.
+    if (scope.includes('database') && !scope.includes('prompts') && backup.components.some((c) => c.name === 'prompts')) scope.push('prompts');
+    await this.backups.assertRestorable(backup, p.acceptUnauthenticated === true);
     if (scope.includes('master_key')) {
       const foreign = !backup.recipients.some((r) => r.type === 'server' && r.fingerprint === recipientFingerprint(this.backups.serverRecipient()));
       if (!foreign) throw new OpsError(422, 'validation_failed', 'the master key scope is only for backups made on another server (disaster recovery)');
@@ -218,7 +222,7 @@ export class RestoreService {
     }
     await this.setMaintenance(true, run._id, 'restore');
     await this.backupRows().updateOne({ _id: backupId }, { $set: { updated_at: now } });
-    await this.audit('backup.restore.requested', actorId, meta, { backupId, runId: run._id, scope, drainTimeoutS: p.drainTimeoutS, force: p.force }, backupId);
+    await this.audit('backup.restore.requested', actorId, meta, { backupId, runId: run._id, scope, drainTimeoutS: p.drainTimeoutS, force: p.force, acceptedUnauthenticated: backup.authenticity === 'unverified' }, backupId);
     this.pending.set(run._id, { restoreIdentity, serverIdentity, actorId, meta });
     void this.execute(run._id, p.force);
     return this.view(run);
@@ -272,7 +276,10 @@ export class RestoreService {
       if ((await this.runs().findOne({ _id: runId }))?.state === 'canceled') return; // canceled while draining
       await this.startHelper(runId, pend);
     } catch (err) {
-      await this.fail(runId, 'failed', shortError(err, 400));
+      // Phase 13 (TST-05): after stop() (shutdown, or the test harness closing the database) the background run ends
+      // quietly instead of failing a second time against a closed store (an unhandled rejection that failed unrelated tests).
+      if (this.stopped) return;
+      await this.fail(runId, 'failed', shortError(err, 400)).catch((e) => this.d.log('warn', `restore ${runId}: could not record the failure: ${shortError(e)}`));
     }
   }
 

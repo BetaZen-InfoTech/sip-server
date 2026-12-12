@@ -137,6 +137,9 @@ export const TrunkInput = z
       ctx.addIssue({ code: 'custom', path: ['matchCidrs'], message: 'IP-authenticated trunks need the carrier signaling address(es)' });
     }
     if (t.authMode === 'register' && !t.username) ctx.addIssue({ code: 'custom', path: ['username'], message: 'registration needs the carrier username' });
+    // Phase 13 (ADR-60): nginx reaches Asterisk from 127.0.0.2; a trunk identified by a loopback address would let WebSocket clients pose as the carrier.
+    if (isIPv4(t.host) && t.host.startsWith('127.')) ctx.addIssue({ code: 'custom', path: ['host'], message: 'a loopback address cannot be a carrier address' });
+    if (t.matchCidrs.some((c) => c.startsWith('127.'))) ctx.addIssue({ code: 'custom', path: ['matchCidrs'], message: 'a loopback network cannot be a carrier network' });
   });
 export type TrunkInput = z.infer<typeof TrunkInput>;
 

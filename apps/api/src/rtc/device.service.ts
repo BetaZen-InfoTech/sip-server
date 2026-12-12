@@ -9,6 +9,7 @@ import { isDuplicateKey, type Store, type Tx } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
 import { deriveKey, type MasterKeyring, type SecretVault } from '../security/secret-vault';
 import type { PushResult, PushTarget } from './contracts';
+import { apnsVoipTopic, pushMetaId } from './push/push-model';
 
 // ---------------------------------------------------------------------------- documents
 
@@ -181,6 +182,7 @@ export class DeviceService {
       const wait = Math.max(t.retryAfterSec, ta.retryAfterSec);
       throw new TenancyError(429, 'rate_limited', 'too many device registrations', { retryAfter: wait });
     }
+    await this.assertApnsTopic(app._id, input.push);
     const policy = await policies.get(app._id);
     const existing = await this.col().findOne({ app_id: app._id, installation_id: input.installationId });
     const others = await this.col().countDocuments({ app_id: app._id, voice_account_id: va._id, state: 'active', installation_id: { $ne: input.installationId } });
@@ -293,6 +295,16 @@ export class DeviceService {
 
   // ------------------------------------------------------------------------ token and revoke
 
+  /** With APNs configured for the application the topic must be `<bundleId>.voip` (ADR-65); without APNs only the format is checked. */
+  private async assertApnsTopic(appId: string, push: PushSpec): Promise<void> {
+    if (push.kind !== 'apns_voip') return;
+    const row = await this.deps.store.col<{ _id: string; value?: { apns?: { bundleId?: string } | null } }>('server_settings').findOne({ _id: pushMetaId(appId) });
+    const bundle = row?.value?.apns?.bundleId;
+    if (!bundle) return;
+    const want = apnsVoipTopic(bundle);
+    if (push.topic !== want) throw new TenancyError(422, 'validation_failed', `push.topic must be ${want}`, { fields: [{ path: 'push.topic', message: `must be ${want}` }] });
+  }
+
   async updateToken(app: ApplicationDoc, id: string, raw: unknown, meta: RequestMeta = {}): Promise<PublicDeviceView> {
     const input = UpdateDeviceTokenInput.parse(raw);
     const cur = await this.getDoc(app._id, id);
@@ -300,6 +312,7 @@ export class DeviceService {
     const bad: z.core.$ZodIssue[] = [];
     platformRefine({ platform: cur.platform, push: input.push }, { addIssue: (i: never) => bad.push(i) } as never);
     if (bad.length) throw new TenancyError(422, 'validation_failed', `${cur.platform} devices use ${PLATFORM_KINDS[cur.platform].join(' or ')}`, { fields: [{ path: 'push.kind', message: `${cur.platform} devices use ${PLATFORM_KINDS[cur.platform].join(' or ')}` }] });
+    await this.assertApnsTopic(app._id, input.push);
     const push = input.push;
     const token = push.kind === 'none' ? null : push.token;
     const fp = token ? this.fingerprint(token) : null;

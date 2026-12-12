@@ -24,6 +24,7 @@ class SipJoin implements JoinTransport, SipUaHelperListener {
   Future<void> join(MediaSession session, SipCredential credential) async {
     final wss = session.wssUrl;
     if (wss == null) throw StateError('WebRTC is not available on the server');
+    if (session.wsTicketExpired(DateTime.now().toUtc())) throw StateError('The WebSocket ticket expired; rejoin the call to get a new one');
     if (!session.certificateTrusted) throw StateError('The server certificate is not trusted; activate a domain certificate first');
     _helper.removeSipUaHelperListener(this);
     _helper.addSipUaHelperListener(this);

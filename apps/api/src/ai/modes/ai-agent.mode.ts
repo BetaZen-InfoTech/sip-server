@@ -7,7 +7,7 @@ import { AiError } from '../errors';
 import type { AgentRunConfig, CascadeRun, StageRun, WorkerToMain, SessionStats } from '../media/protocol';
 import { effectiveByteOrder } from '../settings.service';
 import type { TranscriptDoc } from '../transcripts.service';
-import { buildRef, assertAppAllowed, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, type ModeDeps } from './mode-common';
+import { buildRef, assertAppAllowed, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, NullSegmentSink, assertDisclosureApproved, applyCircuit, decideLiveTranscript, type SegmentSinkLike, type ModeDeps } from './mode-common';
 
 interface AiSessionDoc {
   _id: string;
@@ -27,6 +27,8 @@ interface AiSessionDoc {
   error?: string | null;
   fallback_used?: boolean;
   languages?: string[];
+  /** Why no live transcript was stored (transcription off, on demand only, consent not given, application policy). */
+  transcript_policy?: string | null;
 }
 
 interface Active {
@@ -40,8 +42,8 @@ interface Active {
   appId: string | null;
   tenantId: string | null;
   res: { release(): void };
-  sink: SegmentSink;
-  transcript: TranscriptDoc;
+  sink: SegmentSinkLike;
+  transcript: TranscriptDoc | null;
   phase: 'disclosure' | 'media' | 'active' | 'limit_notice' | 'ending';
   playbackId: string | null;
   aux: string | null;
@@ -84,6 +86,7 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
     const loaded = await d.agents.load(spec.agentId, { appId: info.appId, kind: 'voice_agent', version: spec.version === 'draft' ? 'draft' : spec.version });
     if (!loaded) throw new AiError('not_found', 'the AI agent was not found or is not published');
     const cfg = loaded.config as VoiceAgentConfig;
+    await assertDisclosureApproved(d, loaded);
     const policy = await assertAppAllowed(d, info.appId, { id: loaded.doc._id, appId: loaded.doc.app_id }, spec.origin);
     const lang = spec.language && cfg.languages.supported.includes(spec.language) ? spec.language : cfg.languages.default;
     const disclosureSha = loaded.prompts.disclosure?.[lang] ?? loaded.prompts.disclosure?.[cfg.languages.default];
@@ -106,11 +109,12 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
     const aiId = randomUUID();
     let transcript: TranscriptDoc | null = null;
     try {
-      transcript = await d.transcripts.begin({ callSessionId: info.sessionId, source: 'ai_agent', appId: info.appId, tenantId: info.tenantId, languages: cfg.languages.supported, aiSessionId: aiId });
+      const live = await decideLiveTranscript(d, info.sessionId, policy);
+      if (live.store) transcript = await d.transcripts.begin({ callSessionId: info.sessionId, source: 'ai_agent', appId: info.appId, tenantId: info.tenantId, languages: cfg.languages.supported, aiSessionId: aiId });
       const versionNum = loaded.version === 'draft' ? 0 : loaded.version;
-      await this.sessions().insertOne({ _id: aiId, call_session_id: info.sessionId, agent_id: loaded.doc._id, version: versionNum, app_id: info.appId, tenant_id: info.tenantId, state: 'starting', pipeline: cfg.pipeline.type, started_at: d.now(), metrics: {}, usage: {}, languages: [lang] });
+      await this.sessions().insertOne({ _id: aiId, call_session_id: info.sessionId, agent_id: loaded.doc._id, version: versionNum, app_id: info.appId, tenant_id: info.tenantId, state: 'starting', pipeline: cfg.pipeline.type, started_at: d.now(), metrics: {}, usage: {}, languages: [lang], transcript_policy: live.store ? null : live.reason });
       const a: Active = {
-        aiId, sid: info.sessionId, key: `ai-${aiId}`, agent: loaded, cfg, lang, origin: spec.origin, appId: info.appId, tenantId: info.tenantId, res, sink: new SegmentSink(d.transcripts, transcript, d.log), transcript,
+        aiId, sid: info.sessionId, key: `ai-${aiId}`, agent: loaded, cfg, lang, origin: spec.origin, appId: info.appId, tenantId: info.tenantId, res, sink: transcript ? new SegmentSink(d.transcripts, transcript, d.log) : new NullSegmentSink(), transcript,
         phase: 'disclosure', playbackId: null, aux: null, finishing: false, endReason: null, handover: null, usage: {}, fallbackUsed: false, error: null, lag: { max: 0, p99: 0, underruns: 0 }, startedAt: d.now(), pendingOutcome: null, agentLeg: spec.agentLeg ?? 'leave', watchBudget: () => undefined,
       };
       a.watchBudget = makeBudgetWatch(d, loaded.doc._id, info.appId, cfg.limits.daily, policy, () => void this.onLimit(a, 'daily'));
@@ -134,16 +138,22 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
 
   private async buildRun(cfg: VoiceAgentConfig, lang: string, appId: string | null, loaded: LoadedAgent, policy: Awaited<ReturnType<typeof assertAppAllowed>>, spec: AiAgentSpec): Promise<AgentRunConfig> {
     const d = this.d;
-    const stage = async (cap: 'stt' | 'llm' | 'tts', s: { providerId: string; model?: string; fallback?: { providerId: string; model?: string } | null; endpointingMs?: number; voice?: string }): Promise<StageRun> => ({
-      ref: await buildRef(d, cap, s.providerId, appId, { model: s.model, voice: s.voice }),
-      fallback: s.fallback ? await buildRef(d, cap, s.fallback.providerId, appId, { model: s.fallback.model, voice: s.voice }).catch(() => null) : null, // an unusable fallback only loses the fallback; it never blocks a healthy primary
-      endpointingMs: s.endpointingMs,
-      voice: s.voice,
-    });
+    const stage = async (cap: 'stt' | 'llm' | 'tts', s: { providerId: string; model?: string; fallback?: { providerId: string; model?: string } | null; endpointingMs?: number; voice?: string }): Promise<StageRun> =>
+      applyCircuit(d, {
+        ref: await buildRef(d, cap, s.providerId, appId, { model: s.model, voice: s.voice }),
+        fallback: s.fallback ? await buildRef(d, cap, s.fallback.providerId, appId, { model: s.fallback.model, voice: s.voice }).catch(() => null) : null, // an unusable fallback only loses the fallback; it never blocks a healthy primary
+        endpointingMs: s.endpointingMs,
+        voice: s.voice,
+      }, cap);
     const casc = async (c: { stt: Parameters<typeof stage>[1]; llm: Parameters<typeof stage>[1]; tts: Parameters<typeof stage>[1] }): Promise<CascadeRun> => ({ stt: await stage('stt', c.stt), llm: await stage('llm', c.llm), tts: await stage('tts', c.tts) });
     const p = cfg.pipeline;
+    // An open realtime circuit starts the call in cascade mode when the agent has a cascade fallback (ADR-65).
+    const realtimeOpen = p.type === 'realtime' && d.providers.isOpen(p.providerId, 'realtime');
+    if (p.type === 'realtime' && realtimeOpen && !p.cascadeFallback) throw new AiError('provider_error', 'the provider is temporarily unavailable (circuit open)', { code: 'circuit_open', capability: 'realtime' });
     const pipeline: AgentRunConfig['pipeline'] =
-      p.type === 'realtime'
+      p.type === 'realtime' && realtimeOpen
+        ? { type: 'cascade', ...(await casc(p.cascadeFallback!)) }
+        : p.type === 'realtime'
         ? { type: 'realtime', ref: await buildRef(d, 'realtime', p.providerId, appId, { model: p.model, voice: p.voice }), voice: p.voice, cascadeFallback: p.cascadeFallback ? await casc(p.cascadeFallback) : null }
         : { type: 'cascade', ...(await casc({ stt: p.stt, llm: p.llm, tts: p.tts })) };
     return {
@@ -329,7 +339,7 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
     if (a.aux) await call.removeAux(a.aux).catch(() => undefined);
     const ev = await this.finalize(a, a.endReason ?? (reason === 'call_ended' ? 'caller_hangup' : reason), stats);
     await call.logEvent('ai_ended', ev.ended);
-    await call.logEvent('transcript_ready', ev.transcript);
+    if (ev.transcript) await call.logEvent('transcript_ready', ev.transcript);
   }
 
   async onCallEnded(sessionId: string, _reason: string): Promise<void> {
@@ -340,10 +350,10 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
     const stats = await this.d.media.close(a.key).catch(() => null);
     const ev = await this.finalize(a, a.endReason ?? 'caller_hangup', stats);
     await this.d.runtime.appendEvent(sessionId, 'ai_ended', ev.ended).catch(() => undefined);
-    await this.d.runtime.appendEvent(sessionId, 'transcript_ready', ev.transcript).catch(() => undefined);
+    if (ev.transcript) await this.d.runtime.appendEvent(sessionId, 'transcript_ready', ev.transcript).catch(() => undefined);
   }
 
-  private async finalize(a: Active, endReason: string, stats: SessionStats | null): Promise<{ ended: Record<string, string | number | boolean | null>; transcript: Record<string, string | number | boolean | null> }> {
+  private async finalize(a: Active, endReason: string, stats: SessionStats | null): Promise<{ ended: Record<string, string | number | boolean | null>; transcript: Record<string, string | number | boolean | null> | null }> {
     const d = this.d;
     await a.sink.drain();
     a.res.release();
@@ -352,11 +362,11 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
       { _id: a.aiId },
       { $set: { state: failed ? 'failed' : 'ended', ended_at: d.now(), end_reason: endReason, usage: a.usage, fallback_used: a.fallbackUsed || stats?.fallbackUsed === true, handover: a.handover, error: a.error, metrics: metricsOf(stats, a.lag.max) } },
     );
-    await d.transcripts.complete(a.transcript._id, a.sink.count, 'complete');
+    if (a.transcript) await d.transcripts.complete(a.transcript._id, a.sink.count, 'complete');
     await d.usage.flush().catch(() => undefined);
     return {
       ended: { aiSessionId: a.aiId, endReason, handoverTargetKind: a.handover?.targetKind ?? null, handoverResult: a.handover?.result ?? null, audioInMs: a.usage.audio_in_ms ?? 0, audioOutMs: a.usage.audio_out_ms ?? 0 },
-      transcript: { transcriptId: a.transcript._id, source: 'ai_agent', segmentCount: a.sink.count },
+      transcript: a.transcript ? { transcriptId: a.transcript._id, source: 'ai_agent', segmentCount: a.sink.count } : null,
     };
   }
 

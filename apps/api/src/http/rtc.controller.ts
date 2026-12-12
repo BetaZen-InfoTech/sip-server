@@ -73,7 +73,7 @@ export class RtcAdminController {
   /** ICE servers and signalling details for an owner endpoint that has WebRTC enabled (the panel softphone). */
   @Post('ice-servers')
   @HttpCode(200)
-  async iceServers(@Body() body: unknown) {
+  async iceServers(@Body() body: unknown, @Req() req: AppRequest) {
     const input = parseBody(IceEndpointInput, body);
     limit(this.limiter, 'ice', 30);
     return guarded(async () => {
@@ -81,9 +81,12 @@ export class RtcAdminController {
       if (!ep) throw new ApiError(404, 'not_found', 'endpoint not found');
       if (ep.webrtc !== true) throw new ApiError(422, 'validation_failed', 'WebRTC is not enabled on this endpoint');
       if (!ep.enabled) throw new ApiError(409, 'endpoint_disabled', 'the endpoint is disabled');
-      const [grant, wss, conn] = await Promise.all([this.ctx.rtc.issue({ kind: 'owner_endpoint', id: ep._id }), this.ctx.rtc.wss(), this.ctx.tenancy.connectionDetails()]);
+      const [wss, conn] = await Promise.all([this.ctx.rtc.wss(), this.ctx.tenancy.connectionDetails()]);
       if (!wss) throw new RtcError(503, 'webrtc_unavailable', 'no public address or hostname is known for WebRTC signalling');
-      return { ...grant, sip: { wssUrl: wss.url, domain: conn.domain ?? wss.domain, username: ep.username, extension: ep.extension, certificateTrusted: wss.certificateTrusted } };
+      // The ticket (the lower cap) first: a refused ticket must not leave a counted TURN grant behind.
+      const wsTicket = await this.ctx.wsTickets.issue({ kind: 'owner_endpoint', endpointId: ep._id }, { boundIp: req.ip ?? null });
+      const grant = await this.ctx.rtc.issue({ kind: 'owner_endpoint', id: ep._id }, { appId: null });
+      return { ...grant, wsTicket, sip: { wssUrl: wss.url, domain: conn.domain ?? wss.domain, username: ep.username, extension: ep.extension, certificateTrusted: wss.certificateTrusted } };
     });
   }
 }

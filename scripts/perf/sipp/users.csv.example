@@ -1,0 +1,3 @@
+SEQUENTIAL
+perf1001;sip.example.com;[authentication username=perf1001 password=CHANGE-ME]
+perf1002;sip.example.com;[authentication username=perf1002 password=CHANGE-ME]

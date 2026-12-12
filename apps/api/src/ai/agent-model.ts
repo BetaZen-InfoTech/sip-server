@@ -37,7 +37,10 @@ export const VoiceAgentConfigSchema = z
     knowledge: z.string().max(32_000).default(''),
     greeting: z.string().trim().max(500).default(''),
     languages: z.object({ default: lang, supported: z.array(lang).min(1).max(10), respondInCallerLanguage: z.boolean().default(false) }).strict(),
-    disclosure: langText,
+    /** Free text (owner agents) or filled from the approved template at publish. At least one of disclosure / disclosureTemplateId is required (checked in validation). */
+    disclosure: langText.default({}),
+    /** An owner-approved disclosure template (ADR-65). When set, its texts replace `disclosure` at publish. */
+    disclosureTemplateId: id.optional(),
     holdText: langText.optional(),
     unavailableText: langText.optional(),
     limitText: langText.optional(),
@@ -74,7 +77,10 @@ export const TranslatorConfigSchema = z
     ]),
     glossary: z.array(z.object({ source: z.string().trim().min(1).max(80), target: z.string().trim().min(1).max(80) }).strict()).max(200).default([]),
     originalAudio: z.object({ gainDb: z.number().min(-60).max(0).default(-15), duckWhileSpeaking: z.boolean().default(true) }).strict().default({ gainDb: -15, duckWhileSpeaking: true }),
-    disclosure: langText,
+    /** Free text (owner agents) or filled from the approved template at publish. At least one of disclosure / disclosureTemplateId is required (checked in validation). */
+    disclosure: langText.default({}),
+    /** An owner-approved disclosure template (ADR-65). When set, its texts replace `disclosure` at publish. */
+    disclosureTemplateId: id.optional(),
     limits: z
       .object({
         maxSessionSec: z.number().int().min(30).max(14_400).default(1800),

@@ -111,3 +111,10 @@ The progress view keeps polling while the API restarts and tolerates a gap of up
 ## 9. Single-server limits
 
 This is a single-server design. There is no replication or failover. The off-site copy and a rehearsed disaster-recovery run are the protection against losing the server. Multipart off-site upload, network and VPN rollback (needs the Phase 5 Network Planner) and encryption of recordings at rest are not implemented.
+
+## 10. Phase 13 hardening
+
+- **IVR prompt recordings are in every backup.** The content-addressed files in `/var/lib/betazen-prompts` are a `prompts` component of the archive. Restoring the database also restores the prompts it references (existing files are never overwritten; every file's SHA-256 must equal its name). "IVR prompt recordings" can also be chosen as a restore scope on its own. An older backup without the component restores as before and shows a warning.
+- **Not-yet-uploaded backups are held.** When off-site storage is configured, a new backup is held on this server until its upload is verified. Pruning never removes a held backup, and deleting one needs the typed phrase `DELETE NOT UPLOADED` plus a fresh verification. Removing the off-site configuration releases every hold.
+- **Archive integrity code.** Every backup has an HMAC-SHA-256 over its sidecar (id, size, SHA-256, components, recipients), keyed from the master key. Backups made on this server show `integrity: local`. A backup fetched from off-site is `verified` when the code matches. A fetched archive with a missing or wrong code is refused with `archive_unauthenticated`; the owner may import it anyway by typing `IMPORT UNAUTHENTICATED` (needs a fresh verification). It then shows `unverified`, and restoring it needs an explicit acceptance. After a master-key replacement during disaster recovery, backups made under the old key show `unverified` until you accept them once.
+- The integrity code proves the sidecar was made by a holder of this server's master key. It does not replace the archive's own encryption and SHA-256 check, and it cannot protect against someone who has the master key.

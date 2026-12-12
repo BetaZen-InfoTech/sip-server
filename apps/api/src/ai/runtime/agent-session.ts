@@ -4,6 +4,7 @@ import type { EngineSession, Leg } from '../media/media-engine';
 import { FRAME_MS } from '../media/pacer';
 import type { AgentRunConfig, CascadeRun, SegmentMsg, SessionStats, UsageDeltaMsg, WorkerToMain } from '../media/protocol';
 import { ProviderError, type ChatMessage } from '../providers/types';
+import { StageGuard } from './breaker';
 import { CascadeAgent, type CascadeConfig, type CascadeHost } from './cascade';
 import { OpenAiRealtime } from './realtime';
 import { httpFromRef } from './stage-factory';
@@ -38,6 +39,7 @@ export class AgentSession implements EngineSession {
   private pendingTool: { name: 'handover' | 'end_call'; reason: string } | null = null;
   private firstDeltaThisTurn = true;
   private aiText: string[] = [];
+  private readonly rtGuard = new StageGuard((p, c, ok, code) => this.emit({ t: 'provider', key: this.key, providerId: p, capability: c, ok, ...(code ? { code } : {}) }));
 
   constructor(
     private readonly key: string,
@@ -68,6 +70,7 @@ export class AgentSession implements EngineSession {
       fallback: () => {
         this.fallbackUsed = true;
       },
+      provider: (providerId, capability, ok, code) => this.emit({ t: 'provider', key: this.key, providerId, capability, ok, ...(code ? { code } : {}) }),
     };
   }
 
@@ -126,6 +129,7 @@ export class AgentSession implements EngineSession {
         },
         onResponseDone: (u) => {
           this.responding = false;
+          this.rtGuard.ok(p.ref.providerId, 'realtime');
           this.usage({ input_tokens: u.inputTokens, output_tokens: u.outputTokens }, p.ref.providerId);
           if (this.pendingTool) {
             const t = this.pendingTool;
@@ -205,6 +209,7 @@ export class AgentSession implements EngineSession {
     this.rt?.close();
     this.rt = null;
     this.leg.clearListeners();
+    if (p.type === 'realtime') this.rtGuard.fail(p.ref.providerId, 'realtime', e);
     if (p.type === 'realtime' && p.cascadeFallback && !this.cascade) {
       this.fallbackUsed = true;
       this.leg.pacer.flush();

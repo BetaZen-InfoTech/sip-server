@@ -412,7 +412,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s150_ops)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s150_ops s152_sip_guard s155_hardening)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1572,6 +1572,9 @@ ice_deny = 0.0.0.0/0
 ice_deny = ::/0
 ice_permit = $pub/32
 EOF
+  # The RTP range in force (the TURN relay may only reach this range; bz-helper turn-apply reads it, ADR-61).
+  env_set "$rtenv" RTP_START 10000
+  env_set "$rtenv" RTP_END 20000
   write_managed /etc/asterisk/http.conf root:asterisk 0640 <<EOF
 $MANAGED_MARK
 [general]
@@ -1690,6 +1693,51 @@ s118_voice_media() {
   fi
 }
 
+# Phase 13 (ADR-62, ADR-59): SIP fraud guard prerequisites. Runs on every install and upgrade; never overwrites an existing jail.
+s152_sip_guard() {
+  # The ws-auth subrequest needs ngx_http_auth_request_module (part of Ubuntu's nginx packages).
+  if ! nginx -V 2>&1 | grep -q http_auth_request_module; then
+    die "nginx has no http_auth_request_module: the WebRTC ticket check cannot work. Install the distribution nginx package (nginx-full or nginx-core) and run the installer again"
+  fi
+  # fail2ban reads the Asterisk security log (logger.conf routes the security channel to it).
+  install -d -m 0755 -o asterisk -g asterisk /var/log/asterisk
+  [ -f /var/log/asterisk/security.log ] || install -m 0640 -o asterisk -g asterisk /dev/null /var/log/asterisk/security.log
+  install -d -m 0755 -o root -g root /etc/fail2ban/jail.d
+  if [ ! -f /etc/fail2ban/jail.d/betazen-sip.local ]; then
+    # Defaults only; the owner changes them in the panel (SIP security > Bans), which writes this file through bz-helper.
+    cat > /etc/fail2ban/jail.d/betazen-sip.local <<'EOF'
+# Managed by BetaZen SIP Controller (bz-helper sipguard-apply)
+[betazen-asterisk]
+enabled   = true
+filter    = asterisk
+logpath   = /var/log/asterisk/security.log
+backend   = auto
+port      = 5060,5061
+protocol  = udp,tcp
+banaction = nftables[type=multiport]
+maxretry  = 5
+findtime  = 10m
+bantime   = 60m
+ignoreip  = 127.0.0.1/8 ::1
+EOF
+    chmod 0644 /etc/fail2ban/jail.d/betazen-sip.local
+    info "SIP guard: fail2ban jail betazen-asterisk written (5 failures in 10 min = 60 min ban on SIP ports; trunk addresses are added when you apply the SIP configuration)"
+  fi
+  if fail2ban-client -t >/dev/null 2>&1; then
+    fail2ban-client reload >/dev/null 2>&1 || warn "SIP guard: fail2ban could not be reloaded"
+  else
+    warn "SIP guard: the fail2ban configuration test failed; the jail is not active (run: fail2ban-client -t)"
+  fi
+  # The WebSocket ticket check listens on loopback only (the API starts it; it may not be up during a first install).
+  local bind; bind="$(ss -H -tlnp 2>/dev/null | awk '$4 ~ /:3002$/ {print $4}' | sort -u | tr '\n' ' ')"
+  case "$bind" in
+    "") info "SIP guard: the WebSocket ticket listener (127.0.0.1:3002) is not up yet; it starts with betazen-api" ;;
+    "127.0.0.1:3002 ") ok "SIP guard: ws-auth listener on 127.0.0.1:3002 only" ;;
+    *) warn "SIP guard: port 3002 is bound to $bind instead of 127.0.0.1 only" ;;
+  esac
+  ok "SIP guard ready"
+}
+
 s120_tls_selfsigned() {
   install -d -m 0755 -o root -g root "$TLS_DIR"
   local ips san primary
@@ -1745,6 +1793,9 @@ limit_req_zone $binary_remote_addr zone=betazen_api:10m rate=10r/s;
 limit_req_status 429;
 limit_conn_zone $binary_remote_addr zone=betazen_ws:10m;
 limit_conn_zone $server_addr zone=betazen_ws_total:1m;
+limit_req_zone $binary_remote_addr zone=betazen_rtcws:10m rate=60r/m;
+# Access log without the query string (WebSocket tickets travel in it).
+log_format betazen_noargs '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
 EOF
   # Shared by the IP default site and the hostname sites written by bz-helper (web-apply).
   write_managed /etc/nginx/snippets/betazen-server-common.conf root:root 0644 <<'EOF'
@@ -1754,6 +1805,9 @@ ssl_prefer_server_ciphers off;
 ssl_session_cache shared:betazen_tls:10m;
 ssl_session_timeout 1d;
 ssl_session_tickets off;
+ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+ssl_ecdh_curve X25519:prime256v1:secp384r1;
+server_tokens off;
 client_max_body_size 64k;
 client_body_timeout 15s;
 client_header_timeout 15s;
@@ -1819,10 +1873,19 @@ EOF
   write_managed /etc/nginx/snippets/betazen-rtc-ws.conf root:root 0644 <<'EOF'
 # Managed by BetaZen SIP Controller
 # SIP over secure WebSocket for WebRTC clients -> Asterisk (loopback). Only this exact path; /ari is never proxied.
+# A single-use ticket (?bzt=...) from the API is checked before the upgrade (ADR-59). nginx connects to Asterisk
+# from 127.0.0.2 so desk-phone endpoints can refuse this path with an ACL (ADR-60).
 location = /rtc/ws {
-    limit_req zone=betazen_api burst=20 nodelay;
+    limit_req zone=betazen_rtcws burst=30 nodelay;
     limit_conn betazen_ws 20;
     limit_conn betazen_ws_total 200;   # global cap well below Asterisk sessionlimit so ARI always has HTTP sessions left
+    access_log /var/log/nginx/access.log betazen_noargs;
+    # error_log lines carry the full request line (with ?bzt=): keep refusals and upstream errors of this path out of it.
+    limit_req_log_level notice;
+    error_log /dev/null crit;
+    auth_request /_bz/ws-auth;
+    set $args "";
+    proxy_bind 127.0.0.2;
     proxy_pass http://127.0.0.1:8088/ws;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -1832,6 +1895,18 @@ location = /rtc/ws {
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
     proxy_buffering off;
+}
+location = /_bz/ws-auth {
+    internal;
+    access_log off;
+    proxy_pass http://127.0.0.1:3002/ws-auth;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header X-BZ-Client-IP $remote_addr;
+    proxy_set_header X-BZ-Host $host;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 3s;
 }
 EOF
   # Replaces the v0.1 catch-all: the admin panel is the default site on the server IP (ADR-13).
@@ -2056,7 +2131,7 @@ s150_ops() {
   if command -v mongodump >/dev/null 2>&1; then ok "mongodump $(mongodump --version 2>/dev/null | head -1)"; fi
 
   install -d -m 0750 -o root -g betazen-api /var/lib/betazen-backups /var/lib/betazen-ops /var/lib/betazen-ops/status
-  install -d -m 0750 -o root -g root /var/lib/betazen-ops/pins /var/lib/betazen-ops/verified
+  install -d -m 0750 -o root -g root /var/lib/betazen-ops/pins /var/lib/betazen-ops/verified /var/lib/betazen-ops/holds
   install -d -m 0700 -o root -g root /etc/betazen-sip/backup "$STATE/updates" "$STATE/updates/inbox"
   cat > /etc/tmpfiles.d/betazen-keys.conf <<'TMPFILES'
 d /run/betazen-sip-keys 0700 root root -
@@ -2096,6 +2171,110 @@ UNIT
   fi
   "$HELPER" releases-index >/dev/null 2>&1 || warn "releases-index could not run (the Update Center shows no releases until it does)"
   ok "Backups and update tooling prepared (backups: /var/lib/betazen-backups, status: /var/lib/betazen-ops)"
+}
+
+# Phase 13: extra systemd sandboxing as drop-ins (never edits the base units). A drop-in that makes its
+# service fail to start is removed again and the service restarted: this stage warns, it never aborts.
+s155_hardening() {
+  info "Applying systemd hardening drop-ins"
+  local unit dir f changed
+  harden_unit() { # <unit> <dropin-body-file-content from stdin>
+    unit="$1"; dir="/etc/systemd/system/$unit.d"; f="$dir/20-betazen-hardening.conf"
+    local body; body="$(cat)"
+    [ -f "/etc/systemd/system/$unit" ] || [ -f "/lib/systemd/system/$unit" ] || [ -f "/usr/lib/systemd/system/$unit" ] || { info "$unit not installed: skipped"; return 0; }
+    if [ -f "$f" ] && [ "$(cat "$f")" = "$body" ]; then info "$unit hardening already applied"; return 0; fi
+    install -d -m 0755 "$dir"
+    printf '%s\n' "$body" > "$f"; chmod 0644 "$f"
+    changed=1
+    systemctl daemon-reload
+    return 0
+  }
+  restart_checked() { # <unit> [only-if-idle-asterisk]
+    local u="$1"
+    systemctl is-active --quiet "$u" || return 0
+    if [ "$u" = asterisk.service ]; then
+      local n; n="$(asterisk -rx 'core show channels count' 2>/dev/null | awk '/active call/ {print $1}' | head -1)"
+      if [ "${n:-1}" != 0 ]; then warn "asterisk has active calls: hardening applies at its next restart"; return 0; fi
+    fi
+    if ! systemctl restart "$u" 2>/dev/null || ! systemctl is-active --quiet "$u"; then
+      warn "$u failed with the hardening drop-in: removing it"
+      rm -f "/etc/systemd/system/$u.d/20-betazen-hardening.conf"
+      systemctl daemon-reload; systemctl restart "$u" 2>/dev/null || true
+      return 1
+    fi
+    return 0
+  }
+  local u
+  harden_unit betazen-api.service <<'EOF'
+# Managed by BetaZen SIP Controller
+[Service]
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+RemoveIPC=yes
+ProtectProc=invisible
+EOF
+  harden_unit betazen-agent.service <<'EOF'
+# Managed by BetaZen SIP Controller
+# The agent performs privileged operations: only directives that cannot break them.
+[Service]
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+ProtectClock=yes
+ProtectHostname=yes
+EOF
+  harden_unit asterisk.service <<'EOF'
+# Managed by BetaZen SIP Controller
+[Service]
+LockPersonality=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+EOF
+  harden_unit coturn.service <<'EOF'
+# Managed by BetaZen SIP Controller
+[Service]
+LockPersonality=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+EOF
+  if [ "${DB_MODE:-}" = local ]; then
+    harden_unit mongod.service <<'EOF'
+# Managed by BetaZen SIP Controller
+[Service]
+NoNewPrivileges=yes
+LockPersonality=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+EOF
+  fi
+  for u in betazen-api.service betazen-agent.service asterisk.service coturn.service mongod.service; do
+    [ -f "/etc/systemd/system/$u.d/20-betazen-hardening.conf" ] || continue
+    systemctl is-active --quiet "$u" || continue
+    restart_checked "$u" || continue
+    if command -v systemd-analyze >/dev/null 2>&1; then
+      info "exposure for $u:"
+      systemd-analyze security --no-pager "$u" 2>/dev/null | tail -1 || true
+    fi
+  done
+
+  # Tighten secret file modes when they are looser than intended (never loosen, never create).
+  local spec path mode cur
+  for spec in "/etc/betazen-sip/master.key:0400" "/etc/betazen-sip/api.env:0640" "/etc/betazen-sip/runtime.env:0640" \
+              "/etc/betazen-sip/mongodb-admin.env:0600" "/etc/betazen-sip/mongodb-root.env:0600" \
+              "/etc/sudoers.d/betazen-agent:0440" "/etc/betazen-sip/backup:0700"; do
+    path="${spec%%:*}"; mode="${spec##*:}"
+    [ -e "$path" ] || continue
+    cur="$(stat -c %a "$path")"
+    if [ "$((8#$cur & ~8#$mode))" -ne 0 ]; then chmod "$mode" "$path"; info "tightened $path to $mode"; fi
+  done
+  ok "Hardening drop-ins applied"
 }
 
 health() {

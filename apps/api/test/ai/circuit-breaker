@@ -1,0 +1,62 @@
+(node:49972) ExperimentalWarning: VM Modules is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:24920) ExperimentalWarning: VM Modules is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+FAIL test/public-api/openapi.spec.ts (48.699 s)
+  ● OpenAPI document and route registry › every registry route is implemented by a handler with the same method, path and scope
+
+    expect(received).toBeDefined()
+
+    Received: undefined
+
+    [0m [90m 46 |[39m     [36mfor[39m ([36mconst[39m r [36mof[39m [33mROUTES[39m) {
+     [90m 47 |[39m       [36mconst[39m h [33m=[39m hs[33m.[39mfind((x) [33m=>[39m x[33m.[39mid [33m===[39m r[33m.[39moperationId)[33m;[39m
+    [31m[1m>[22m[39m[90m 48 |[39m       expect(h)[33m.[39mtoBeDefined()[33m;[39m
+     [90m    |[39m                 [31m[1m^[22m[39m
+     [90m 49 |[39m       expect(h[33m![39m[33m.[39mmethod)[33m.[39mtoBe(r[33m.[39mmethod)[33m;[39m
+     [90m 50 |[39m       expect(h[33m![39m[33m.[39mpath)[33m.[39mtoBe(r[33m.[39mpath)[33m;[39m
+     [90m 51 |[39m       expect(h[33m![39m[33m.[39mscope [33m?[39m[33m?[39m [36mnull[39m)[33m.[39mtoBe(r[33m.[39mscope)[33m;[39m[0m
+
+      at Object.<anonymous> (test/public-api/openapi.spec.ts:48:17)
+
+  ● OpenAPI document and route registry › the committed SDK model files match the generator output
+
+    expect(received).toBe(expected) // Object.is equality
+
+    - Expected  - 7
+    + Received  + 0
+
+    @@ -315,17 +315,10 @@
+          domain: string;
+          username: string;
+          extension: string;
+          certificateTrusted: boolean;
+        };
+    -   /** Single-use WebSocket ticket (about a minute). Connect to `wsTicket.url`; `sip.wssUrl` alone is refused. Rejoin returns a fresh one. */
+    -   wsTicket?: {
+    -     ticket: string;
+    -     url: string;
+    -     expiresAt: string;
+    -     ttlSeconds: number;
+    -   };
+        iceServers: IceServer[];
+        iceTransportPolicy: "all" | "relay";
+        credentialsExpireAt: string;
+      }
+
+    [0m [90m 85 |[39m     [36mconst[39m root [33m=[39m join(__dirname[33m,[39m [32m'..'[39m[33m,[39m [32m'..'[39m[33m,[39m [32m'..'[39m[33m,[39m [32m'..'[39m)[33m;[39m
+     [90m 86 |[39m     [36mconst[39m norm [33m=[39m (s[33m:[39m string) [33m=>[39m s[33m.[39mreplace([35m/\r\n/g[39m[33m,[39m [32m'\n'[39m)[33m;[39m
+    [31m[1m>[22m[39m[90m 87 |[39m     expect(norm(readFileSync(join(root[33m,[39m [32m'sdk/typescript/src/types.gen.ts'[39m)[33m,[39m [32m'utf8'[39m)))[33m.[39mtoBe(norm(generateTypeScript(doc)))[33m;[39m
+     [90m    |[39m                                                                                       [31m[1m^[22m[39m
+     [90m 88 |[39m     expect(norm(readFileSync(join(root[33m,[39m [32m'sdk/dart/lib/src/models.g.dart'[39m)[33m,[39m [32m'utf8'[39m)))[33m.[39mtoBe(norm(generateDart(doc)))[33m;[39m
+     [90m 89 |[39m   })[33m;[39m
+     [90m 90 |[39m[0m
+
+      at Object.<anonymous> (test/public-api/openapi.spec.ts:87:87)
+
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+Test Suites: 1 failed, 7 passed, 8 total
+Tests:       2 failed, 2 skipped, 43 passed, 47 total
+Snapshots:   0 total
+Time:        55.5 s
+Ran all test suites matching test/ai/transcript-policy|test/ai/disclosure-templates|test/ops/backup-hardening|test/agent/helper-backup-hardening|test/rtc/apns-topic|test/monitoring/hardening-gauges|test/system/install-hardening|test/public-api/openapi.

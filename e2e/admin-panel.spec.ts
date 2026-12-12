@@ -1380,6 +1380,40 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  // ---------------------------------------------------------------- Phase 13 (security hardening guide)
+
+  test('Security and testing guide: what the owner must do, the direct-mode warning, and every guide fits the screen', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'Integration guides');
+    await page.getByRole('button', { name: 'Security and testing' }).click();
+    const guide = page.getByTestId('guide-security');
+    await expect(guide).toBeVisible();
+    await expect(guide.getByRole('heading', { name: 'What only you can do' })).toBeVisible();
+    await expect(guide.getByText('Approve an AI disclosure text.')).toBeVisible();
+    await expect(guide.getByText('Set spend caps.')).toBeVisible();
+    await expect(guide.getByText('direct dialplan mode')).toBeVisible();
+    await expect(guide.getByText('scripts/security/npm-audit.sh')).toBeVisible();
+    // Troubleshooting entries open and close without leaving the page.
+    await guide.getByText('WebRTC phone says the secure WebSocket refused the connection').click();
+    await expect(guide.getByText('Ten wrong tickets from one address lock that address out for 15 minutes.')).toBeVisible();
+    await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
+    await noOverflow(page, 'the security guide');
+
+    // Every guide of the list renders without an error banner and without sideways scrolling (phones included).
+    const nav = page.getByRole('navigation', { name: 'Guides' });
+    const names = (await nav.getByRole('button').allInnerTexts()).map((s) => s.trim()).filter(Boolean);
+    expect(names).toContain('Security and testing');
+    for (const name of names) {
+      await nav.getByRole('button', { name, exact: true }).click();
+      await page.waitForLoadState('networkidle');
+      await expect(page.locator('[role="alert"].bg-rose-50'), `error banner in guide ${name}`).toHaveCount(0);
+      await noOverflow(page, `guide ${name}`);
+    }
+    expect(problems).toEqual([]);
+  });
+
   test('signing out another session ends it; a revoked session returns to sign-in', async ({ browser }) => {
     const a = await browser.newContext({ ignoreHTTPSErrors: REMOTE });
     const b = await browser.newContext({ ignoreHTTPSErrors: REMOTE });

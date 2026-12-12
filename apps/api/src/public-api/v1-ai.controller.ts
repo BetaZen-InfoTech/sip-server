@@ -74,6 +74,12 @@ export class V1AiController {
     return guard(async () => ({ items: (await this.ai.agents.list({ kind: q.kind, appId: this.appId(req) })).map(({ providerIds: _p, appId: _a, ...v }) => v) }));
   }
 
+  @Get('ai/disclosure-templates')
+  @Route('listAiDisclosureTemplates')
+  async disclosureTemplates() {
+    return guard(async () => ({ items: await this.ai.disclosure.listApproved() }));
+  }
+
   @Post('ai/agents')
   @Route('createAiAgent')
   @HttpCode(200)

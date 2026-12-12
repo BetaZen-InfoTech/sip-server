@@ -44,6 +44,14 @@ export const ALERT_RULE_DEFS: readonly AlertRuleDef[] = [
   { id: 'auth.failures', title: 'Many failed sign-ins', description: 'Failed or denied authentication events in the last hour.', unit: 'count', comparator: '>=', warn: 20, crit: 100, forS: 0, repeatS: HOUR },
   { id: 'recording.failures', title: 'Recording failures', description: 'Recordings that failed in the last 24 hours.', unit: 'count', comparator: '>=', warn: 1, crit: 10, forS: 0, repeatS: DAY },
   { id: 'billing.unrated', title: 'Unrated usage', description: 'Usage records that no rate card rule matched.', unit: 'count', comparator: '>=', warn: 1, crit: null, forS: HOUR, repeatS: DAY },
+  // Phase 13 (ADR-62..65)
+  { id: 'fraud.refusals', title: 'Calls refused by fraud protection', description: 'Calls refused by the destination, rate or spend rules in the last hour.', unit: 'count', comparator: '>=', warn: 10, crit: 100, forS: 0, repeatS: HOUR },
+  { id: 'fraud.spend_cut', title: 'Calls ended by a spend cap', description: 'Live calls ended because a daily spend cap was reached (last 24 hours).', unit: 'count', comparator: '>=', warn: 1, crit: null, forS: 0, repeatS: 6 * HOUR },
+  { id: 'sip.bans', title: 'SIP addresses banned', description: 'Addresses currently banned for failed SIP authentication.', unit: 'count', comparator: '>=', warn: 5, crit: 50, forS: 0, repeatS: 6 * HOUR },
+  { id: 'sip.orphans', title: 'Orphaned SIP endpoints', description: 'Application endpoints without an application or voice account (disabled by the sweeper).', unit: 'count', comparator: '>=', warn: 1, crit: null, forS: 0, repeatS: DAY },
+  { id: 'backup.offsite_pending', title: 'Backup waiting for off-site upload', description: 'Age of the oldest local backup that is held until it is uploaded off-site.', unit: 'seconds', comparator: '>=', warn: 26 * HOUR, crit: 72 * HOUR, forS: 0, repeatS: 12 * HOUR },
+  { id: 'ai.circuit_open', title: 'AI provider circuit open', description: 'Provider capabilities whose circuit breaker is open (repeated failures).', unit: 'count', comparator: '>=', warn: 1, crit: null, forS: 120, repeatS: 6 * HOUR },
+  { id: 'rtc.ws_denied', title: 'Refused WebRTC connections', description: 'WebSocket connections refused for a missing, used or expired ticket in the last hour.', unit: 'count', comparator: '>=', warn: 50, crit: 500, forS: 0, repeatS: HOUR },
 ];
 
 export const RULE_IDS = ALERT_RULE_DEFS.map((r) => r.id);
@@ -90,6 +98,7 @@ const UNIT_RULES: [RegExp, MetricUnit][] = [
   [/(\.rtt_ms\.|\.jitter_ms\.|collector\.duration_ms$)/, 'ms'],
   [/loss_pct/, 'pct'],
   [/(_s$|_s_5m$)/, 'seconds'],
+  [/^backup\.offsite_pending_age$/, 'seconds'],
   [/^(service\..+|asterisk\.up|runtime\.connected|trunk\..+\.up|maintenance\.active)$/, 'bool'],
 ];
 

@@ -27,6 +27,7 @@ import { Sip } from './pages/Sip';
 import { Translation } from './pages/Translation';
 import { Updates } from './pages/Updates';
 import { StepUpProvider } from './StepUp';
+import { SipSecurity } from './pages/SipSecurity';
 import { WebRtc } from './pages/WebRtc';
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
@@ -35,6 +36,7 @@ const PAGES = [
   { id: 'setup', label: 'Setup Center' },
   { id: 'domains', label: 'Domains & SSL' },
   { id: 'sip', label: 'SIP' },
+  { id: 'sip-security', label: 'SIP security' },
   { id: 'calls', label: 'Calls' },
   { id: 'ivr', label: 'IVR' },
   { id: 'ai-providers', label: 'AI providers' },
@@ -206,6 +208,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'setup' && <Setup />}
           {page === 'domains' && <Domains />}
           {page === 'sip' && <Sip />}
+          {page === 'sip-security' && <SipSecurity />}
           {page === 'calls' && <Calls />}
           {page === 'ivr' && <Ivr />}
           {page === 'ai-providers' && <AiProviders />}

@@ -130,3 +130,21 @@ These need a deployed server. See [TESTING.md](TESTING.md) for the full list. In
 | A route to a flow does nothing | The flow must be published; a number without an extension needs a SIP apply in controlled mode (see the state on the Numbers tab). |
 | Keys pressed on the phone are ignored | The trunk or phone must send RFC 4733 DTMF. |
 | Audio is silent or choppy | Run the self-test; compare the delay per turn in AI sessions to find a slow provider. |
+
+## Phase 13 hardening
+
+### Circuit breaker on every provider stage
+
+Every stage (live and batch speech to text, language model, text to speech, translation, realtime) is guarded. Failures that count: `timeout`, `unavailable`, `unreachable`, `bad_response`, `auth_failed`, `rate_limited`. Not counted: `validation_failed`, `quota_exceeded` and other errors that are the caller's or the owner's configuration. In the main process three counted failures within 60 seconds open the circuit for 60 seconds, then one trial request decides (a failed trial re-opens it at once). Inside a running call the audio engine opens a stage after two consecutive failures within 30 seconds and goes straight to the fallback provider; it reports every outcome so both views agree. With the circuit open and no fallback, a new session is refused (`circuit_open`) instead of ringing into silence. The AI providers page shows "circuit open until hh:mm:ss"; `GET /admin/v1/ai/circuits` lists open circuits.
+
+### Live transcripts follow the transcription setting
+
+With transcription `off`, nothing is written to the `transcripts` collection, no `transcript_ready` event is sent and the session row records `transcript_policy`. Previously the live text was kept regardless.
+
+### Owner-approved disclosure templates
+
+The spoken AI disclosure can come from an owner-approved, versioned template (AI agents page, "Disclosure templates"). Approving freezes a version; changes are made by creating a new version. Agents created through the application API can publish only with an approved template while the setting "require an approved template" is on (default on on a fresh install; **an upgrade that already has application agents starts with it off**, so their calls keep running until the owner turns it on); otherwise publish fails with `disclosure_not_approved` (409). While the rule is on, an application agent or translator version published before it had a template also fails at call start with `disclosure_not_approved`: republish it with a template first. `GET /v1/ai/disclosure-templates` (scope `ai:manage`) lists approved templates so an application can reference one by `disclosureTemplateId`. Audit entries record languages and text lengths, never the text.
+
+### iOS push topic
+
+APNs VoIP pushes use the topic `<bundleId>.voip`. A device registered with another topic is refused with 422 `validation_failed` (`push.topic`), a push to a stored mismatching topic sends nothing, and the push status shows how many devices are affected after a bundle id change.

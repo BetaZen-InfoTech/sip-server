@@ -174,3 +174,103 @@ Automated tests written for release 0.7.x (not yet run together; the integration
 12. Restart `betazen-api` during a running backup and during an upgrade: the runs resume and finish correctly.
 
 Blocked until the owner provides input: SMTP account (alert email), S3-compatible storage (off-site), release signing key and hosting URL, real rate sheets, legal review; network and VPN rollback needs Phase 5.
+
+## Phase 13: security hardening, testing and performance
+
+Status: the tests below are **written**. Which of them pass is recorded in "Recorded runs" at the end of this section; anything not recorded there has not been run. Nothing in Phase 13 is VERIFIED.
+
+### Security test suite (builder C)
+
+| File | Covers |
+|---|---|
+| `apps/api/test/security/authz-matrix.spec.ts` | TST-01. Every admin route Nest registers: no cookie 401, forged cookie 401, no CSRF header 403 on mutations, stale step-up 403 on `@RequireStepUp` routes; unguarded routes must be on a short allow-list. Every `/v1` route: no token 401, no scope 403, application B on application A's ids 404; the real controllers and `ROUTES` must agree. `KNOWN_EXCEPTIONS` (with a written reason) is printed. |
+| `apps/api/test/security/csrf-headers.spec.ts` | TST-02. 415 for form and text bodies, cross-origin request without the token 403, error envelopes without stack traces, hardening headers and `no-store`, CSP and Permissions-Policy of `install.sh` equal to `e2e/local-server.cjs`. |
+| `apps/api/test/security/rate-limits.spec.ts` | TST-02. Login lockout per address and global (fake clock), second-factor cap, auth and general limiters, `/v1` token limiter, per-application budget and headers, WebSocket ticket lockout (registered only when `src/security/ws-ticket.service.ts` exists). |
+| `apps/api/test/security/webhook-replay.spec.ts` | TST-02. 300 s window, signature checks with the current and previous secret, deduplication on the event id, audited owner replay, secrets absent from logs. The receiver in the test follows the checklist in [WEBHOOK_DOCUMENTATION.md](WEBHOOK_DOCUMENTATION.md); the SDK's own `verifyWebhook` is tested by `sdk/typescript/test` (`node --test`), outside this package's TypeScript root. |
+| `apps/api/test/security/fuzz-schemas.spec.ts` | TST-03. Seeded fuzzing (default seed 20261210; `BZ_FUZZ_SEED=n` to vary it; the seed is printed with every run) of every `/v1` route, the admin POST/PUT/PATCH routes (except restore, update, recovery and apply routes, which start privileged jobs) and every exported `*Input`/`*Query` zod schema. Time-boxed to 45 s per suite. |
+| `apps/api/test/security/secret-leak.spec.ts` | TST-04. Creates every kind of one-time secret, then scans all collections, later GET responses and captured console output. |
+| `apps/api/test/support/{security-harness,route-registry,totp-clock}.ts` | Shared helpers: two seeded applications plus an application without scopes, the route registry reader, deterministic TOTP. |
+
+Run one file, serially:
+
+```bash
+cd apps/api
+NODE_OPTIONS=--experimental-vm-modules npx jest test/security/authz-matrix.spec.ts
+NODE_OPTIONS=--experimental-vm-modules npx jest test/security          # all of them
+```
+
+**When you add a route** (admin or `/v1`) nothing needs to change in the matrix: an admin route without `OwnerSessionGuard` fails "every unguarded one is on the allow-list", and a `/v1` route must be in `ROUTES` with the `@Route(operationId)` decorator. Add a seeded resource to `security-harness.ts` only when a new kind of id appears in a path (then extend `kindOf` and `idOf` in the matrix).
+
+### Dependency audit (SEC-30)
+
+```bash
+bash scripts/security/npm-audit.sh                  # needs registry access
+bash scripts/security/npm-audit.sh --offline-self-test
+```
+
+It prints package, severity, advisory, fix available and exception, and exits non-zero for a high or critical advisory that is not in `docs/security/npm-audit-exceptions.json` (`{"advisories":[{"id":"GHSA-...","package":"...","reason":"...","expires":"YYYY-MM-DD"}]}`) or whose exception has expired. The file starts empty. **The audit has not been run in this phase** (no registry access in the build environment). Run it at integration and write the date, the counts and every exception used in "Recorded runs".
+
+### Test reliability (TST-05)
+
+Root causes found and fixed:
+
+1. **TOTP code two steps ahead.** `rtc-api`, `calls-api` and `ivr-api` specs computed the enrollment code at `Date.now() + 31 s` while the server used the real clock. The server accepts steps -1 to +1, so when the real second was 29 or 59 of a 30 s step the code was two steps ahead and enrollment failed about one run in fifteen. They now use the current step (`new Date()`); specs with an injected clock were already deterministic. New helpers `test/support/totp-clock.ts` (`freshTotp`, `nextTotp`) pick an unused step instead of a fixed offset; use them for new tests.
+2. **Restore teardown.** `RestoreService.execute` ran in the background; when the test finished and the database was closed, its error path (`fail()`) hit a closed store and rejected unhandled (seen in `review-fixes.spec.ts` "a restore canceled while draining never reaches the helper"). After `stop()` the background run now ends quietly, and a failure to record a failure is logged instead of thrown. Only the cleanup lines of `src/ops/restore.service.ts` changed.
+3. **Shared lock.** Builders and the integrator run jest through one lock (`mkdir` on a lock directory, stale after 40 minutes) so two runs never compete for the CPU and the test database.
+
+### Load and performance (TST-06, OPS-06)
+
+Scripts (all refuse to run unless `BZ_PERF_ACK=dev-server-only` is set; they refuse every address listed in `BZ_PERF_FORBIDDEN_HOSTS` (comma-separated; set it to the production hosts that must never be a target), also through DNS, refuse loopback without `--local`, print the plan and wait 5 seconds):
+
+| Script | Use |
+|---|---|
+| `scripts/perf/api-load.mjs --target https://HOST --scenario me\|calls-list\|webrtc-session\|ws-ticket\|token --concurrency N --duration S --rate RPS [--json out.json]` | HTTP load on `/v1` with keep-alive. Credentials from `BZ_PERF_CLIENT_ID` and `BZ_PERF_CLIENT_SECRET` (never argv). The `token` scenario stops when the limiter answers 429 and reports after how many requests. |
+| `scripts/perf/ws-upgrade-load.mjs --target https://HOST [--wss-host H] --count N --rate R [--lockout]` | Ticketed WebSocket upgrades through nginx (101 expected); `--lockout` then sends 12 invalid tickets and expects ten 401 followed by 403. **This locks the generator's address for 15 minutes.** |
+| `scripts/perf/sipp/run-sipp.sh register\|calls --target HOST --users users.csv ...` with `register.xml`, `uac-echo.xml`, `uas.xml` | SIPp REGISTER with digest and call setup to the echo extension 600. `users.csv` comes from the panel (see `users.csv.example`) and is git-ignored. The load generator's address must be allowed in the SIP firewall and ignored by fail2ban for the run, and removed afterwards. |
+
+**Targets to measure** on the dev server (they are targets, not results; record CPU, memory and event-loop delay of the server during each run):
+
+| What | Target |
+|---|---|
+| `GET /v1/me` | p95 <= 50 ms at 200 req/s |
+| `GET /v1/calls?limit=50` | p95 <= 150 ms at 100 req/s |
+| `POST /v1/webrtc/session` | p95 <= 150 ms at 20 req/s |
+| ws-auth (ticket check plus upgrade) | p95 <= 20 ms at 50 upgrades/s |
+| SIP REGISTER | 50/s for 60 s, 0 failures |
+| Call setup to echo 600 | 5 calls/s, 50 concurrent, 0 failures, 180/200 latency p95 <= 500 ms |
+
+After a measured run set `calls.limits` (`cpsPerTrunk`, `maxActiveCalls`) and the fraud defaults from the numbers (blueprint section 4: "enforce safe measured limits"). Calls through a carrier trunk stay **BLOCKED** (no carrier).
+
+### Phase 13 specs of the other builders
+
+| Area | Files |
+|---|---|
+| WebSocket tickets, ws-auth listener, TURN quotas, ticket and quota routes | `test/security/ws-ticket.spec.ts`, `test/http/ws-auth-listener.spec.ts`, `test/http/rtc-hardening-api.spec.ts`, `test/rtc/turn-quotas.spec.ts` |
+| Fraud guard, runtime hooks, rendering, helper validators | `test/security/fraud-guard.spec.ts`, `test/telephony/fraud-runtime.spec.ts`, `test/telephony/render-hardening.spec.ts`, `test/agent/helper-sipguard.spec.ts` |
+| Suspension, orphans, migration 0011, SIP security routes | `test/apps/app-suspension.spec.ts`, `test/security/orphan-sweeper.spec.ts`, `test/database/migration-0011.spec.ts`, `test/http/sip-security-api.spec.ts` |
+| Backups (HMAC, holds, prompts), AI breaker, transcript policy, disclosure, APNs topic, gauges | the builder B specs named in the design (`test/ops/*`, `test/ai/*`, `test/rtc/*`, `test/monitoring/*`) |
+| Panel (browser) | `e2e/admin-panel.spec.ts`: the Security and testing guide test and the extended "every page loads" test (written, **not run**; they run after the merge, five browsers) |
+
+### Phase 13 live checks (dev server only; none has run)
+
+1. Upgrade run: `s152_sip_guard` and `s155_hardening` succeed; `nginx -t`; `nginx -V` shows `http_auth_request_module`; `ss -tlnp` shows 3002 on 127.0.0.1 only; an external scan still shows only the ports of before.
+2. WSS: `/rtc/ws` without a ticket 401; with a fresh ticket 101 (subprotocol `sip`); the same ticket again 401; the access log line has no `bzt=`; Asterisk sees `127.0.0.2`; ten bad tickets from one address then 403 for 15 minutes.
+3. A desk-phone endpoint cannot register over WSS (ACL) while UDP or TCP from its LAN works; the p7 live test is still 31 of 31.
+4. Panel softphone on desktop Chrome and Android Chrome with tickets: register, echo 600, reconnect after a network drop through a new ticket; the Flutter sample on a device (BLOCKED if no Android build environment exists).
+5. TURN: `nft list table inet betazen_turn` shows the RTP range in force and the meter (`nft -c -f` accepts it); the coturn configuration has the quota values; a relay to a port outside the RTP range carries no traffic; a flood above about 400 packets per second is dropped; 3002 and 9464 are refused as relay ranges.
+6. fail2ban: `fail2ban-client status betazen-asterisk`; five wrong REGISTERs from an allowed test address are banned on 5060 and 5061 only (HTTPS still reachable from it); unban from the panel; trunk addresses are in `ignoreip`.
+7. Fraud: an outbound call from a SIP phone to `+979...` or `+881...` is refused `fraud_blocked`; international refused in `block` mode; endpoint CPS 1 and concurrency 4 hold under a burst; in direct mode `bz-eplimit` is accepted by the helper validator and by Asterisk (`dialplan show bz-eplimit`).
+8. Application disable: its endpoints are disabled, the registration is gone after apply, a live call ends with `app_disabled`, enable restores; the orphan sweeper flags a hand-made orphan (create it in the database of the dev server only).
+9. Backups: the archive lists `var/lib/betazen-prompts/...`; restore scope `prompts` restores a deleted prompt with the right owner and mode; a held backup survives prune with keepLast=1; a fetched sidecar with a changed `sha256` is refused (409).
+10. Systemd: `systemd-analyze security` scores before and after for `betazen-api`, `betazen-agent`, `asterisk`, `coturn`, `mongod`; every service is active after the upgrade; an apply job, a backup and a TURN apply still work; the monitoring page still shows service states.
+11. TLS: `openssl s_client -tls1_2 -cipher 'AES128-SHA'` is refused; the cipher list matches the policy; the `Server:` header has no version.
+12. Performance runs (above) recorded here, then `calls.limits` and the fraud defaults set from the measurements.
+13. A five-browser e2e run of the new panel pages (SIP security, WebRTC quotas tab, disclosure templates, backup badges, the Security and testing guide).
+
+Blocked until the owner provides input: cost rate cards (spend caps), AI provider keys (breaker against real providers), S3-compatible storage (hold release), SMTP (alert email), an APNs `.p8` key and an iOS build, registry access (`npm audit`), a carrier trunk (trunk-side limits and load).
+
+### Recorded runs
+
+| Date | What | Result |
+|---|---|---|
+| (filled in below by the integration run) | | |

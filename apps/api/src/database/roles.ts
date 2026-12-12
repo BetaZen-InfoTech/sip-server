@@ -36,6 +36,10 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   usage_ledger: ['find', 'insert'],
   // Retention run history is kept (TTL index removes old rows); the service never deletes them.
   retention_runs: ['find', 'insert', 'update'],
+  // Phase 13: the fraud event log is append-only for the service (TTL index removes old rows).
+  fraud_events: ['find', 'insert'],
+  // TURN grants: a grant that fails its quota check is removed again (insert-then-count admission); expiry is by TTL.
+  turn_grants: ['find', 'insert', 'remove'],
 };
 
 interface Privilege {

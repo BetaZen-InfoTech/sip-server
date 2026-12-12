@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { PageHeader, Tabs } from '../ui';
 import { Devices } from './webrtc/Devices';
+import { Quotas } from './webrtc/Quotas';
 import { RingSessions } from './webrtc/RingSessions';
 import { Softphone } from './webrtc/Softphone';
 import { Status } from './webrtc/Status';
 
-type Tab = 'status' | 'devices' | 'ring' | 'softphone';
+type Tab = 'status' | 'devices' | 'ring' | 'quotas' | 'softphone';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'status', label: 'Status' },
   { id: 'devices', label: 'Devices' },
   { id: 'ring', label: 'Ring sessions' },
+  { id: 'quotas', label: 'Relay quotas' },
   { id: 'softphone', label: 'Softphone (test)' },
 ];
 
@@ -25,6 +27,7 @@ export function WebRtc() {
       {tab === 'status' && <Status />}
       {tab === 'devices' && <Devices />}
       {tab === 'ring' && <RingSessions />}
+      {tab === 'quotas' && <Quotas />}
       {tab === 'softphone' && <Softphone />}
     </>
   );

@@ -204,6 +204,12 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   private devices: Pick<DeviceService, 'revokeForVoiceAccount' | 'removeAllForApp'> | null = null;
   private push: Pick<PushSender, 'removeForApp'> | null = null;
 
+  /** Phase 13 (ADR-59): revokes unused WebSocket tickets of a voice account that was disabled or deleted. */
+  private ticketRevoker: ((f: { voiceAccountId: string }) => Promise<unknown>) | null = null;
+  useTicketRevoker(fn: (f: { voiceAccountId: string }) => Promise<unknown>) {
+    this.ticketRevoker = fn;
+  }
+
   /** Phase 9 collaborators (set once while the application context is built). */
   useRtc(h: { rtc?: RtcProvider; devices?: Pick<DeviceService, 'revokeForVoiceAccount' | 'removeAllForApp'>; push?: Pick<PushSender, 'removeForApp'> }) {
     if (h.rtc) this.rtc = h.rtc;
@@ -647,6 +653,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       throw new TenancyError(403, 'disabled_by_owner', 'the owner disabled this voice account; only the owner can enable it again');
     }
     if (enabled) await this.usableTenant(app, cur.tenant_id);
+    if (enabled && app.status === 'disabled') throw new TenancyError(409, 'conflict', 'the application is disabled: enable the application first (its voice accounts stay suspended until then)');
     try {
       await this.sip.setEndpointEnabled(cur.endpoint_id, enabled, actor, meta);
     } catch (err) {
@@ -655,6 +662,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     const now = this.now();
     await this.accounts().updateOne({ _id: id, app_id: app._id }, { $set: { desired_enabled: enabled, disabled_by: enabled ? null : actor.type, state: 'pending_apply', changed_at: now, updated_at: now } });
     await this.log(actor, meta, enabled ? 'voice_account.enabled' : 'voice_account.disabled', 'voice_account', id, { appId: app._id });
+    if (!enabled) await this.ticketRevoker?.({ voiceAccountId: id }).catch(() => undefined);
     this.provisioning?.touch();
     return this.view({ ...cur, desired_enabled: enabled, state: 'pending_apply', changed_at: now, updated_at: now });
   }
@@ -671,6 +679,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     }
     await this.devices?.revokeForVoiceAccount(app._id, id);
     await this.accounts().deleteOne({ _id: id, app_id: app._id });
+    await this.ticketRevoker?.({ voiceAccountId: id }).catch(() => undefined);
     await this.log(actor, meta, 'voice_account.deleted', 'voice_account', id, { appId: app._id });
     this.provisioning?.touch();
   }

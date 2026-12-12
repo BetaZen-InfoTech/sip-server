@@ -90,6 +90,13 @@ export const COLLECTIONS = [
   'opt_outs',
   'compliance_requests',
   'retention_runs',
+  // 0011: Phase 13 hardening
+  'rtc_ws_tickets',
+  'turn_grants',
+  'fraud_limits',
+  'fraud_events',
+  'security_bans',
+  'ai_disclosure_templates',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

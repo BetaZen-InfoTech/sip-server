@@ -1,4 +1,5 @@
 import type { CascadeSpec, VoiceAgentConfig } from '../../api-voice';
+import { TemplatePicker } from './TemplatePicker';
 import { Field } from '../../ui';
 import { LANG_RE } from '../voice/common';
 import { TargetPicker, type TargetLookups } from '../voice/TargetPicker';
@@ -89,6 +90,7 @@ export function AgentEditor({ config, onChange, data, lookups, appOwned }: { con
           <Pick label="Default language" value={c.languages.default} onChange={(v) => set({ languages: { ...c.languages, default: v } })} options={langs.map((l) => ({ value: l, label: l }))} />
         </div>
         <Check label="Answer in the caller's language" checked={c.languages.respondInCallerLanguage} onChange={(v) => set({ languages: { ...c.languages, respondInCallerLanguage: v } })} hint="The agent replies in the language the caller speaks, from the supported list." />
+        <TemplatePicker value={c.disclosureTemplateId} onChange={(v) => set({ disclosureTemplateId: v })} />
         <LangTexts title="AI disclosure" languages={langs} required value={c.disclosure} onChange={(v) => set({ disclosure: v })} hint="Played before any AI audio so the caller knows they are talking to an AI. Required for the default language; it cannot be switched off. Speech is generated when you publish." />
         <LangTexts title="Please hold message" languages={langs} value={c.holdText} onChange={(v) => set({ holdText: v })} hint="Played while the call is handed over to a person." />
         <LangTexts title="Unavailable message" languages={langs} value={c.unavailableText} onChange={(v) => set({ unavailableText: v })} hint="Played when nobody can take the handover." />

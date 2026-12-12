@@ -13,6 +13,7 @@ import { AppTokenGuard, APP_LIMITER, PUBLIC_OPTIONS, RequireScope, Route, type P
 import { buildOpenApi } from './openapi';
 import { RingPublicController } from './ring.controller';
 import { RtcPublicController } from './rtc.controller';
+import { RtcTicketPublicController } from './rtc-ticket.controller';
 import { V1BillingController } from './v1-billing.controller';
 import { V1ComplianceController } from './v1-compliance.controller';
 import { V1Controller } from './v1.controller';
@@ -138,7 +139,7 @@ class PublicModule {
   static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController, V1Controller, V1IvrController, V1AiController, RtcPublicController, RingPublicController, V1BillingController, V1ComplianceController],
+      controllers: [PublicController, V1Controller, V1IvrController, V1AiController, RtcPublicController, RtcTicketPublicController, RingPublicController, V1BillingController, V1ComplianceController],
       providers: [
         { provide: APP_CONTEXT, useValue: ctx },
         { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },

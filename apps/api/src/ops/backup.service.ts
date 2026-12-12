@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { JobError } from '../jobs/job.service';
 import { decodeCursor, encodeCursor } from '../telephony/recording.service';
@@ -17,6 +18,7 @@ import {
   recipientFingerprint,
   serverBackupSecret,
 } from './age-keys';
+import { backupMac, backupMacKey, verifyBackupMac } from './backup-mac';
 import { OpsStatusReader, type OpsStatusT } from './ops-status';
 import {
   BACKUP_ID_RE,
@@ -55,7 +57,8 @@ export const BackupSettingsInput = z
 export const StartBackupInput = z.object({ includeRecordings: z.boolean().optional() }).strict();
 export const PassphraseInput = z.object({ passphrase: z.string().min(1).max(256) }).strict();
 export const RecipientInput = z.object({ recipient: z.string().max(100) }).strict();
-export const DeleteBackupInput = z.object({ confirm: z.string().max(100) }).strict();
+export const DeleteBackupInput = z.object({ confirm: z.string().max(100), force: z.boolean().optional() }).strict();
+export const SETTING_IMPORT_PREFIX = 'backup.import.';
 
 export interface BackupView {
   id: string;
@@ -72,7 +75,9 @@ export interface BackupView {
   error: string | null;
   requestedBy: string;
   verify: { state: string; at: string | null; runId: string | null };
-  offsite: { state: string; at: string | null; attempts: number; error: string | null };
+  offsite: { state: string; at: string | null; attempts: number; error: string | null; hold: boolean };
+  /** Phase 13: where the archive's sidecar MAC stands (local: made here; verified: imported and authentic; unverified: owner accepted an unauthenticated import). */
+  authenticity: 'local' | 'verified' | 'unverified' | null;
   progress: { step: string | null; steps: { name: string; state: string; at: string }[] } | null;
 }
 
@@ -261,7 +266,8 @@ export class BackupService {
       error: row.error,
       requestedBy: row.requested_by,
       verify: { state: row.verify.state, at: iso(row.verify.at), runId: row.verify.run_id },
-      offsite: { state: row.offsite.state, at: iso(row.offsite.at), attempts: row.offsite.attempts, error: row.offsite.error },
+      offsite: { state: row.offsite.state, at: iso(row.offsite.at), attempts: row.offsite.attempts, error: row.offsite.error, hold: row.offsite.hold === true },
+      authenticity: row.authenticity ?? null,
       progress,
     };
   }
@@ -379,18 +385,24 @@ export class BackupService {
     return { backup: await this.view(row), job };
   }
 
-  async delete(id: string, confirm: string, actorId: string, meta: RequestMeta) {
+  async delete(id: string, confirm: string, actorId: string, meta: RequestMeta, opts: { force?: boolean } = {}) {
     const row = await this.row(id);
-    if (confirm !== `DELETE ${id}`) throw new OpsError(422, 'confirmation_mismatch', `type DELETE ${id} to confirm`);
+    const force = opts.force === true;
+    if (force) {
+      if (confirm !== 'DELETE NOT UPLOADED') throw new OpsError(422, 'confirmation_mismatch', 'type DELETE NOT UPLOADED to confirm');
+    } else {
+      if (confirm !== `DELETE ${id}`) throw new OpsError(422, 'confirmation_mismatch', `type DELETE ${id} to confirm`);
+      if (row.offsite.hold === true) throw new OpsError(409, 'not_uploaded', 'the backup is not off-site yet; wait for the upload or delete it with the forced option');
+    }
     if (row.state === 'running') throw new OpsError(409, 'backup_running', 'the backup is still running');
     if (row.state !== 'local_ok') throw new OpsError(409, 'backup_not_local', 'only backups stored on this server can be deleted here');
     let job;
     try {
-      job = await this.d.jobs.start('backup.delete', { backupId: id }, actorId, meta);
+      job = await this.d.jobs.start('backup.delete', { backupId: id, ...(force ? { force: true } : {}) }, actorId, meta);
     } catch (err) {
       return jobGuard(err);
     }
-    await this.audit('backup.deleted', actorId, meta, { id }, id);
+    await this.audit(force ? 'backup.deleted_not_uploaded' : 'backup.deleted', actorId, meta, { id, forced: force }, id);
     return { job };
   }
 
@@ -421,12 +433,15 @@ export class BackupService {
         const fields = this.fieldsFromMeta(m);
         if (!existing) {
           if (index.removed.some((r) => r.id === m.id)) continue;
+          const auth = await this.authFor(m);
           await this.rows().updateOne(
             { _id: m.id },
             {
               $setOnInsert: {
                 _id: m.id,
                 ...fields,
+                authenticity: auth.authenticity,
+                mac: auth.mac,
                 state: 'local_ok',
                 requested_by: 'timer',
                 started_at: new Date(m.createdAt),
@@ -445,6 +460,13 @@ export class BackupService {
           await this.rows().updateOne({ _id: m.id }, { $set: { ...fields, updated_at: now } });
         }
       }
+      // Phase 13: every local backup carries a MAC over its sidecar (legacy rows are adopted once, trust on first use).
+      for (const m of index.backups) {
+        const ex = byId.get(m.id);
+        if (!ex || ex.authenticity || ex.state === 'failed') continue;
+        const a = await this.authFor(m);
+        await this.rows().updateOne({ _id: m.id, authenticity: { $exists: false } as never }, { $set: { authenticity: a.authenticity, mac: a.mac, updated_at: now } });
+      }
       for (const r of rows) {
         if (seen.has(r._id) || (r.state !== 'local_ok' && r.state !== 'missing')) continue;
         const gone = index.removed.find((x) => x.id === r._id);
@@ -461,6 +483,42 @@ export class BackupService {
         await this.rows().updateOne({ _id: r._id, state: 'running' }, { $set: { state: 'failed', error: 'the backup unit never reported (is the agent running and the installer current?)', finished_at: now, updated_at: now } });
       }
     }
+  }
+
+  // ------------------------------------------------------------------------ authenticity (ADR-64)
+
+  /** HMAC key for the sidecar (derived from the oldest master key). */
+  macKey(): Buffer {
+    return backupMacKey(this.d.keyring);
+  }
+
+  /** Authenticity of a sidecar that has just become a local backup: an import records its verdict first, everything else was made here. */
+  private async authFor(m: BackupMeta): Promise<{ authenticity: 'local' | 'verified' | 'unverified'; mac: BackupMeta['mac'] | null }> {
+    const marker = await getSetting<{ authenticity?: string } | null>(this.d.store, SETTING_IMPORT_PREFIX + m.id, null);
+    if (marker) {
+      if (marker.authenticity === 'verified' && verifyBackupMac(this.macKey(), m)) return { authenticity: 'verified', mac: m.mac ?? null };
+      return { authenticity: 'unverified', mac: null };
+    }
+    return { authenticity: 'local', mac: backupMac(this.macKey(), m) };
+  }
+
+  /** The importer records its verdict before the archive lands on disk. */
+  async recordImport(id: string, authenticity: 'verified' | 'unverified', actorId: string): Promise<void> {
+    await putSetting(this.d.store, SETTING_IMPORT_PREFIX + id, { authenticity }, actorId, this.d.now());
+  }
+
+  /** Refuses a restore when the archive is unauthenticated (unless accepted) or its sidecar no longer matches the stored MAC. */
+  async assertRestorable(row: BackupJobDoc, acceptUnauthenticated: boolean): Promise<void> {
+    if (row.authenticity === 'unverified') {
+      if (!acceptUnauthenticated) throw new OpsError(409, 'archive_unauthenticated', 'this archive was imported without a valid authenticity MAC; restoring it needs an explicit acceptance');
+      return;
+    }
+    if (!row.mac) return;
+    const current = (await this.status.backupsIndex()).find((x) => x.id === row._id);
+    if (!current) return;
+    const want = Buffer.from(backupMac(this.macKey(), current).value);
+    const have = Buffer.from(row.mac.value);
+    if (want.length !== have.length || !timingSafeEqual(want, have)) throw new OpsError(422, 'archive_mac_invalid', 'the backup sidecar changed since it was recorded (size, checksum or contents): the archive is not trusted');
   }
 
   private fieldsFromMeta(m: BackupMeta) {

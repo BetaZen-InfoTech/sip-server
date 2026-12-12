@@ -30,6 +30,12 @@ import { createMonitoringModule, type MonitoringModule } from './monitoring';
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
+import { WsTicketService } from './security/ws-ticket.service';
+import { FraudGuardService } from './security/fraud/fraud-guard.service';
+import { SpendWatcher, type SimulateFn } from './security/fraud/spend';
+import { SipGuardService } from './security/sip-guard.service';
+import { AppSuspensionService } from './security/app-suspension';
+import { OrphanSweeper } from './security/orphan-sweeper';
 import { CallRuntime, type CallRuntimeOptions } from './telephony/call-runtime';
 import { CdrIngestor } from './telephony/cdr-ingest';
 import { RecordingService, type RecordingServiceOptions } from './telephony/recording.service';
@@ -73,6 +79,13 @@ export interface AppContext {
   monitoring: MonitoringModule;
   billing: BillingModule;
   ops: OpsModule;
+  /** Phase 13 (Builder A): WebSocket tickets, SIP fraud guard, SIP bans, application suspension, orphan endpoints. */
+  wsTickets: WsTicketService;
+  fraud: FraudGuardService;
+  spendWatcher: SpendWatcher;
+  sipGuard: SipGuardService;
+  suspension: AppSuspensionService;
+  orphans: OrphanSweeper;
   now: () => Date;
 }
 
@@ -216,8 +229,31 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   runtime.attach({ optOut: ops.compliance });
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
-  const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, now };
+  // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
+  const hardeningHooks: NonNullable<Parameters<typeof createMonitoringModule>[0]['hardening']> = { aiCircuits: () => ai.circuits().length };
+  const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort, hardening: hardeningHooks });
+  // Phase 13 (Builder A): WebSocket tickets, fraud guard, SIP bans, application suspension and the orphan sweeper.
+  const wsTickets = new WsTicketService({ store, audit, now, wss: () => rtc.wss(), tenantUsable: (app, t) => tenancy.usableTenant(app, t) });
+  hardeningHooks.wsAuth = () => wsTickets.counters();
+  tenancy.useTicketRevoker((f) => wsTickets.revokeFor(f));
+  ring.useTickets(wsTickets);
+  const fraud = new FraudGuardService({
+    store,
+    audit,
+    now,
+    hmacKey: deriveKey(keyring, 'billing-number-hmac'),
+    simulate: (q) => billing.cards.simulate(q) as ReturnType<SimulateFn>,
+    currency: async () => (await billing.settings()).defaultCurrency,
+    log: (level, msg) => console.error(`[fraud] ${level}: ${msg}`),
+  });
+  runtime.attach({ fraud });
+  const spendWatcher = new SpendWatcher({ store, audit, now, tracker: fraud.spend, simulate: (q) => billing.cards.simulate(q) as ReturnType<SimulateFn>, policy: () => fraud.policy(), overrides: () => fraud.overrides(), runtime, log: warn });
+  const sipGuard = new SipGuardService({ store, audit, jobs, now, log: warn });
+  sip.addApplyListener(async () => sipGuard.onApplied());
+  const suspension = new AppSuspensionService({ store, audit, now, sip, tickets: wsTickets, runtime, provisioning, log: warn });
+  apps.addStatusListener(suspension.onStatus);
+  const orphans = new OrphanSweeper({ store, audit, now, sip, provisioning, log: warn });
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, now };
 }
 
 /** What a successful job changes in the recorded state. */

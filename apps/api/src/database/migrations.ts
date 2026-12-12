@@ -1,6 +1,7 @@
 import type { Db as MongoDatabase, Document } from 'mongodb';
 import { up0008 } from './migration-0008';
 import { up0009 } from './migration-0009';
+import { up0011 } from './migration-0011';
 
 /**
  * Ordered schema migrations (DB-01). Each one is idempotent: creating a collection, setting its
@@ -645,5 +646,10 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0009_ops_billing',
     description: 'Monitoring, alerts, billing, backups, updates, recovery, compliance',
     up: up0009,
+  },
+  {
+    id: '0011_hardening',
+    description: 'Phase 13 hardening: WebSocket tickets, TURN grants, fraud limits and events, security bans, AI disclosure templates',
+    up: up0011,
   },
 ];

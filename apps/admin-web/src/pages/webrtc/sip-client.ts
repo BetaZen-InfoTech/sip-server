@@ -38,6 +38,7 @@ export function explainError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') return 'The browser blocked the microphone. Allow microphone access for this site and try again.';
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'No microphone was found on this computer.';
+  if (/bzt|ticket/i.test(msg)) return 'The WebSocket ticket was refused: it works once and for about a minute. Use Reconnect to get a new one.';
   if (/401|403|unauthor|forbidden/i.test(msg)) return 'The server refused the login (401/403). Check the endpoint password; the endpoint must be applied and enabled.';
   if (/ICE|iceConnection/i.test(msg)) return 'The media path could not be established (ICE failed). Try "Force TURN relay", and check the TURN status on the Status tab.';
   return msg || 'Unexpected error.';
@@ -67,6 +68,8 @@ export class Softphone {
     this.events.onRegistration('connecting');
     const ua = new UserAgent({
       uri: uri as InstanceType<typeof URI>,
+      // wssUrl carries a single-use ticket (?bzt=): an automatic reconnect would replay a spent ticket, so none is attempted.
+      reconnectionAttempts: 0,
       transportOptions: { server: cfg.wssUrl, connectionTimeout: 8 },
       authorizationUsername: cfg.username,
       authorizationPassword: cfg.password,

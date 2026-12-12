@@ -84,8 +84,16 @@ export function Softphone() {
     setConnecting(true);
     try {
       const grant = await api<RtcIceGrant>('POST', '/rtc/ice-servers', { endpointId });
+      if (!grant.wsTicket?.url) throw new Error('The server did not issue a WebSocket ticket, so the softphone cannot connect. Reload the page and try again; if it persists, check the WebSocket ticket mode on the Security page.');
       const p = new Phone({
-        onRegistration: (state, detail) => setReg({ state, detail }),
+        onRegistration: (state, detail) => {
+          setReg({ state, detail });
+          if (state === 'failed') {
+            // A SIP refusal (wrong password, disabled endpoint) is not a ticket problem: the ticket hint is for dropped or refused upgrades only.
+            const refused = detail?.startsWith('Registration refused');
+            setError(refused ? `${detail} Check the endpoint password and that the endpoint is enabled.` : `${detail ?? 'The connection was refused or dropped.'} WebSocket tickets work once and last about a minute: press Reconnect to get a new one. A 401 or 403 on the upgrade means the ticket was missing, spent or expired.`);
+          }
+        },
         onPhase: (ph, peer) => {
           setPhase({ phase: ph, peer });
           if (ph === 'idle') setMuted(false);
@@ -95,7 +103,7 @@ export function Softphone() {
       p.attachAudio(audio.current);
       phone.current = p;
       await p.connect({
-        wssUrl: grant.sip.wssUrl,
+        wssUrl: grant.wsTicket.url, // the ticket is fetched fresh for every connect (single use)
         domain: grant.sip.domain,
         username: grant.sip.username,
         password,
@@ -168,7 +176,7 @@ export function Softphone() {
           </button>
         ) : (
           <button className="btn btn-primary" disabled={connecting} onClick={() => void connect()}>
-            {connecting ? 'Connecting…' : 'Connect & register'}
+            {connecting ? 'Connecting…' : reg.state === 'failed' ? 'Reconnect' : 'Connect & register'}
           </button>
         )}
       </section>

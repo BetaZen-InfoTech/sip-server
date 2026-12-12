@@ -163,3 +163,22 @@ New settings rows: `monitoring.settings`, `alerts.settings`, `billing.settings`,
 Indexes added to existing collections: `call_sessions` `rating_cursor` (partial on `ended_at`), `cdr_records` `rating_cursor`, `recordings` `{state, started_at}`.
 
 Retention (fixed): metric samples 14 days, call quality 30 days, resolved alerts 180 days, retention runs 365 days; call events 180 days and the event outbox 30 days are unchanged. Owner-set retention (call sessions, CDR, usage records) is in Compliance; the ledger is never deleted.
+
+## Migration 0011_hardening (Phase 13, Builder A: telephony and WebRTC)
+
+Idempotent: validators are re-applied, indexes re-created with the same definition, seeds use `$setOnInsert` only.
+
+| Collection | Purpose | Indexes |
+|---|---|---|
+| `rtc_ws_tickets` | Single-use WebSocket tickets. `_id` is the SHA-256 of the ticket, the ticket itself is never stored. Fields: `subject_kind` (`voice_account`, `owner_endpoint`), `subject_id`, `endpoint_username`, `app_id`, `bound_ip`, `issued_at`, `expires_at`, `used_at`, `used_ip` | TTL `ttl_1h` on `expires_at`; `{app_id, issued_at}`; `{subject_id, used_at}` |
+| `turn_grants` | One row per TURN credential issued (quota accounting, no secret). `app_id` is null for the owner's panel softphone | `{app_id, issued_at: -1}`; `{subject_id, issued_at: -1}`; TTL `ttl_1d` on `expires_at` (1 day) |
+| `fraud_limits` | Per-subject overrides. `_id` is `endpoint:<username>`, `app:<uuid>` or `trunk:<name>`; `cps`, `max_concurrent`, `daily_spend_micros`, `inbound_cps` (null = default) | `{kind}` |
+| `fraud_events` | Refusals, cut calls and alerts. Stores the first digits and an HMAC of the number, never the full number | `{at:-1}`; `{reason, at}`; `{app_id, at}`; TTL 90 days |
+| `security_bans` | Address bans (`fail2ban`, `manual`, `ws_auth`) with state and reason | `{ip, state}`; `{banned_at:-1}`; partial TTL `ttl_released_180d` on `released_at` |
+| `ai_disclosure_templates` | AI disclosure texts (shared with the AI hardening work) | `{state, name}`; unique `{name, version}` |
+
+Existing collections changed: `sip_endpoints` documents gain optional `suspended_by` (`app_disabled`, `orphan`), `suspended_at` and `orphan {detected_at, reason}`. `usage_records` gains the index `bz_spend_day` `{kind, occurred_at}` for the daily spend total. The `backup_jobs` and `restore_runs` validators accept `prompts` in their component and scope lists.
+
+New settings rows: `rtc.ws_ticket` (mode `enforce`, 60 s lifetime), `rtc.quotas`, `security.sipguard` (5 failures in 10 minutes, ban 60 minutes), `ai.disclosure`, `fraud.policy`. The fraud policy seed keeps every international prefix already allowed on an endpoint or an application policy: with any, international is `allow_listed` with exactly those prefixes, otherwise `block`. An upgrade therefore never refuses a destination that worked before. One draft disclosure template is created when none exists.
+
+Role limits: the service role may only read and insert `fraud_events` (no update or delete; expiry is by TTL) and read, insert and remove `turn_grants` (a grant that fails its quota check is removed again; no update).

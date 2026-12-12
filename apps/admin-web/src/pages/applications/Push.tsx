@@ -121,6 +121,11 @@ export function Push({ app }: { app: ApplicationDetail }) {
         </form>
       </section>
 
+      {(s?.apnsTopicMismatch ?? 0) > 0 && (
+        <p role="alert" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="push-topic-mismatch">
+          {s?.apnsTopicMismatch} iOS device(s) are registered with an APNs topic that is not {s?.apns?.bundleId}.voip, so incoming-call pushes to them are refused. After a bundle id change, have those devices open the app once so they register again.
+        </p>
+      )}
       <section className="card p-5" data-testid="push-apns">
         <h3 className="font-medium">Apple Push Notification service (iOS VoIP)</h3>
         {s?.apns?.configured && (

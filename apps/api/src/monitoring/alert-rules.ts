@@ -141,6 +141,14 @@ export const EVALUATORS: Record<string, Evaluator> = {
   'auth.failures': direct('auth.failures', 'auth.failures_1h', (v, l) => `${v} failed sign-in event(s) in the last hour${lim(l, String)}`),
   'recording.failures': direct('recording.failures', 'recording.failed_24h', (v, l) => `${v} recording(s) failed in the last 24 hours${lim(l, String)}`),
   'billing.unrated': direct('billing.unrated', 'billing.unrated', (v, l) => `${v} usage record(s) have no matching rate${lim(l, String)}`),
+  // Phase 13 (ADR-62..65)
+  'fraud.refusals': direct('fraud.refusals', 'fraud.refusals_1h', (v, l) => `${v} call(s) refused by fraud protection in the last hour${lim(l, String)}`),
+  'fraud.spend_cut': direct('fraud.spend_cut', 'fraud.cuts_24h', (v, l) => `${v} live call(s) ended by a spend cap in the last 24 hours${lim(l, String)}`),
+  'sip.bans': direct('sip.bans', 'sip.bans_active', (v, l) => `${v} SIP address(es) currently banned${lim(l, String)}`),
+  'sip.orphans': direct('sip.orphans', 'sip.orphans', (v, l) => `${v} orphaned SIP endpoint(s) were disabled${lim(l, String)}`),
+  'backup.offsite_pending': direct('backup.offsite_pending', 'backup.offsite_pending_age', (v, l) => `A backup has waited ${dur(v)} for its off-site upload${lim(l, dur)}`),
+  'ai.circuit_open': direct('ai.circuit_open', 'ai.circuits_open', (v, l) => `${v} AI provider circuit(s) open${lim(l, String)}`),
+  'rtc.ws_denied': direct('rtc.ws_denied', 'rtc.ws_auth_denied_1h', (v, l) => `${v} WebSocket connection(s) refused in the last hour${lim(l, String)}`),
 };
 
 const SEVERITY_RANK = { warning: 1, critical: 2 } as const;

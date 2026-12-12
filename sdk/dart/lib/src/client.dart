@@ -179,6 +179,8 @@ class BetaZenClient {
   Future<RingSession> getCallRing(String id) async => RingSession.fromJson(_obj(await request('GET', 'calls/${_id(id)}/ring')));
   Future<WebrtcSession> createWebrtcSession(CreateWebrtcSessionRequest input) async =>
       WebrtcSession.fromJson(_obj(await request('POST', 'webrtc/session', body: input.toJson())));
+  Future<WsTicket> createWebrtcWsTicket(CreateWebrtcWsTicketRequest input) async =>
+      WsTicket.fromJson(_obj(await request('POST', 'webrtc/ws-ticket', body: input.toJson())));
 
   Future<RegisterDeviceResponse> registerDevice(RegisterDeviceRequest input, {String? idempotencyKey}) async =>
       RegisterDeviceResponse.fromJson(_obj(await request('POST', 'devices/register', body: input.toJson(), idempotencyKey: idempotencyKey)));

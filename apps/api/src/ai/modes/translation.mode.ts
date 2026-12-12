@@ -7,7 +7,7 @@ import { AiError } from '../errors';
 import type { SessionStats, StageRun, TranslationRunConfig, WorkerToMain } from '../media/protocol';
 import { effectiveByteOrder } from '../settings.service';
 import type { TranscriptDoc } from '../transcripts.service';
-import { assertAppAllowed, buildRef, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, type ModeDeps } from './mode-common';
+import { assertAppAllowed, buildRef, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, NullSegmentSink, assertDisclosureApproved, applyCircuit, decideLiveTranscript, type SegmentSinkLike, type ModeDeps } from './mode-common';
 
 interface TranslationSessionDoc {
   _id: string;
@@ -27,6 +27,8 @@ interface TranslationSessionDoc {
   ended_at?: Date;
   end_reason?: string;
   error?: string | null;
+  /** Why no live transcript was stored (transcription off, on demand only, consent not given, application policy). */
+  transcript_policy?: string | null;
 }
 
 interface Active {
@@ -40,8 +42,8 @@ interface Active {
   partyLeg: string;
   agentLeg: string;
   res: { release(): void };
-  sink: SegmentSink;
-  transcript: TranscriptDoc;
+  sink: SegmentSinkLike;
+  transcript: TranscriptDoc | null;
   phase: 'setup' | 'disclosure' | 'active' | 'ending';
   pending: Set<string>;
   aux: string[];
@@ -82,6 +84,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
     const loaded = await d.agents.load(spec.translatorId, { appId: info.appId, kind: 'translator', version: spec.version === 'draft' ? 'draft' : spec.version });
     if (!loaded) throw new AiError('not_found', 'the translator was not found or is not published');
     const cfg = loaded.config as TranslatorConfig;
+    await assertDisclosureApproved(d, loaded);
     const policy = await assertAppAllowed(d, info.appId, { id: loaded.doc._id, appId: loaded.doc.app_id }, spec.origin);
     // Exactly two live legs, none held, not a conference.
     const live = info.legs.filter((l) => l.state === 'up' || l.state === 'held' || l.state === 'ringing' || l.state === 'dialing');
@@ -111,11 +114,12 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
     let transcript: TranscriptDoc | null = null;
     let a: Active | null = null;
     try {
-      transcript = await d.transcripts.begin({ callSessionId: info.sessionId, source: 'translation', appId: info.appId, tenantId: info.tenantId, languages: [cfg.agentLanguage, partyLang], translationSessionId: id });
+      const live = await decideLiveTranscript(d, info.sessionId, policy);
+      if (live.store) transcript = await d.transcripts.begin({ callSessionId: info.sessionId, source: 'translation', appId: info.appId, tenantId: info.tenantId, languages: [cfg.agentLanguage, partyLang], translationSessionId: id });
       const versionNum = loaded.version === 'draft' ? 0 : loaded.version;
-      await this.sessions().insertOne({ _id: id, call_session_id: info.sessionId, translator_id: loaded.doc._id, version: versionNum, app_id: info.appId, tenant_id: info.tenantId, state: 'starting', party_leg_id: party.id, agent_leg_id: agent.id, languages: { agent: cfg.agentLanguage, party: partyLang, detected_confidence: null }, started_at: d.now(), metrics: {}, usage: {}, recording_paused: false });
+      await this.sessions().insertOne({ _id: id, call_session_id: info.sessionId, translator_id: loaded.doc._id, version: versionNum, app_id: info.appId, tenant_id: info.tenantId, state: 'starting', party_leg_id: party.id, agent_leg_id: agent.id, languages: { agent: cfg.agentLanguage, party: partyLang, detected_confidence: null }, started_at: d.now(), metrics: {}, usage: {}, recording_paused: false, transcript_policy: live.store ? null : live.reason });
       a = {
-        id, sid: info.sessionId, key: `tr-${id}`, agent: loaded, cfg, appId: info.appId, tenantId: info.tenantId, partyLeg: party.id, agentLeg: agent.id, res, sink: new SegmentSink(d.transcripts, transcript, d.log), transcript, phase: 'setup',
+        id, sid: info.sessionId, key: `tr-${id}`, agent: loaded, cfg, appId: info.appId, tenantId: info.tenantId, partyLeg: party.id, agentLeg: agent.id, res, sink: transcript ? new SegmentSink(d.transcripts, transcript, d.log) : new NullSegmentSink(), transcript, phase: 'setup',
         pending: new Set(), aux: [], bridges: [], moved: [], recordingPaused: false, finishing: false, endReason: null, error: null, usage: {}, startedAt: d.now(), run, partyLang, detected: null, watchBudget: () => undefined,
       };
       const made = a;
@@ -168,11 +172,12 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
 
   private async buildRun(cfg: TranslatorConfig, agentId: string, appId: string | null, policy: Awaited<ReturnType<typeof assertAppAllowed>>): Promise<TranslationRunConfig> {
     const d = this.d;
-    const stage = async (cap: 'stt' | 'translate' | 'tts', s: { providerId: string; model?: string; fallback?: { providerId: string; model?: string } | null; voice?: string }): Promise<StageRun> => ({
-      ref: await buildRef(d, cap, s.providerId, appId, { model: s.model, voice: s.voice }),
-      fallback: s.fallback ? await buildRef(d, cap, s.fallback.providerId, appId, { model: s.fallback.model, voice: s.voice }).catch(() => null) : null, // an unusable fallback only loses the fallback; it never blocks a healthy primary
-      voice: s.voice,
-    });
+    const stage = async (cap: 'stt' | 'translate' | 'tts', s: { providerId: string; model?: string; fallback?: { providerId: string; model?: string } | null; voice?: string }): Promise<StageRun> =>
+      applyCircuit(d, {
+        ref: await buildRef(d, cap, s.providerId, appId, { model: s.model, voice: s.voice }),
+        fallback: s.fallback ? await buildRef(d, cap, s.fallback.providerId, appId, { model: s.fallback.model, voice: s.voice }).catch(() => null) : null, // an unusable fallback only loses the fallback; it never blocks a healthy primary
+        voice: s.voice,
+      }, cap);
     const daily = await remainingDaily(d, agentId, appId, cfg.limits.daily, policy);
     return {
       agentLanguage: cfg.agentLanguage,
@@ -292,7 +297,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
     if (a.recordingPaused) await call.resumeRecording('translation').catch(() => undefined);
     const ev = await this.finalize(a, a.endReason ?? (reason === 'call_ended' ? 'caller_hangup' : reason), stats);
     await call.logEvent('translation_ended', ev.ended);
-    await call.logEvent('transcript_ready', ev.transcript);
+    if (ev.transcript) await call.logEvent('transcript_ready', ev.transcript);
   }
 
   async onCallEnded(sessionId: string, _reason: string): Promise<void> {
@@ -303,18 +308,18 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
     const stats = await this.d.media.close(a.key).catch(() => null);
     const ev = await this.finalize(a, a.endReason ?? 'caller_hangup', stats);
     await this.d.runtime.appendEvent(sessionId, 'translation_ended', ev.ended).catch(() => undefined);
-    await this.d.runtime.appendEvent(sessionId, 'transcript_ready', ev.transcript).catch(() => undefined);
+    if (ev.transcript) await this.d.runtime.appendEvent(sessionId, 'transcript_ready', ev.transcript).catch(() => undefined);
   }
 
-  private async finalize(a: Active, endReason: string, stats: SessionStats | null): Promise<{ ended: Record<string, string | number | boolean | null>; transcript: Record<string, string | number | boolean | null> }> {
+  private async finalize(a: Active, endReason: string, stats: SessionStats | null): Promise<{ ended: Record<string, string | number | boolean | null>; transcript: Record<string, string | number | boolean | null> | null }> {
     const d = this.d;
     await a.sink.drain();
     a.res.release();
     const failed = ['provider_error', 'media_lost', 'disclosure_failed', 'disclosure_timeout'].includes(endReason);
     await this.sessions().updateOne({ _id: a.id }, { $set: { state: failed ? 'failed' : 'ended', ended_at: d.now(), end_reason: endReason, usage: a.usage, error: a.error, metrics: metricsOf(stats) } });
-    await d.transcripts.complete(a.transcript._id, a.sink.count, 'complete');
+    if (a.transcript) await d.transcripts.complete(a.transcript._id, a.sink.count, 'complete');
     await d.usage.flush().catch(() => undefined);
-    return { ended: { translationSessionId: a.id, endReason }, transcript: { transcriptId: a.transcript._id, source: 'translation', segmentCount: a.sink.count } };
+    return { ended: { translationSessionId: a.id, endReason }, transcript: a.transcript ? { transcriptId: a.transcript._id, source: 'translation', segmentCount: a.sink.count } : null };
   }
 
   async onRecovered(call: ManagedCall): Promise<void> {

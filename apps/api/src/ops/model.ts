@@ -46,7 +46,7 @@ export interface BackupJobDoc {
   include_recordings: boolean;
   bytes: number | null;
   sha256: string | null;
-  components: { name: 'database' | 'config' | 'asterisk' | 'recordings'; bytes: number | null; files: number | null; detail: Record<string, unknown> | null }[];
+  components: { name: 'database' | 'config' | 'asterisk' | 'prompts' | 'recordings'; bytes: number | null; files: number | null; detail: Record<string, unknown> | null }[];
   recipients: { type: 'server' | 'owner_passphrase' | 'owner_key'; fingerprint: string; key_version: string | null }[];
   release: string | null;
   migrations: string[];
@@ -55,7 +55,10 @@ export interface BackupJobDoc {
   error: string | null;
   requested_by: string;
   verify: { state: 'never' | 'running' | 'ok' | 'failed'; at: Date | null; run_id: string | null };
-  offsite: { state: 'disabled' | 'pending' | 'uploading' | 'uploaded' | 'failed' | 'deleted'; key: string | null; at: Date | null; attempts: number; error: string | null };
+  offsite: { state: 'disabled' | 'pending' | 'uploading' | 'uploaded' | 'failed' | 'deleted'; key: string | null; at: Date | null; attempts: number; error: string | null; hold?: boolean };
+  /** Phase 13: HMAC of the sidecar (backup-mac.ts) and where the archive came from. */
+  mac?: { v: 1; alg: 'HS256'; value: string } | null;
+  authenticity?: 'local' | 'verified' | 'unverified' | null;
   updated_at: Date;
 }
 
@@ -71,13 +74,15 @@ export interface BackupMeta {
   release: string | null;
   migrations: string[];
   db?: { name: string; mode: string; collections: Record<string, number> };
-  components: { name: 'database' | 'config' | 'asterisk' | 'recordings'; bytes?: number | null; files?: number | null }[];
+  components: { name: 'database' | 'config' | 'asterisk' | 'prompts' | 'recordings'; bytes?: number | null; files?: number | null }[];
   recipients: { type: 'server' | 'owner_passphrase' | 'owner_key'; fingerprint: string; keyVersion?: string | null }[];
   encryption: string;
   bytes: number;
   sha256: string;
   includeRecordings?: boolean;
   prunedAt?: string | null;
+  /** Phase 13: HMAC added by the API (the helper has no key). */
+  mac?: { v: 1; alg: 'HS256'; value: string } | null;
 }
 
 export interface SettingRow<T = unknown> {
@@ -148,7 +153,7 @@ export interface RestoreRunDoc {
   _id: string;
   mode: 'drill' | 'restore';
   backup_id: string;
-  scope: ('database' | 'asterisk' | 'recordings' | 'master_key')[];
+  scope: ('database' | 'asterisk' | 'recordings' | 'prompts' | 'master_key')[];
   state: string;
   pre_snapshot_id: string | null;
   drain: { active_at_start: number; active: number | null; timeout_s: number; forced: boolean | null; prior_outbound_blocked: boolean | null; started_at: Date; finished_at: Date | null } | null;

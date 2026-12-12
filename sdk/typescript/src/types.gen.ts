@@ -42,6 +42,14 @@ export interface AiAgentVersion {
   published: boolean;
 }
 
+/** An owner-approved AI disclosure template. An agent publishes with `disclosureTemplateId` to speak its text. */
+export interface AiDisclosureTemplate {
+  id: string;
+  name: string;
+  version: number;
+  languages: string[];
+}
+
 export interface AiIssue {
   severity: "error" | "warning";
   code: string;
@@ -183,12 +191,12 @@ export interface DidRoute {
   effective: "endpoint" | "managed" | "apply_required" | "inactive_direct_mode" | "unrouted";
 }
 
-export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out";
+export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out" | "disclosure_not_approved" | "fraud_blocked" | "spend_cap_reached";
 
 /** Every failure uses this envelope. */
 export interface ErrorEnvelope {
   error: {
-    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out";
+    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out" | "disclosure_not_approved" | "fraud_blocked" | "spend_cap_reached";
     message: string;
     [key: string]: unknown;
   };
@@ -308,6 +316,13 @@ export interface MediaSession {
     username: string;
     extension: string;
     certificateTrusted: boolean;
+  };
+  /** Single-use WebSocket ticket (about a minute). Connect to `wsTicket.url`; `sip.wssUrl` alone is refused. Rejoin returns a fresh one. */
+  wsTicket?: {
+    ticket: string;
+    url: string;
+    expiresAt: string;
+    ttlSeconds: number;
   };
   iceServers: IceServer[];
   iceTransportPolicy: "all" | "relay";
@@ -480,6 +495,23 @@ export interface WebrtcSession {
   iceTransportPolicy: "all" | "relay";
   expiresAt: string;
   ttlSeconds: number;
+  /** Single-use WebSocket ticket (about a minute): connect to `wsTicket.url`. Use POST /webrtc/ws-ticket for a fresh one on every reconnect. */
+  wsTicket: {
+    ticket: string;
+    url: string;
+    expiresAt: string;
+    ttlSeconds: number;
+  };
+}
+
+/** A single-use WebSocket ticket for the SIP WebRTC signalling connection. Request a new one before every (re)connect. */
+export interface WsTicket {
+  /** Single-use secret. Never log it or store it. */
+  ticket: string;
+  /** The wss:// URL with the ticket already appended; connect to this URL. */
+  url: string;
+  expiresAt: string;
+  ttlSeconds: number;
 }
 
 export type ActiveCallsResponse = {
@@ -569,6 +601,12 @@ export type CreateWebrtcSessionRequest = {
 
 export type CreateWebrtcSessionResponse = WebrtcSession;
 
+export type CreateWebrtcWsTicketRequest = {
+  voiceAccountId: string;
+};
+
+export type CreateWebrtcWsTicketResponse = WsTicket;
+
 export type DisableVoiceAccountRequest = Record<string, unknown>;
 
 export type DisableVoiceAccountResponse = VoiceAccount;
@@ -615,6 +653,10 @@ export type ListAiAgentsQuery = {
 
 export type ListAiAgentsResponse = {
   items: AiAgent[];
+};
+
+export type ListAiDisclosureTemplatesResponse = {
+  items: AiDisclosureTemplate[];
 };
 
 export type ListCallsQuery = {
@@ -920,6 +962,7 @@ export const OPERATIONS = {
   createIvrFlow: { method: "post", path: "/v1/ivr/flows", scope: "ivr:manage", idempotent: true, status: 200 },
   createVoiceAccount: { method: "post", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: true, status: 201 },
   createWebrtcSession: { method: "post", path: "/v1/webrtc/session", scope: "webrtc:session", idempotent: false, status: 200 },
+  createWebrtcWsTicket: { method: "post", path: "/v1/webrtc/ws-ticket", scope: "webrtc:session", idempotent: false, status: 200 },
   disableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/disable", scope: "sip:endpoints", idempotent: true, status: 200 },
   enableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/enable", scope: "sip:endpoints", idempotent: true, status: 200 },
   getAiAgent: { method: "get", path: "/v1/ai/agents/{id}", scope: "ai:manage", idempotent: false, status: 200 },
@@ -935,6 +978,7 @@ export const OPERATIONS = {
   hangupCall: { method: "post", path: "/v1/calls/{id}/hangup", scope: "calls:control", idempotent: true, status: 200 },
   health: { method: "get", path: "/v1/health", scope: null, idempotent: false, status: 200 },
   listAiAgents: { method: "get", path: "/v1/ai/agents", scope: "ai:manage", idempotent: false, status: 200 },
+  listAiDisclosureTemplates: { method: "get", path: "/v1/ai/disclosure-templates", scope: "ai:manage", idempotent: false, status: 200 },
   listCalls: { method: "get", path: "/v1/calls", scope: "calls:read", idempotent: false, status: 200 },
   listDevices: { method: "get", path: "/v1/devices", scope: "devices:write", idempotent: false, status: 200 },
   listDidRoutes: { method: "get", path: "/v1/did-routes", scope: "numbers:read", idempotent: false, status: 200 },

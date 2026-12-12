@@ -137,11 +137,14 @@ function RestoreWizard({ backup, serverFp, onClose, onStarted }: { backup: Backu
   const [drain, setDrain] = useState('300');
   const [force, setForce] = useState(false);
   const [mk, setMk] = useState(false);
+  const [unauth, setUnauth] = useState(false);
+  const unverified = backup.authenticity === 'unverified';
   const [local, setLocal] = useState<string | null>(null);
   const toggle = (s: string) => setScope((x) => (x.includes(s) ? x.filter((y) => y !== s) : [...x, s]));
   const scopes = [
     { id: 'database', label: 'Database (settings, accounts, call history)' },
     { id: 'asterisk', label: 'Asterisk configuration (generated files and kept revisions)' },
+    { id: 'prompts', label: 'IVR prompt recordings (files are added; existing files are never overwritten)' },
     ...(backup.includeRecordings ? [{ id: 'recordings', label: 'Recordings (files are added; newer files are never overwritten)' }] : []),
     ...(foreign ? [{ id: 'master_key', label: 'Master key (disaster recovery on a new server)' }] : []),
   ];
@@ -164,6 +167,11 @@ function RestoreWizard({ backup, serverFp, onClose, onStarted }: { backup: Backu
       {scope.includes('master_key') && (
         <label className="mt-2 flex items-start gap-2 text-sm text-rose-900">
           <input type="checkbox" className="mt-1" checked={mk} onChange={(e) => setMk(e.target.checked)} /> <span>I understand this replaces this server's master key. Secrets encrypted with the old key become unreadable.</span>
+        </label>
+      )}
+      {unverified && (
+        <label className="mt-2 flex items-start gap-2 text-sm text-rose-900" data-testid="restore-unauth">
+          <input type="checkbox" className="mt-1" checked={unauth} onChange={(e) => setUnauth(e.target.checked)} /> <span>This archive was imported without proof that this server's owner made it (no valid integrity code). I accept restoring it anyway.</span>
         </label>
       )}
       {foreign && (
@@ -198,9 +206,10 @@ function RestoreWizard({ backup, serverFp, onClose, onStarted }: { backup: Backu
           if (!Number.isInteger(d) || d < 0 || d > 3600) return setLocal('The wait must be 0 to 3600 seconds.');
           if (foreign && !pass) return setLocal('Enter the backup passphrase.');
           if (scope.includes('master_key') && !mk) return setLocal('Confirm the master key replacement.');
+          if (unverified && !unauth) return setLocal('This archive is unauthenticated: tick the box to accept it.');
           setLocal(null);
           void a
-            .run(() => withStepUp(() => api<RestoreRunView>('POST', `/backups/${backup.id}/restore`, { scope, confirm: typed, passphrase: foreign ? pass : undefined, drainTimeoutS: d, force })))
+            .run(() => withStepUp(() => api<RestoreRunView>('POST', `/backups/${backup.id}/restore`, { scope, confirm: typed, passphrase: foreign ? pass : undefined, drainTimeoutS: d, force, ...(unverified ? { acceptUnauthenticated: true } : {}) })))
             .then((r) => {
               if (r) onStarted(r.id);
             });
@@ -341,6 +350,7 @@ function BackupsTab({ ov, reload }: { ov: BackupsOverview; reload: () => void })
                         {b.kind.replace('_', ' ')} · {fmtTime(b.startedAt)}
                         {b.release && ` · v${b.release}`}
                       </div>
+                      {b.authenticity && <div className="text-xs" data-testid="backup-authenticity"><span className={b.authenticity === 'unverified' ? 'text-rose-700' : 'text-slate-500'}>integrity: {b.authenticity}</span></div>}
                       {b.error && <div className="max-w-xs break-words text-xs text-rose-700">{b.error}</div>}
                       {b.progress?.step && b.state === 'running' && <div className="text-xs text-sky-700">{b.progress.step}</div>}
                     </td>
@@ -354,6 +364,7 @@ function BackupsTab({ ov, reload }: { ov: BackupsOverview; reload: () => void })
                     </td>
                     <td className="pr-3">
                       <StatusBadge status={b.offsite.state} />
+                      {b.offsite.hold && <div className="text-xs text-amber-700" data-testid="backup-held">held until uploaded</div>}
                       {b.offsite.error && <div className="max-w-[10rem] break-words text-xs text-rose-700">{b.offsite.error}</div>}
                     </td>
                     <td>
@@ -411,12 +422,12 @@ function BackupsTab({ ov, reload }: { ov: BackupsOverview; reload: () => void })
             title={`Delete ${sel.id}`}
             danger
             confirmLabel="Delete backup"
-            phrase={`DELETE ${sel.id}`}
+            phrase={sel.offsite.hold ? 'DELETE NOT UPLOADED' : `DELETE ${sel.id}`}
             busy={a.busy}
             error={a.error}
             onCancel={() => setPanel(null)}
             onConfirm={(typed) =>
-              void a.run(() => withStepUp(() => api('DELETE', `/backups/${sel.id}`, { confirm: typed }))).then((r) => {
+              void a.run(() => withStepUp(() => api('DELETE', `/backups/${sel.id}`, sel.offsite.hold ? { force: true, confirm: typed } : { confirm: typed }))).then((r) => {
                 if (r !== undefined) {
                   setPanel(null);
                   void q.reload();
@@ -425,6 +436,7 @@ function BackupsTab({ ov, reload }: { ov: BackupsOverview; reload: () => void })
               })
             }
           >
+            {sel.offsite.hold && <p className="mb-2 text-rose-700">This backup is not off-site yet. Deleting it now loses the only protected copy if this server is lost.</p>}
             <p>Removes the encrypted archive from this server. The newest verified backup and the only remaining backup cannot be deleted.</p>
           </ConfirmPanel>
         )}
@@ -656,6 +668,8 @@ function OffsiteTab({ ov, reload }: { ov: BackupsOverview; reload: () => void })
   const a = useAction();
   const t = useAction();
   const f = useAction();
+  const [unauthId, setUnauthId] = useState<string | null>(null);
+  const [unauthTyped, setUnauthTyped] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [region, setRegion] = useState('');
   const [bucket, setBucket] = useState('');
@@ -828,6 +842,19 @@ function OffsiteTab({ ov, reload }: { ov: BackupsOverview; reload: () => void })
                   <button type="button" className="btn btn-secondary px-2 py-1 text-xs" disabled={f.busy} onClick={() => void f.run(() => withStepUp(() => api('POST', `/backups/offsite/${r.id}/fetch`, {})), 'Fetch started.').then(() => remote.reload())}>
                     Fetch
                   </button>
+                  {f.error instanceof ApiFailure && f.error.code === 'archive_unauthenticated' && unauthId !== r.id && (
+                    <button type="button" className="btn btn-secondary px-2 py-1 text-xs text-rose-700" onClick={() => setUnauthId(r.id)}>
+                      Import without integrity proof
+                    </button>
+                  )}
+                  {unauthId === r.id && (
+                    <span className="flex items-center gap-2" data-testid="fetch-unauth">
+                      <input className="input" placeholder="IMPORT UNAUTHENTICATED" value={unauthTyped} onChange={(e) => setUnauthTyped(e.target.value)} />
+                      <button type="button" className="btn btn-secondary px-2 py-1 text-xs" disabled={f.busy || unauthTyped !== 'IMPORT UNAUTHENTICATED'} onClick={() => void f.run(() => withStepUp(() => api('POST', `/backups/offsite/${r.id}/fetch`, { acceptUnauthenticated: true, confirm: unauthTyped })), 'Fetch started.').then(() => { setUnauthId(null); setUnauthTyped(''); void remote.reload(); })}>
+                        Import anyway
+                      </button>
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

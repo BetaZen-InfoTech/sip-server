@@ -181,6 +181,18 @@ describe('IVR runner (live, ARI stub)', () => {
       expect(carrierLegs()).toHaveLength(0);
     });
 
+    it('is refused by the fraud guard when the destination is on the block list', async () => {
+      await route((await external(h)).id);
+      const p = await h.ctx.fraud.policy();
+      await h.ctx.fraud.updatePolicy({ ...p, blockedPrefixes: [...p.blockedPrefixes, '+9198'] }, 'owner-1');
+      const a = h.stub.inbound({ context: 'bz-in-jio-main', exten: DID, args: ARGS, caller, id: 'a-ext4' });
+      const sid = (await until(() => h.db.col<CallSessionDoc>('call_sessions').findOne({ a_channel_id: a })))._id;
+      await until(async () => (await doc(sid)).state === 'completed');
+      expect(carrierLegs()).toHaveLength(0);
+      await h.ctx.fraud.flush();
+      expect(await h.db.col('fraud_events').countDocuments({ reason: 'destination_blocked', path: 'managed_dial' })).toBe(1);
+    });
+
     it('is refused when the number is outside the allowed prefixes', async () => {
       await route((await external(h)).id);
       await h.ctx.voice.ivr.putSettings({ ...(await h.ctx.voice.ivr.settings()), externalPrefixes: ['+44'] }, VOICE_ACTOR);

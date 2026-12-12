@@ -1,11 +1,15 @@
 import type { Store } from '../../database/mongo';
 import type { AuditLog } from '../../security/audit-log';
 import type { PromptStore, VoiceCallEventType, VoiceHost } from '../../voice/contracts';
-import type { AgentService } from '../agent.service';
+import type { AgentService, LoadedAgent } from '../agent.service';
+import type { DisclosureService } from '../disclosure.service';
 import type { AiCapability } from '../contracts';
+import { aiCol } from '../db';
+import { liveTranscriptPolicy, type LiveTranscriptDecision } from '../transcript-policy';
+import type { RecordingDoc } from '../../telephony/call-model';
 import { AiError } from '../errors';
 import type { MediaHost } from '../media/media-host';
-import type { ProviderRef, SegmentMsg } from '../media/protocol';
+import type { ProviderRef, SegmentMsg, StageRun } from '../media/protocol';
 import type { AppAiPolicyService, AppAiPolicy } from '../policy.service';
 import type { ProviderService } from '../provider.service';
 import type { AiSettingsService } from '../settings.service';
@@ -24,6 +28,7 @@ export interface ModeDeps {
   settings: AiSettingsService;
   providers: ProviderService;
   agents: AgentService;
+  disclosure?: DisclosureService;
   usage: UsageService;
   policies: AppAiPolicyService;
   transcripts: TranscriptService;
@@ -54,6 +59,51 @@ export class SegmentSink {
   async drain(): Promise<void> {
     await this.chain;
   }
+}
+
+/** What the modes need from a transcript sink; the null sink drops everything (no transcript is stored). */
+export interface SegmentSinkLike {
+  push(m: SegmentMsg): void;
+  readonly count: number;
+  drain(): Promise<void>;
+}
+export class NullSegmentSink implements SegmentSinkLike {
+  push(_m: SegmentMsg): void {
+    void _m;
+  }
+  get count(): number {
+    return 0;
+  }
+  async drain(): Promise<void> {
+    /* nothing is stored */
+  }
+}
+
+/** Decides whether the live transcript of a session is stored (transcription mode, recording consent, application permission). */
+export async function decideLiveTranscript(d: ModeDeps, sessionId: string, policy: AppAiPolicy | null): Promise<LiveTranscriptDecision> {
+  const s = await d.settings.get();
+  const rec = await aiCol<RecordingDoc>(d.store, 'recordings').findOne({ session_id: sessionId }, { sort: { started_at: -1 } }).catch(() => null);
+  return liveTranscriptPolicy({
+    mode: s.transcription.mode,
+    recordingConsent: rec?.consent ? { required: rec.consent.required === true, announced: rec.consent.announced === true } : null,
+    appTranscriptsAllowed: policy ? policy.transcriptsAccess : null,
+  });
+}
+
+/**
+ * Circuit breaker at session start (ADR-65): a primary whose circuit is open is replaced by its fallback; with no
+ * usable fallback the start is refused and the existing provider-failure handling (handover or hang-up) takes over.
+ */
+export function applyCircuit(d: ModeDeps, run: StageRun, cap: AiCapability): StageRun {
+  if (!d.providers.isOpen(run.ref.providerId, cap)) return run;
+  if (run.fallback && !d.providers.isOpen(run.fallback.providerId, cap)) return { ...run, ref: run.fallback, fallback: null };
+  throw new AiError('provider_error', 'the provider is temporarily unavailable (circuit open)', { code: 'circuit_open', capability: cap });
+}
+
+/** An application's agent may only run with owner-approved disclosure wording (ADR-65). Owner agents and test drafts are exempt. */
+export async function assertDisclosureApproved(d: ModeDeps, loaded: LoadedAgent): Promise<void> {
+  if (loaded.version === 'draft' || loaded.doc.app_id === null || loaded.disclosureTemplate || !d.disclosure) return;
+  if ((await d.disclosure.settings()).requireTemplateForApps) throw new AiError('disclosure_not_approved', 'this agent version does not use an owner-approved disclosure template; publish it again with one');
 }
 
 /** Decrypts a provider's key into a ProviderRef after the typed checks of ProviderService.resolve. */

@@ -87,3 +87,12 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 - One server. No staged or canary rollout.
 - Upgrades are signed-release only. There is no "update from git".
 - Release hosting and the signing key are yours; this repository ships the tooling only (INS-11 partial).
+
+## 9. Phase 13: what changes for a deployment
+
+- **Stages.** `s152_sip_guard` and `s155_hardening` run on every install and upgrade (see [INSTALLATION.md](INSTALLATION.md) section 10). Neither needs a flag.
+- **Port 3002** (WebSocket ticket check) is loopback only and has no firewall rule. Nginx must have `ngx_http_auth_request_module` (Ubuntu's `nginx`, `nginx-core` and `nginx-full` packages have it). The installer refuses to continue without it, because without the check `/rtc/ws` would be unauthenticated.
+- **Environment.** `BETAZEN_WS_AUTH_HOST` (loopback address only, default `127.0.0.1`) and `BETAZEN_WS_AUTH_PORT` (default `3002`, `0` switches the listener off for tests). They are not secrets and need no change.
+- **Client change.** WebRTC clients must send a ticket (`?bzt=...`) obtained from `POST /v1/webrtc/session` or `/v1/webrtc/ws-ticket`. For a rollout, switch the ticket mode to `monitor` (up to 7 days) in SIP security > WebSocket access, update the clients, watch the "without ticket" counter fall to zero, then return to `enforce`.
+- **Rolling back.** The code rollback of the Update Center works when migration `0011_hardening` was not applied; after it was applied use a restore of the pre-upgrade backup (the Update Center says which). The nginx and systemd changes are managed files that the previous release's installer rewrites.
+- **Checks after a deployment** are listed in [TESTING.md](TESTING.md) (Phase 13 live checks 1 to 13). Until they have run, none of the Phase 13 controls is VERIFIED.

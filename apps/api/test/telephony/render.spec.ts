@@ -175,7 +175,8 @@ describe('Asterisk renderer: call runtime mode', () => {
 
   it('direct mode (the default) is byte-identical to the Phase 6 output', () => {
     for (const r of [renderAsterisk(input()), renderAsterisk(input({ callRuntime: 'direct' }))]) {
-      expect(sha(r.pjsip)).toBe(DIRECT_PJSIP);
+      // Phase 13 (ADR-60) adds one line to non-WebRTC endpoints (deny = 127.0.0.2/32); with it removed the output is the Phase 6 output.
+      expect(sha(r.pjsip.replace(/^deny = 127\.0\.0\.2\/32\r?\n/gm, ''))).toBe(DIRECT_PJSIP);
       expect(sha(r.dialplan)).toBe(DIRECT_DIALPLAN);
       expect(r.dialplan).not.toContain('Stasis');
     }

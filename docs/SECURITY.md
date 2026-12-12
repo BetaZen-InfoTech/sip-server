@@ -182,7 +182,7 @@ Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md]
 - **Claim integrity.** Every state change is one conditional update, so a claim racing a timeout, a cancel or another claim has exactly one winner. Foreign voice accounts, devices of other applications and revoked devices cannot claim.
 - **Devices and push.** Push tokens are stored in the SecretVault with an HMAC fingerprint for uniqueness; only the last 6 characters are shown. Revocation deletes the token at once. Push payloads carry ids only. FCM service-account JSON and the APNs `.p8` key are stored in the vault per application, set, replaced and removed only with step-up, and are never returned.
 - **Microphone in the panel.** The panel's `Permissions-Policy` allows the microphone for its own origin only; CSP `connect-src` allows `wss://` to its own host. The softphone password is never stored and is cleared on disconnect.
-- **Known limits.** Behind WSS, Asterisk sees 127.0.0.1 for every client (ADR-29). Direct push is untested against the real FCM and APNs services. Recordings are still not encrypted at rest.
+- **Known limits.** Behind WSS, Asterisk sees 127.0.0.1 for every client (ADR-29). Direct push is untested against the real FCM and APNs services. Recordings are still not encrypted at rest. **Phase 13:** the open `/rtc/ws` and the missing TURN quotas are closed, see §10 (WebSocket tickets, desk-phone ACL, TURN quotas, relay limited to the RTP range in force); behind WSS Asterisk now sees 127.0.0.2.
 ## 8e. IVR, AI calling and translation (Phase 10)
 
 - **Provider keys.** Stored in SecretVault as `ai-provider:<id>`. Entering or removing a key needs step-up and is audited without the value. The API never returns a key and error text is scrubbed of anything shaped like a key. Keys are sent only in request headers to a fixed host per provider kind (HTTPS, certificate verified, no redirects, size caps and timeouts; ADR-39). There is no owner-entered base URL, so a key cannot be pointed at another host. The audio engine worker receives a key in memory when a session starts.
@@ -195,7 +195,7 @@ Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md]
 - **Uploads.** Prompt upload accepts `audio/wav` only, at most 6 MB and 120 s, validates the RIFF structure and re-encodes, so the original bytes never reach Asterisk. The route is CSRF-safe because `audio/wav` is not a CORS-safelisted type and the `X-CSRF-Token` header is checked.
 - **Resource limits.** Global, per-agent and per-application concurrency; daily caps; time and turn caps; provider test rate limit (6 per minute); worker restart cap (5 per minute, then new sessions are refused); body limits (256 kB for JSON, 6 MB for audio); an IVR step, visit and time cap against loops.
 - **Immutability.** `ivr_versions` and `ai_agent_versions` are insert-only for the service role, so a published version cannot be changed after the fact.
-- **Known limits.** Transcripts are not encrypted at rest (Phase 12). Cost figures are estimates from owner-entered rates. A provider outage affects only the sessions that use it (fallback or handover). Not tested against real providers until the owner supplies keys.
+- **Known limits.** Transcripts are not encrypted at rest (Phase 12). Cost figures are estimates from owner-entered rates. A provider outage affects only the sessions that use it (fallback or handover). Not tested against real providers until the owner supplies keys. **Phase 13:** circuit breakers for every stage, live-transcript gating and owner-approved disclosure templates are implemented, see §13.
 
 ## 9. Tests
 
@@ -230,4 +230,78 @@ Controls added in release 0.7.x (status IMPLEMENTED; reviewers can use this as a
 9. **Panel.** Every owner mutation is audited (details never contain passphrases, identities or S3 secrets); marked actions need a fresh MFA verification; confirmations are typed phrases rendered inline; BLOCKED states are shown as such and never as success.
 10. The API unit is unchanged (`ProtectSystem=strict`): it only reads the new directories.
 
-Known gaps: recordings are not encrypted at rest; multipart off-site upload is not implemented; network and VPN rollback waits for the Network Planner.
+Known gaps: recordings are not encrypted at rest; multipart off-site upload is not implemented; network and VPN rollback waits for the Network Planner. **Closed in Phase 13 (see §13):** prompts in backups, off-site hold, backup authenticity (HMAC).
+
+## 10. WebSocket tickets and TURN quotas (Phase 13: SEC-21, SEC-22, ADR-59 to ADR-61)
+
+Status: IMPLEMENTED; automated tests are written (`test/security/ws-ticket.spec.ts`, `test/http/ws-auth-listener.spec.ts`, `test/rtc/turn-quotas.spec.ts` and the suite in section 15); the live checks 1 to 5 in [TESTING.md](TESTING.md) have not been run, so nothing here is VERIFIED.
+
+Closes the 0.7.0 limit "anyone on the internet can open `/rtc/ws` and try digest credentials".
+
+- **A ticket before the upgrade.** nginx asks the API (`auth_request`, `127.0.0.1:3002/ws-auth`, loopback only, no body, 2 s limit) before it upgrades `/rtc/ws`. The ticket is `bzw_` plus 32 random bytes, sent as `?bzt=` (browsers cannot set WebSocket headers). It is stored only as a SHA-256 hash, lives 60 s (30 to 300 s, owner setting), works once (atomic consume), and the subject is checked again when it is used: the endpoint must be enabled and WebRTC, and for an application account the application, tenant and voice account must be active. Panel tickets are bound to the owner's address.
+- **The ticket stays out of logs.** The access log of that location uses a format without the query string, and nginx removes the query before Asterisk sees the request.
+- **Lockout.** Ten refused tickets from one client key (IPv6 reduced to its /64) in 5 minutes lock that key for 15 minutes with 403. The state is in memory (a restart resets it); each lockout is audited once and recorded in `security_bans` (source `ws_auth`, bookkeeping only, no firewall rule). The lock only sheds load: requests without a ticket or with an invalid one are refused (403), but a fresh, valid ticket (256 random bits) still passes from a locked address, so one bad client behind a shared NAT cannot block the others. Expired lockout rows no longer count in the `sip.bans` alert and are deleted a day after they end (TTL index `ttl_ws_auth_until`).
+- **Issuance caps.** 600 tickets per application per hour, 300 for the owner (owner settings). Over the cap: 429 `rate_limited`.
+- **Desk phones cannot use WSS (ADR-60).** nginx connects to Asterisk from `127.0.0.2`; every endpoint without WebRTC carries the PJSIP ACL `deny = 127.0.0.2/32`. Trunks may not use loopback addresses.
+- **Migration mode.** `monitor` mode (at most 7 days) lets requests without a ticket through and counts them, so existing clients can move; an invalid ticket is still refused. After the date the service enforces. The panel shows the mode, the counters and the end date (SIP security > WebSocket access).
+- **Revocation.** Disabling an application, a voice account or an endpoint deletes its unused tickets. A WebSocket that is already open is not cut by nginx; the apply that disables the endpoint removes its registration.
+- **TURN quotas (ADR-61).** Credentials per application (default 1200 per hour), per voice account (60), for the owner (120) and an optional cap of live grants per application; coturn gets `user-quota`, `max-bps` and `bps-capacity` from the same settings. coturn REST credentials cannot be revoked, so the 1 hour lifetime and the issuance limits bound the exposure.
+- **Relay egress.** The nftables rule for the `turnserver` user now allows only the RTP range that is really in force (`runtime.env` `RTP_START`/`RTP_END`, else `rtp.conf`, else 10000 to 20000) and applies a per-relay-port packet-rate meter (about 400 packets per second). Ports 3002 and 9464 are refused as relay ranges.
+- **Residual risk.** The relay can still reach any port of the RTP range, including calls of desk phones. This is mitigated by TURN authentication, `strictrtp = yes`, ICE and DTLS on WebRTC legs and the meter; pinning one relay port to one call would need an RTP proxy and is out of scope for a single server.
+
+## 11. SIP fraud protection (Phase 13: SEC-23 to SEC-25, ADR-62)
+
+Status: IMPLEMENTED; tests written (`test/security/fraud-guard.spec.ts`, `test/telephony/fraud-runtime.spec.ts`, `render-hardening.spec.ts`, `test/agent/helper-sipguard.spec.ts`); spend caps are **BLOCKED for live use** until the owner enters cost rate cards; the trunk-side behaviour needs a carrier.
+
+- **Admission check in the runtime.** Every outbound path (SIP phones, `/v1` originate, IVR and AI dials) asks the fraud guard first and **fails closed**: an error in the guard refuses the call (`guard_error`). Concurrency per endpoint and per application is evaluated synchronously next to the capacity reservation, so two simultaneous calls cannot both pass a limit of one.
+- **Destination classes.** Blocked prefixes always win (seeded: +870, +881, +882, +883, +979, +808, the E.164 non-geographic and premium-rate ranges). Calls outside the home country are refused unless allow-listed; an upgrade seeds the allow-list from the prefixes that phones and applications could already call. The per-endpoint prefix check that existed before still runs first.
+- **Rates.** Per endpoint: 1 call per second and 4 concurrent calls by default; per trunk: 20 new inbound calls per second; owner overrides per endpoint, application and trunk.
+- **Spend caps.** Daily (UTC), globally, per application and per endpoint, from rated usage in billing (`usage_records`, snapshot every 30 s plus the estimate of admitted calls). A destination without a cost rule is refused while a cap is set (owner can change that). The `SpendWatcher` can end live calls of a subject that went over its cap (one `fraud_events` row and one audit entry per cut). Without an active cost card for the trunk the panel refuses to switch caps on (BLOCKED, `spend_needs_cost_card`).
+- **Refusals are recorded without the number.** `fraud_events` keeps the reason, path, application, endpoint, trunk, a 6-character number prefix and an HMAC; 90 days. The collection is insert-only for the service role.
+- **Direct dialplan mode.** With the call runtime off, only the dialplan concurrent-call limit (`bz-eplimit`) and the removal of blocked prefixes apply; premium blocking in the middle of a prefix, call rate and spend caps are **not** enforced and the panel says so.
+- **Failed registrations.** fail2ban jail `betazen-asterisk` on `/var/log/asterisk/security.log`, SIP ports 5060 and 5061 only (the panel and SSH are never affected). Defaults: 5 failures in 10 minutes, 60 minutes ban. Loopback, every enabled trunk's addresses and the owner's ignore list are never banned. The privileged helper has three fixed operations (`sipguard-apply`, `sipguard-status`, `sipguard-ban`); the owner bans, unbans and edits settings from the panel with step-up.
+- **Known limits.** Trunk-side limits need a live carrier. The ban list in the panel mirrors fail2ban at most every 5 minutes. A carrier that registers from an address the panel does not know must be added to the ignore list before load tests.
+
+## 12. Application suspension and orphan endpoints (Phase 13: SEC-26, ADR-63)
+
+Status: IMPLEMENTED; tests written (`test/apps/app-suspension.spec.ts`, `test/security/orphan-sweeper.spec.ts`).
+
+- Disabling an application sets `enabled: false` on its SIP endpoints with `suspended_by: 'app_disabled'`, deletes its unused WebSocket tickets and ends its live calls (`app_disabled`). Enabling restores exactly the endpoints that were suspended this way and whose voice account is still enabled. The change reaches Asterisk with the next apply (automatic when auto-apply is on, otherwise the pending-apply banner shows).
+- The hourly **orphan sweeper** finds endpoints that belong to a missing application or that no voice account references. It disables and flags them (audit `sip.endpoint.orphan_disabled`, alert event) and **never deletes**. Deleting an orphan is an owner action with step-up and the typed phrase `DELETE ORPHAN`. Voice accounts whose endpoint is missing are reported only.
+
+## 13. Backups and AI hardening (Phase 13: SEC-27, SEC-28, ADR-64, ADR-65)
+
+Status: IMPLEMENTED; tests written (see the Builder B list in [TESTING.md](TESTING.md)); live checks 9 and the AI items need provider keys and storage.
+
+- **Backup authenticity.** The sidecar carries an HMAC (key derived from the master keyring) over its fields. Import and restore verify it; an archive that does not verify (for example one brought from another server during disaster recovery) needs an explicit, step-up-protected decision with a typed phrase. A fetched sidecar with a changed `sha256` is refused.
+- **Holds.** A backup that is not yet off-site is held: prune skips it and deletion needs `force`. Release the hold after downloading, or by entering off-site storage.
+- **IVR prompts are in every backup** (`prompts` component, restore scope `prompts` is add-only, name-validated and hash-checked).
+- **AI.** A shared circuit breaker for STT, LLM and realtime stages is fed by the media worker; an open primary is skipped at session start and the worker switches to the fallback after two consecutive failures. Live transcripts are stored only in the automatic mode with consent and the application's permission. AI agents of applications may speak only owner-approved disclosure templates (the shipped template is a draft; the owner approves it; this is not legal advice). The APNs topic must be `<bundleId>.voip` at registration and when sending.
+- **BLOCKED without owner input:** breaker behaviour against real providers (keys), off-site hold release (S3-compatible storage), APNs checks against Apple (a `.p8` key and an iOS build), alert email (SMTP).
+
+## 14. Service sandboxing, TLS and file permissions (Phase 13: SEC-29)
+
+Status: IMPLEMENTED in `install.sh` stage `s155_hardening` and the nginx common snippet; live checks 10 and 11 pending.
+
+- Extra **systemd drop-ins** (`/etc/systemd/system/<unit>.d/20-betazen-hardening.conf`, never an edit of the base unit) for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod`. A unit that fails to restart with its drop-in gets the drop-in removed again and a warning; Asterisk with active calls is not restarted (the drop-in applies at its next restart). The agent only gets directives that cannot break privileged operations.
+- nginx: modern TLS protocols and cipher list, no server version, and the WebSocket and API limits of section 10.
+- File-mode assertions run in the installer health check (key files, `runtime.env`, backup directories).
+- Check the result with `systemd-analyze security <unit>`; record the scores in [TESTING.md](TESTING.md).
+
+## 15. Security test suite, npm audit and residual risks (Phase 13: SEC-19, SEC-30, ADR-66)
+
+Status: IMPLEMENTED; **TESTED only when the integration run passes** (see [TESTING.md](TESTING.md) for the recorded runs). Nothing here is VERIFIED.
+
+| What | Where | What it proves |
+|---|---|---|
+| Authorisation matrix | `apps/api/test/security/authz-matrix.spec.ts` | Every admin route registered by Nest is owner-guarded (cookie, CSRF on mutations, step-up on critical routes) or on a short allow-list; every `/v1` route needs a token and its scope; application B cannot reach application A's tenant, voice account, call, device, IVR flow or agent (404). A new unguarded route fails the suite. |
+| CSRF, headers, CSP parity | `csrf-headers.spec.ts` | Form and plain-text POSTs get 415, a cross-origin request without the token gets 403, security headers and `no-store`, and the CSP in `install.sh` equals the one the browser tests run under. |
+| Rate limits and lockout | `rate-limits.spec.ts` | Login lockout per address and global (fake clock), second-factor attempt cap, auth and general limiters, `/v1` token limiter and per-application budget, WebSocket ticket lockout. |
+| Webhook replay | `webhook-replay.spec.ts` | 300 s window, constant-time check against current and previous secret, deduplication on the event id, owner replay audited. |
+| Schema fuzzing | `fuzz-schemas.spec.ts` | Seeded (printed) mutations of every `/v1` route and admin mutation and of every exported zod input schema: never 5xx, always the error envelope, never an echo of more than 200 characters, no prototype pollution. |
+| Secret-leak scan | `secret-leak.spec.ts` | Every one-time secret the scenario creates (client secret, token, SIP password, webhook secret, recovery codes, TOTP secret, TURN credential, WS ticket, AI key, push keys, backup passphrase) is absent from every collection, from later responses and from captured logs, in raw, base64 and URL-encoded forms. |
+| Dependency audit | `scripts/security/npm-audit.sh`, `docs/security/npm-audit-exceptions.json` | High or critical production advisories fail unless listed with a reason and an expiry date. **Not run in this phase** (needs registry access); run it at integration and record the result. |
+
+Residual risks that remain after Phase 13: recordings and transcripts are not encrypted at rest; the admin panel is not yet restricted to VPN access (SEC-10); WebAuthn (SEC-05), the SSH hardening workflow (SEC-15) and new-login email alerts (SEC-14) are not built; Origin is not checked on the admin API (CSRF protection is SameSite=Strict plus the token); the WebSocket ticket lockout and the 15-minute ban state are in memory; load limits are targets until measured on the dev server.
+
+Further residual risks (WebSocket SIP): a ticket authorises only the upgrade, not a SIP identity; one WebSocket can then try REGISTER/INVITE digests for any `webrtc=yes` endpoint for up to 3600 s. Asterisk sees these requests from 127.0.0.2, which fail2ban ignores, so failed digests over WSS are not counted. This is bounded today because endpoint passwords are always generated (long, random); owner-chosen SIP passwords for `webrtc=yes` endpoints must not be introduced. nginx writes `error_log` lines with the full request line, so this location sends its error log to `/dev/null` (level crit) and logs limit refusals at `notice`; ticket URLs therefore stay out of `error.log`, at the cost of fewer diagnostics for this one path.

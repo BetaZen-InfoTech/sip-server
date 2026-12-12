@@ -9,6 +9,7 @@ import { ROUTES, WEBSOCKET_SPEC } from '../../src/public-api/contract';
 import { PublicController } from '../../src/public-api/public-app';
 import { V1Controller } from '../../src/public-api/v1.controller';
 import { RtcPublicController } from '../../src/public-api/rtc.controller';
+import { RtcTicketPublicController } from '../../src/public-api/rtc-ticket.controller'; // Phase 13
 import { RingPublicController } from '../../src/public-api/ring.controller';
 import { V1AiController } from '../../src/public-api/v1-ai.controller'; // Phase 10
 import { V1IvrController } from '../../src/public-api/v1-ivr.controller'; // Phase 10
@@ -23,7 +24,7 @@ const METHODS: Record<number, string> = { [RequestMethod.GET]: 'get', [RequestMe
 /** Every handler of the two public controllers with its path (below /v1), method and registry id. */
 function handlers() {
   const out: { id: string | undefined; method: string; path: string; scope: unknown }[] = [];
-  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, ''], [RtcPublicController, ''], [RingPublicController, ''], [V1IvrController, ''], [V1AiController, ''], [V1BillingController, ''], [V1ComplianceController, '']] as const) {
+  for (const [ctrl, prefix] of [[PublicController, ''], [V1Controller, ''], [RtcPublicController, ''], [RtcTicketPublicController, ''], [RingPublicController, ''], [V1IvrController, ''], [V1AiController, ''], [V1BillingController, ''], [V1ComplianceController, '']] as const) {
     const proto = ctrl.prototype as unknown as Record<string, unknown>;
     for (const name of Object.getOwnPropertyNames(proto)) {
       // Phase 10: read the descriptor, never invoke accessors (controllers have private getters over `ctx`).

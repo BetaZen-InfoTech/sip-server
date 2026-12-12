@@ -57,6 +57,9 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   compliance_ack_required: 409,
   transcript_not_available: 409,
   media_unavailable: 503,
+  disclosure_not_approved: 409,
+  fraud_blocked: 403,
+  spend_cap_reached: 403,
 };
 
 export function apiVersion(): string {
