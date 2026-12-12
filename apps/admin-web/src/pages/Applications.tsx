@@ -9,6 +9,8 @@ import { Policy } from './applications/Policy';
 import { Push } from './applications/Push';
 import { Tenants } from './applications/Tenants';
 import { Usage } from './applications/Usage';
+import { BizenlyTab } from './applications/BizenlyTab'; // Phase 11
+import { WaapiTab } from './applications/WaapiTab'; // Phase 11
 import { VoiceAccounts } from './applications/VoiceAccounts';
 import { usePublicEndpoint } from '../public-endpoint';
 
@@ -28,7 +30,7 @@ const STATUS_TONE: Record<Application['status'], 'green' | 'amber' | 'red' | 'gr
   error: 'red',
 };
 
-type AppTab = 'overview' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'push' | 'ai' | 'webhooks' | 'deliveries' | 'usage';
+type AppTab = 'overview' | 'bizenly' | 'waapi' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'push' | 'ai' | 'webhooks' | 'deliveries' | 'usage';
 const APP_TABS: { id: AppTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'tenants', label: 'Tenants' },
@@ -351,6 +353,8 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
     );
   }
   const apiBase = endpoint.url;
+  // Phase 11: Bizenly and WAapi get their own tab after Overview.
+  const appTabs = app.kind === 'bizenly' ? [APP_TABS[0]!, { id: 'bizenly' as AppTab, label: 'Bizenly' }, ...APP_TABS.slice(1)] : app.kind === 'waapi' ? [APP_TABS[0]!, { id: 'waapi' as AppTab, label: 'WAapi' }, ...APP_TABS.slice(1)] : APP_TABS;
 
   return (
     <div className="space-y-6">
@@ -416,8 +420,13 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
         </div>
       )}
 
-      <Tabs tabs={APP_TABS} value={tab} onChange={setTab} label="Application sections" />
+      <Tabs tabs={appTabs} value={tab} onChange={setTab} label="Application sections" />
 
+      {tab === 'overview' && app.kind === 'meta_whatsapp' && (
+        <p className="card p-4 text-sm" data-testid="meta-app-link">
+          WhatsApp numbers of this application are set up under <a className="underline" href="#/whatsapp">Open WhatsApp calling</a>.
+        </p>
+      )}
       {tab === 'overview' && (
       <section className="card p-5">
         <h3 className="font-medium">API credentials</h3>
@@ -473,6 +482,8 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
       </section>
 
       )}
+      {tab === 'bizenly' && app.kind === 'bizenly' && <BizenlyTab app={app} onChanged={() => void load()} />}
+      {tab === 'waapi' && app.kind === 'waapi' && <WaapiTab app={app} />}
       {tab === 'tenants' && <Tenants app={app} />}
       {tab === 'voice' && <VoiceAccounts app={app} />}
       {tab === 'numbers' && <Numbers app={app} />}

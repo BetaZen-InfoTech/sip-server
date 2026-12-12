@@ -110,6 +110,7 @@ ACME_EMAIL_FLAG=""
 DOMAIN_ENV=/etc/betazen-sip/domain.env
 TLS_ACTIVE_HOST=""
 TURN_HOST_READY=""
+META_HOST_READY=""
 ROTATE_TURN_SECRET=0
 
 # ---------------------------------------------------------------------- output
@@ -412,7 +413,7 @@ preflight() {
 # as soon as they are installed, and nothing may stay reachable during the long build.
 STAGES=(s10_packages s15_firewall s20_users_dirs s30_master_key s40_mongodb s50_redis s60_asterisk_build s70_asterisk_config s80_nginx s85_wireguard s90_fail2ban s100_node_runtime)
 # Idempotent stages that run on every installer run (deploy/upgrade the bundled release).
-ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s150_ops)
+ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s147_meta_tls s150_ops)
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
@@ -1659,6 +1660,21 @@ EOF
   fi
 }
 
+# WhatsApp (Meta) TLS (Phase 11). The certificate for the sip-meta host is requested from the panel (WhatsApp calling, TLS), never by the
+# installer. Here an existing certificate is only re-installed for Asterisk and its host recorded again (idempotent; certbot keeps a valid one).
+s147_meta_tls() {
+  local live=/etc/letsencrypt/live/betazen-meta email
+  [ -s "$live/fullchain.pem" ] || { [ -z "$META_HOST_READY" ] || info "WhatsApp calling: the sip-meta host is ready; issue its TLS certificate from the panel (WhatsApp calling, TLS)"; return 0; }
+  [ -n "$META_HOST_READY" ] || { info "WhatsApp calling: a certificate exists, but the sip-meta host is not enabled or does not point at this server; it is left as it is"; return 0; }
+  if ! openssl x509 -in "$live/fullchain.pem" -noout -checkhost "$META_HOST_READY" 2>/dev/null | grep -q 'does match'; then
+    info "WhatsApp calling: the installed certificate does not cover $META_HOST_READY; issue it again from the panel"
+    return 0
+  fi
+  email="$ACME_EMAIL_FLAG"; [ -n "$email" ] || email="$(env_get "$DOMAIN_ENV" BETAZEN_ACME_EMAIL)"
+  if "$HELPER" meta-tls production "${email:--}" "$META_HOST_READY"; then ok "WhatsApp TLS certificate installed for Asterisk ($META_HOST_READY:5061)"
+  else warn "WhatsApp TLS certificate could not be installed for Asterisk (see above); the panel can retry"; fi
+}
+
 # ---------------------------------------------------------------------- voice media (Phase 10)
 # IVR and AI prompts: the API writes content-addressed .sln16 files to $PROMPTS_DIR and Asterisk plays them as
 # sound:bz-prompts/<xx>/<sha256> through a symlink in its sounds directory. AI audio uses External Media over
@@ -1955,7 +1971,7 @@ EOF
 # with the same DNS check as the admin panel, and serves the hostnames with it. Never fails the run:
 # while DNS is not ready the panel stays on the self-signed certificate, and every later run retries.
 s140_domain_tls() {
-  local base email out line admin="" api="" turn="" names live=/etc/letsencrypt/live/betazen-domains
+  local base email out line admin="" api="" turn="" meta="" names live=/etc/letsencrypt/live/betazen-domains
   local site=/etc/nginx/sites-available/betazen-domains h covered code
   base="$DOMAIN_FLAG"; [ -n "$base" ] || base="$(env_get "$DOMAIN_ENV" BETAZEN_DOMAIN)"
   email="$ACME_EMAIL_FLAG"; [ -n "$email" ] || email="$(env_get "$DOMAIN_ENV" BETAZEN_ACME_EMAIL)"
@@ -1976,7 +1992,7 @@ s140_domain_tls() {
       email) [ -n "$email" ] || email="${2:-}" ;;
       host)
         if [ "${5:-}" = ready ]; then
-          case "${2:-}" in sip-admin) admin="${3:-}" ;; sip-api) api="${3:-}" ;; turn) turn="${3:-}" ;; esac
+          case "${2:-}" in sip-admin) admin="${3:-}" ;; sip-api) api="${3:-}" ;; turn) turn="${3:-}" ;; sip-meta) meta="${3:-}" ;; esac
         elif [ "${2:-}" = sip-admin ] || [ "${2:-}" = sip-api ]; then
           warn "${3:-}: DNS ${4:-unknown}, not ready for a certificate yet"
         fi ;;
@@ -1984,6 +2000,7 @@ s140_domain_tls() {
     esac
   done <<<"$out"
   TURN_HOST_READY="$turn"
+  META_HOST_READY="$meta"
   if [ -z "$base" ]; then
     info "No domain configured: the admin panel uses the self-signed certificate (add --domain=example.com, or use Domains & SSL in the panel)"
     return 0
@@ -2125,6 +2142,10 @@ health() {
   if command -v age >/dev/null 2>&1 && command -v mongodump >/dev/null 2>&1; then ok "backup tools present (age, mongodump)"; else warn "backup tools missing (age or mongodump): backups report tools_missing"; fi
   # 5060 is public on purpose (SIP); it is reachable only through the firewall-sip allow rules.
   ufw status verbose | grep -q "Default: deny (incoming)" && ok "SIP 5060 reachable only through firewall-sip rules" || { fail "ufw default incoming policy is not deny"; problems=$((problems+1)); }
+  # 5061 (SIP over TLS) is public only when a WhatsApp connection exists; it is then reachable only through the firewall-meta allow rules.
+  if ss -H -tln "( sport = :5061 )" 2>/dev/null | grep -q .; then
+    ufw status | grep -q 'betazen-meta' && ok "WhatsApp SIP 5061 reachable only from Meta networks (firewall-meta rules present)" || { fail "port 5061 listens but no firewall-meta rule exists (confirm Meta's IP ranges in the panel and apply SIP)"; problems=$((problems+1)); }
+  fi
   [ "$problems" -eq 0 ] && ok "private ports bound to loopback only"
 
   # Real logins with the generated credentials. Secrets are passed through the

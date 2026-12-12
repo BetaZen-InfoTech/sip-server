@@ -168,3 +168,10 @@ By default your backend sends the push. If you prefer BetaZen to send the incomi
 | Opus transcoding | `codec_opus` is a separate binary module; WebRTC endpoints use PCMA/PCMU (Opus only passes through Opus to Opus) |
 | TURN over TLS (5349) | DNS for `turn.<domain>` (DNS only) and the certificate |
 | 1:1 NAT servers | Not supported in this release; WebRTC stays off with a warning |
+
+## WhatsApp calls (release 0.8)
+
+An incoming WhatsApp call to a connection routed to a voice account in **claim mode** uses the same ring session, push and atomic claim as
+any other incoming call; the call carries `channel: 'whatsapp'`. Meta waits only 30 to 60 seconds for the answer, so the ring window for
+WhatsApp calls is **25 seconds**: make sure the push arrives quickly and the app answers within it. Hold, mute and transfer work on this side
+of the call; Meta does not support re-INVITEs, so no media renegotiation is sent to Meta.

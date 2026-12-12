@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { OwnedSessionFields } from '../apps/contracts';
 import type { VoiceMode, VoiceSessionFields } from '../voice/contracts';
+import type { WaCallInfo } from './meta-hooks';
 
 /**
  * Call model (Phase 7): the session state machine, stored documents, validation schemas and the
@@ -255,6 +256,9 @@ export interface CallSessionDoc extends OwnedSessionFields, VoiceSessionFields {
   hangup_text: string | null;
   version: number;
   node_id: string;
+  /** Phase 11: calls over an official WhatsApp (Meta) connection. Absent for ordinary calls. */
+  channel?: 'whatsapp' | null;
+  wa?: WaCallInfo | null;
 }
 
 export interface CallEventDoc {

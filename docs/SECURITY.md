@@ -197,6 +197,18 @@ Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md]
 - **Immutability.** `ivr_versions` and `ai_agent_versions` are insert-only for the service role, so a published version cannot be changed after the fact.
 - **Known limits.** Transcripts are not encrypted at rest (Phase 12). Cost figures are estimates from owner-entered rates. A provider outage affects only the sessions that use it (fallback or handover). Not tested against real providers until the owner supplies keys.
 
+## 8f. WhatsApp calling, Meta webhooks and token binding (Phase 11)
+
+- **Meta secrets** (access token, app secret, verify token, SIP password) exist only in the SecretVault. APIs are write-only and need step-up; views carry booleans and dates. Audit details never contain values; revealing the verify token is audited.
+- **Graph client**: fixed host `graph.facebook.com`, https only, certificate verification, no redirects, size and time limits, token in the `Authorization` header, `appsecret_proof` on every request, error texts scrubbed of token-like strings, no request or response logging.
+- **Webhooks**: HMAC-SHA256 of the raw bytes with the app secret, compared in constant time before parsing; unknown hook keys and bad signatures look the same to the sender; body at most 1 MiB and 1000 updates; duplicates dropped for 8 days; facts older than 7 days ignored; messages other than call-permission replies are discarded unstored; a per-day signature-failure counter and a throttled audit entry. The relay route verifies the same signature.
+- **SIP edge**: TCP 5061 and RTP only from owner-confirmed Meta prefixes (`betazen-meta` ufw tag; the list is saved only after the owner confirms its sha256); endpoint identified by header and authenticated by digest both ways; the plain password only in the root:asterisk 0640 generated file and redacted in stored revisions; TLS 1.2+, outbound server certificate verified; the privileged helper validates every new PJSIP key and fixed certificate paths; no re-INVITE features are enabled.
+- **Calls**: inbound ownership comes from the connection, never from request bodies or the PSTN DID table; a phone-number-id header mismatch is refused; business-initiated calls need a pre-authorized request, the permission gate again at time of use, the opt-out list, the country rule, the kill switch and capacity/CPS limits; every error fails closed.
+- **Token binding**: tokens can be bound to an agency, tenant (workstation) or voice account; the binding is re-validated against the live mapping on every request; a rule table covers every route and bound tokens are refused on unknown routes; denials are audited (throttled); the event stream is filtered.
+- **QR WhatsApp sessions** have no calling capability and no unofficial protocol code; Meta routes refuse them explicitly.
+- **Privacy**: WhatsApp user numbers are stored only in permission records, requests and call sessions; the owner can delete a permission record; the request audit entry masks the number; deleting a connection deletes its permission data.
+- **Status**: IMPLEMENTED with automated tests written; not VERIFIED (no live Meta account). The security review of this phase is part of the integration run.
+
 ## 9. Tests
 
 | Area | Test file |

@@ -138,9 +138,12 @@ export interface PublicCallView {
   talkSeconds: number | null;
   endReason: EndReason | 'not_answered' | null;
   metadata: Record<string, string>;
+  /** Phase 11: `whatsapp` for calls over an official Meta WhatsApp Business Calling connection. */
+  channel: 'voice' | 'whatsapp';
+  whatsapp: { connectionId: string; phoneNumberId: string; callId: string | null } | null;
 }
 
-export function toPublicCallView(s: CallSessionDoc & OwnedSessionFields): PublicCallView {
+export function toPublicCallView(s: CallSessionDoc & OwnedSessionFields & { channel?: 'whatsapp' | null; wa?: { connection_id: string; phone_number_id: string; wacid: string | null } | null }): PublicCallView {
   const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
   return {
     id: s._id,
@@ -158,5 +161,7 @@ export function toPublicCallView(s: CallSessionDoc & OwnedSessionFields): Public
     talkSeconds: s.talk_seconds,
     endReason: s.end_reason,
     metadata: s.app_metadata ?? {},
+    channel: s.channel === 'whatsapp' ? 'whatsapp' : 'voice',
+    whatsapp: s.wa ? { connectionId: s.wa.connection_id, phoneNumberId: s.wa.phone_number_id, callId: s.wa.wacid ?? null } : null,
   };
 }

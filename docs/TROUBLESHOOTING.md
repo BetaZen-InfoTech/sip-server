@@ -83,3 +83,25 @@ Each entry: what you see, what it means, what to do. Error codes are the `error.
 | `destination_opted_out` (403) from `/v1/calls` | The number is on the opt-out list. Remove it in Compliance if that was a mistake (needs a fresh verification). |
 | A SIP phone's outbound call is refused with "opt out" | The entry has scope "all". |
 | Erasure is `partial` | A recording could not be deleted (Asterisk unreachable). The next retention run retries. |
+
+## WhatsApp calling
+
+| Symptom | Likely cause and fix |
+|---|---|
+| Connection shows BLOCKED rows | Each blocker names the fix and who acts (you, Meta, server). Run **Run checks** on the connection after fixing one. |
+| `token_invalid` | Meta rejected the token (expired, revoked, wrong app). Create a new system-user token and store it again. |
+| `permission_missing` | The token lacks `whatsapp_business_management` or `whatsapp_business_messaging`, or the app has no Advanced access yet (Meta review). |
+| `not_cloud_api` | The number is on the WhatsApp Business app, not the Cloud API. Migrate it at Meta. |
+| `can_receive_call_sip_blocked`, Meta codes 138024 / 138025 | SIP is not enabled for the number, or the app has no SIP server for it. Configure SIP at Meta, then run the checks again. |
+| Webhook verification fails at Meta | The callback URL must be the public HTTPS address with a valid certificate, and the verify token must match (reveal it again). |
+| Webhook events arrive but "rejected signatures" grows | The app secret stored here is not the secret of the Meta app that sends the events. Store the right secret. |
+| Calls to the number never arrive | Calling disabled at Meta (**Enable calling**), the number not eligible, SIP not applied, Meta IP ranges not confirmed (firewall closed), or the sip-meta hostname does not resolve to this server. WhatsApp clients can take up to 7 days to show changes. |
+| `407` repeats | Digest username or password mismatch. Use **Reset SIP password** (disables SIP for the number for a moment, then re-enables it), apply, and retry. If it persists, switch the username form (with or without `+`) and record which one Meta uses. |
+| `488` | Media negotiation failed: use SDES (default) or, if Meta requires ICE, switch the connection to DTLS. |
+| Audio stops after about 30 s, or a missing ACK | `rewrite_contact` must be `no` (it is in the generated trunk). Check the trunk was applied after any change and that nothing rewrites Meta's Record-Route. |
+| Call refused with a header mismatch | `x-wa-meta-phone-number-id` differs from the connection: two connections share a trunk, or the wrong phone number ID was entered. |
+| Incoming call ignored | The connection has no routing (`route_missing`), or the routed voice account is not active. The ring window is 25 s because Meta waits only 30 to 60 s. |
+| Business-initiated call refused (`whatsapp_permission_required`) | No valid user permission: send a permission request (1 per 24 h, 2 per 7 days per user), wait for the reply. After 4 unanswered calls Meta revokes it. |
+| `business_initiated_unavailable` | Meta does not offer business-initiated calling for numbers in the US, Canada, Egypt, Vietnam and Nigeria. |
+| `qr_session_not_supported` | The WAapi application uses a QR-linked session. Use an official Cloud API number. |
+| Bizenly token refused: `binding_mismatch`, `workstation_not_mapped` | The token is bound to another workstation, or the workstation is not in the mapping. Use the Bizenly tab's binding tester. |

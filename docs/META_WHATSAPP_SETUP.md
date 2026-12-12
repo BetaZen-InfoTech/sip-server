@@ -1,92 +1,136 @@
 # WhatsApp Business Calling (Meta) over SIP
 
-Sources: Meta developer documentation, read 2026-12-09:
+Official WhatsApp calling only. Each business number is one **connection** with its own SIP trunk, credentials, routing and call
+permissions, managed in the admin panel under **WhatsApp calling**. QR-linked WhatsApp sessions cannot use any of this
+([WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md)).
 
-- WhatsApp Cloud API → Calling: <https://developers.facebook.com/docs/whatsapp/cloud-api/calling>
-- SIP: <https://developers.facebook.com/docs/whatsapp/cloud-api/calling/sip>
-- Call settings: <https://developers.facebook.com/docs/whatsapp/cloud-api/calling/call-settings>
+## Status (release 0.8, Phase 11)
 
-Meta changes these pages. Check them again before going live; where Meta and this file disagree,
-Meta is right.
-
-## Status on this server (v0.4.0)
-
-| Part | State |
+| Part | Status |
 |---|---|
-| `sip-meta` hostname, DNS check, certificate | Ready (Domains & SSL) |
-| Application record (WABA ID, phone number ID, business number, direction) | Ready (Applications → kind *WhatsApp Business Calling*) |
-| SIP TLS listener on 5061, digest auth, SRTP/Opus media, call routing | **Not yet**: arrives with the Meta calling phase |
+| Connection model, state machine, blockers, panel wizard | IMPLEMENTED, automated tests written |
+| Graph API adapter (read checks, SIP settings, password, call permission requests) | IMPLEMENTED against Meta's documented API; **never run against a real Meta account** |
+| SIP profile (TLS 5061, digest both ways, SDES or DTLS media), trunk rendering, helper validation | IMPLEMENTED, automated tests written |
+| Inbound WhatsApp calls (routing to voice account, IVR, AI agent) | IMPLEMENTED; live call BLOCKED (needs a real number) |
+| Business-initiated calls with permission gate | IMPLEMENTED for agent-first calls; IVR/AI mode for outbound is remaining work |
+| Meta webhooks (handshake, `X-Hub-Signature-256`, dedupe, relay) | IMPLEMENTED, automated tests written |
+| Meta IP ranges (RADB), `betazen-meta` firewall tag, certificate sync | IMPLEMENTED; needs a live server run |
+| Live verification against Meta | **BLOCKED** (no Meta Business account, token or eligible number was available) |
 
-Do not enable SIP on the number at Meta until the Setup Center shows WhatsApp calling as available.
-Once SIP is enabled, Meta sends every call for the number to the SIP server, so calls fail if nothing
-answers there.
+No part is marked VERIFIED: that needs the live checks in [TESTING.md](TESTING.md). A connection is marked **tested** only after a real
+answered WhatsApp call.
+
+## Meta documentation used (read 2026-12-10)
+
+| # | Page | Used for |
+|---|---|---|
+| M1 | <https://developers.facebook.com/docs/whatsapp/cloud-api/calling> | Eligibility, countries, codecs |
+| M2 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/sip> | SIP contract, digest, headers, settings JSON |
+| M3 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/call-settings> | Calling settings, `call_permission_mode`, response |
+| M4 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/user-call-permissions> | Permission requests, limits, reply webhook |
+| M5 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/business-initiated-calls> | Error 138006/138037, terminate webhook |
+| M6 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/user-initiated-calls> | `calls` webhook fields, answer window |
+| M7 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/create-webhook-endpoint> | Verification handshake, signature, retries |
+| M8 | <https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks> | Webhook server IP ranges (RADB AS32934) |
+| M9 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/faq/> | ~22 prefixes, no REGISTER, no re-INVITE |
+| M10 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/integration-examples> | Asterisk PJSIP example |
+| M11 | <https://developers.facebook.com/documentation/business-messaging/whatsapp/support/health-status> | `can_receive_call_sip`, errors 138024/138025 |
+| M12 | <https://developers.facebook.com/docs/graph-api/changelog/versions> | Graph version v26.0 |
+| M13 | Meta phone number field documentation | Phone number fields, messaging limit field |
+
+Meta changes these pages. Where Meta and this file disagree, Meta is right. The panel's Guide tab shows the same list.
+
+### Known conflicts and unknowns (settled only by a live test)
+
+Digest username with or without `+` (inbound accepts both; outbound form is configurable); whether business-initiated INVITEs need
+DTLS/ICE/Opus instead of SDES; whether the call-permission read endpoint works while SIP is enabled (webhooks are the primary source);
+`start_call` limit 5 versus 100 (the live `limits` values are used, never a constant); permission expiry field name (both parsed);
+concurrent calls 1000 versus 5000; header-based identification (`x-wa-meta-phone-number-id`); the request URI without `;transport=tls`;
+`PJSIP_HEADER(add,...)` through ARI originate variables; certificate reload in Asterisk.
 
 ## Meta's requirements
 
-- The number is on the **Cloud API**, not the WhatsApp Business app.
-- The business has a **messaging limit of at least 2,000** unique recipients per day.
-- A Meta app in **Live** mode with `whatsapp_business_management` (Advanced access for business
-  clients) and messaging permission for the number.
-- **User-initiated calls** (a customer calls the business) work wherever the Cloud API is available.
-- **Business-initiated calls** need the user's call permission (`call_permission_mode`). They are not
-  available in the United States, Canada, Egypt, Vietnam and Nigeria.
-- Numbers can carry restrictions: `RESTRICTED_BUSINESS_INITIATED_CALLING` and
-  `RESTRICTED_USER_INITIATED_CALLING`, with an expiry.
-- WhatsApp clients can take up to 7 days to reflect calling setting changes.
+- The number is on the **Cloud API**, not the WhatsApp Business app. *Meta side.*
+- A messaging limit of at least **2,000 unique recipients per day**. *Needs Meta approval or growth.*
+- A Meta app in **Live** mode with `whatsapp_business_management` (Advanced access for business use) and `whatsapp_business_messaging`;
+  the app is subscribed to the WABA and, unless SIP webhooks are used, to the `calls` field. *Needs Meta approval.*
+- **User-initiated calls** work wherever the Cloud API is available. **Business-initiated calls** need the user's call permission and are
+  unavailable for business numbers in the United States, Canada, Egypt, Vietnam and Nigeria. The panel refuses outbound for those prefixes
+  (+1 covers the whole NANP, so Canada and the US are refused together).
+- WhatsApp clients can take up to 7 days to reflect calling setting changes. Video calls are not available.
 
-## Technical contract
+## What is automatic, what you do, what Meta decides
 
-| Item | Meta's statement |
+| Step | Who |
 |---|---|
-| Transport | **TLS is mandatory**. Default port **5061**. Meta's SIP domain is `wa.meta.vc` |
-| Certificate | Your server's certificate must be valid for the hostname you register (`sip-meta.<domain>`) |
-| mTLS | Only when Meta is the TLS client (client certificate `client.sip.fbclientcerts.com`) |
-| Auth, Meta → you | Challenge the INVITE with digest (recommended). Username = business phone number, password generated by Meta |
-| Auth, you → Meta | Meta answers `407`. Resend with `Proxy-Authorization: Digest`, username = business number, the same Meta-generated password |
-| Media | SRTP. Key exchange **DTLS** (default, recommended) or **SDES** (`srtp_key_exchange_protocol`). Your side sends the first SRTP packet |
-| Codecs | **Opus** always. Optionally `PCMA`/`PCMU` (transcoded by Meta, adds latency) |
-| Business-initiated SDP | Must offer ICE, DTLS-SRTP and Opus (WebRTC-style media) |
-| Firewall | Allow Meta's webhook IP ranges for SIP signalling **and** media (Cloud API → Webhooks → IP addresses) |
-| Webhooks | Off by default with SIP. Opt in with `webhook_delivery: ENABLED` to receive `call_created` and `terminate` (no SDP) |
+| Create the system user, token and read the app secret | You, at Meta |
+| App review, Advanced access, business verification, messaging tier | Meta |
+| DNS A record `sip-meta.<domain>` pointing to this server (no HTTP proxy) | You (or the managed DNS provider) |
+| Certificate for `sip-meta`, copy to Asterisk, TLS listener, firewall for Meta ranges | Automatic (panel buttons, step-up) |
+| SIP settings at Meta, reading and vaulting the SIP password, trunk render and apply | Automatic (panel, step-up) |
+| Webhook callback URL and verify token in the Meta App Dashboard | You (copy from the panel) |
+| First test call from a phone | You |
 
-## Enabling SIP on the number
+## The wizard (WhatsApp calling → Connect a number)
 
-```http
-POST https://graph.facebook.com/<VERSION>/<PHONE_NUMBER_ID>/settings
-{
-  "calling": {
-    "status": "ENABLED",
-    "sip": {
-      "status": "ENABLED",
-      "webhook_delivery": "ENABLED",
-      "servers": [{ "hostname": "sip-meta.<your-domain>", "port": "5061" }]
-    },
-    "srtp_key_exchange_protocol": "DTLS"
-  }
-}
+1. **Prerequisites**: read-only checklist, each item labelled Meta-side, Meta approval or this server.
+2. **Application and number**: choose an application (WhatsApp Business Calling, WAapi on the official Cloud API, or Bizenly with a
+   workstation tenant), enter WABA ID, phone number ID, business number (E.164), Meta app ID, direction. QR WAapi applications are listed
+   but cannot be selected.
+3. **Credentials** (step-up): access token and app secret. Write-only; the panel shows only "set on <date>".
+4. **Verify with Meta**: reads the phone number, WABA, health status and SIP settings; compares them with your input. Changes nothing.
+5. **Webhook**: callback URL `https://<api host>/v1/integrations/meta/webhook/<private key>` and the verify token (reveal needs step-up and
+   is audited). In the Meta App Dashboard (WhatsApp → Configuration) paste both, verify, and subscribe to `calls` and `messages`.
+   If another backend already owns the app's callback, it forwards the raw body and signature to
+   `POST /v1/integrations/meta/webhook-relay` (see [API_DOCUMENTATION.md](API_DOCUMENTATION.md)).
+6. **Network and TLS**: sip-meta hostname state, Meta IP ranges (fetch, review the diff, confirm), install the TLS certificate (job log).
+7. **SIP at Meta** (step-up): shows the exact JSON (no secrets), then configures Meta, vaults the password, enables the trunk. Then apply
+   the SIP configuration (confirmation dialog, job log). If the number already has another SIP server, replacing it needs a typed
+   confirmation (the phone number ID).
+8. **Routing**: voice account (SIP or claim mode), published IVR flow or published AI voice agent.
+9. **Enable calling** (step-up): sets calling to ENABLED last.
+10. **Test**: call the business number from WhatsApp; the page updates until the state becomes `tested`.
+11. **Activate** (step-up), and optionally allow business-initiated calls.
+
+The SIP settings sent to Meta (no `calling.status`, so calling is untouched until step 9):
+
+```json
+{ "sip": { "status": "ENABLED", "webhook_delivery": "ENABLED", "servers": [ { "hostname": "sip-meta.<domain>", "port": "5061" } ] },
+  "srtp_key_exchange_protocol": "SDES", "audio": { "additional_codecs": ["PCMA", "PCMU"] } }
 ```
 
-A number has one SIP server. To remove it, send `"servers": []`. Setting `status: DISABLED` keeps the
-server entry.
+SDES is the default because Meta's own Asterisk example uses it and it needs no ICE. Switch a connection to DTLS if Meta answers `488`.
+Opus is offered only when the Asterisk Opus module is present (the check `opus` reports it); PCMA/PCMU are transcoded by Meta.
 
-Reading the SIP password (do this from the server once the Meta phase exists, and store the result in
-the vault, never in a file):
+## Connection states and blockers
 
-```http
-GET https://graph.facebook.com/<VERSION>/<PHONE_NUMBER_ID>/settings?include_sip_credentials=true
-→ calling.sip.servers[0].sip_user_password
-```
+`pending` (credentials missing or unverified) → `verified` (Graph reads match your input) → `configured` (SIP settings written, password
+vaulted, trunk applied) → `tested` (a real answered Meta call) → `active` (owner, step-up). `error` keeps the last good state;
+`disabled` removes the trunk from service.
 
-## What to prepare now
+Blockers are shown as **BLOCKED** with a fix and who must act (you, Meta, server/network):
+`credentials_missing`, `app_secret_missing`, `token_invalid`, `permission_missing`, `number_mismatch`, `waba_mismatch`, `not_cloud_api`,
+`sip_host_missing`, `api_host_missing`, `tls_not_ready`, `meta_ip_ranges_missing`, `runtime_direct_mode`, `sip_settings_missing`,
+`sip_password_missing`, `sip_server_owned_by_other_app`, `sip_apply_pending`, `calling_disabled_at_meta`, `can_receive_call_sip_blocked`,
+and the warnings `webhook_not_verified`, `route_missing`.
 
-1. In Domains & SSL, enable the `sip-meta` role, create its A record, verify it and include it in the
-   certificate.
-2. Register the application with the WABA ID, phone number ID, business number (E.164) and the
-   direction you intend to use.
-3. Collect from Meta: an app in Live mode with the permissions above, and a confirmed messaging limit
-   tier.
-4. Owner inputs still needed for this phase: the Meta app ID, a system-user access token (it will be
-   stored encrypted) and the countries you will call.
+## Call permissions (business-initiated calls)
 
-QR-linked WhatsApp sessions (WAapi QR mode) cannot use any of this. See
-[WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md).
+A business may call a user only with permission: an interactive `call_permission_request` message inside the 24-hour service window, or a
+template with a `call_permission_request` component outside it. Limits: 1 request per 24 hours and 2 per 7 days per user (reset by any
+connected call). Temporary permission lasts 7 days; Meta sends no event on expiry, so it is treated as expired locally. Two unanswered calls
+in a row show the user a reconsider message; four revoke the permission, and this server marks it revoked. Permissions arrive from signed
+webhooks; before every business-initiated call the gate runs again (connection active, outbound enabled, country, opt-out, permission,
+Meta limits). Any error fails closed. The Permissions tab lists records, deletes them (privacy) and sends a test request.
+
+## Network
+
+Meta connects to TCP **5061** (TLS) and sends RTP from Meta's address ranges (AS32934, about 22 IPv4 prefixes). The panel fetches them from
+RADB, merges them (at most 64), and saves them **only after you confirm** the exact list. They feed the `betazen-meta` firewall tag
+(5061/tcp and the RTP range) and the fallback "identify by IP" mode. Ranges change from time to time: fetch again periodically (the
+checks warn when the confirmed list is older than 30 days).
+
+## Related
+
+[BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md), [WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md), [SECURITY.md](SECURITY.md) section 8f,
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) (WhatsApp calling), [TESTING.md](TESTING.md) (live checks).

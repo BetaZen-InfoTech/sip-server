@@ -38,6 +38,7 @@ import {
 import { JOIN_TOKEN_RE } from '../rtc/contracts';
 import type { RingCoordinator, RingPolicySnapshot } from '../rtc/ring-model';
 import type { RecordingService } from './recording.service';
+import type { MetaCallHooks } from './meta-hooks'; // Phase 11
 import type { DidDoc, EndpointDoc, TrunkDoc } from './sip.service';
 import { E164_RE, formatNumber } from './sip-model';
 // Phase 10
@@ -155,6 +156,8 @@ export class CallRuntime extends EventEmitter {
   private recoveredSids: string[] = [];
   /** Phase 12: the do-not-call list. Without it nothing is refused on that ground. */
   private optOut: OptOutChecker | undefined;
+  /** Phase 11: WhatsApp (Meta) calls. Without it no trunk is a WhatsApp trunk. */
+  private meta: MetaCallHooks | undefined;
   private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
 
   constructor(
@@ -179,7 +182,8 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Connects the Phase 8 event router and the ownership resolver (called once while the application context is built). */
-  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver; ring?: RingCoordinator; voice?: VoiceController; optOut?: OptOutChecker }): void {
+  attach(hooks: { sink?: CallEventSink; ownership?: CallOwnershipResolver; ring?: RingCoordinator; voice?: VoiceController; optOut?: OptOutChecker; meta?: MetaCallHooks }): void {
+    if (hooks.meta) this.meta = hooks.meta; // Phase 11
     if (hooks.optOut) this.optOut = hooks.optOut; // Phase 12
     if (hooks.sink) this.sink = hooks.sink;
     if (hooks.ownership) this.ownership = hooks.ownership;
@@ -573,7 +577,7 @@ export class CallRuntime extends EventEmitter {
           sid = args[1] && UUID_RE.test(args[1]) && this.sessions.has(args[1]) ? args[1] : null;
         } else if (args[0] === 'leg') {
           sid = args[1] && UUID_RE.test(args[1]) ? args[1] : null;
-        } else if (args[0] === 'ep' || args[0] === 'out' || args[0] === 'did') {
+        } else if (args[0] === 'ep' || args[0] === 'out' || args[0] === 'did' || args[0] === 'mo') {
           // The same channel entering twice is one call.
           if (this.chan.has(ch.id) || this.starting.has(ch.id)) return;
           this.starting.add(ch.id);
@@ -748,6 +752,7 @@ export class CallRuntime extends EventEmitter {
       }
       if (args[0] === 'ep') await this.startEndpointCall(sid, ch, args, ari);
       else if (args[0] === 'did') await this.startDidCall(sid, ch, args, ari); // Phase 10
+      else if (args[0] === 'mo') await this.startMetaOutbound(sid, ch, args, ari); // Phase 11
       else await this.startOutboundCall(sid, ch, args, ari);
     } finally {
       this.starting.delete(ch.id);
@@ -764,7 +769,7 @@ export class CallRuntime extends EventEmitter {
 
   /** Stamps the owning application/tenant/voice account on a session before it is inserted. A resolver failure never blocks a call. */
   private async stamp(doc: CallSessionDoc, p: { callerUsername: string | null; calleeUsername: string | null }): Promise<void> {
-    if (!this.ownership) return;
+    if (!this.ownership || doc.channel === 'whatsapp') return; // WhatsApp calls carry their owner from the connection (Phase 11)
     try {
       const own = await this.ownership.resolve({ sessionId: doc._id, direction: doc.direction, did: doc.did, ...p });
       if (own) {
@@ -813,7 +818,7 @@ export class CallRuntime extends EventEmitter {
 
   /** The call is refused before it starts: it is recorded as failed (history, audit) and the caller is hung up. */
   private async finalRefusal(sid: string, ch: AriChannel, args: string[], reason: EndReason, cause: number, extra: Partial<CallSessionDoc> = {}, why?: string): Promise<void> {
-    const direction = args[0] === 'out' ? 'outbound' : INBOUND_CTX_RE.test(ch.dialplan?.context ?? '') ? 'inbound' : 'internal';
+    const direction = args[0] === 'out' || args[0] === 'mo' ? 'outbound' : INBOUND_CTX_RE.test(ch.dialplan?.context ?? '') ? 'inbound' : 'internal';
     const doc = this.baseDoc(sid, ch, direction, extra);
     doc.state = 'failed';
     doc.ended_at = this.now();
@@ -934,6 +939,7 @@ export class CallRuntime extends EventEmitter {
     const inbound = INBOUND_CTX_RE.exec(ch.dialplan?.context ?? '');
     const extra: Partial<CallSessionDoc> = { trunk_name: inbound?.[1] ?? null, did: E164_RE.test(e164) ? e164 : null, endpoint_usernames: [], to: E164_RE.test(e164) ? e164 : '' };
     if (!inbound || !E164_RE.test(e164)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid number argument');
+    if (this.meta?.isMetaTrunk(inbound[1]!)) return this.startMetaInbound(sid, ch, args, ari, inbound[1]!, e164); // Phase 11
     const settings = await this.settings();
     const decision = this.voice
       ? await this.voice.route({ sessionId: sid, trunk: inbound[1]!, exten: e164, endpointUsername: null, callerNumber: ch.caller?.number ?? '' }).catch((err) => {
@@ -951,6 +957,138 @@ export class CallRuntime extends EventEmitter {
     } finally {
       this.reserved.delete(sid);
     }
+  }
+
+  // ------------------------------------------------------------------------ WhatsApp (Meta), Phase 11
+
+  /** Best-effort read of a SIP header of the INVITE (null when Asterisk cannot give it). Identification itself is done by PJSIP. */
+  private async readHeader(ari: AriClient, channelId: string, header: string): Promise<string | null> {
+    try {
+      const r = await ari.request<{ value?: string }>('GET', `/channels/${seg(channelId)}/variable`, { variable: `PJSIP_HEADER(read,${header})` });
+      const v = (r.value ?? '').trim();
+      return v && v.length <= 200 ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** An inbound call on a WhatsApp trunk: the Meta module decides whose it is and where it goes. */
+  private async startMetaInbound(sid: string, ch: AriChannel, args: string[], ari: AriClient, trunk: string, e164: string): Promise<void> {
+    const extra: Partial<CallSessionDoc> = { trunk_name: trunk, did: e164, to: e164, endpoint_usernames: [], channel: 'whatsapp' };
+    const [pnid, callId] = await Promise.all([this.readHeader(ari, ch.id, 'X-WA-Meta-Phone-Number-Id'), this.readHeader(ari, ch.id, 'Call-ID')]);
+    const plan = await this.meta!.planInbound({ sessionId: sid, trunk, business: e164, caller: ch.caller?.number ?? '', pnidHeader: pnid, callId }).catch((err) => {
+      this.o.log('warn', `whatsapp routing failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    if (!plan) return this.finalRefusal(sid, ch, args, 'failed', 34, extra, 'whatsapp routing is unavailable');
+    if (!plan.ok) return this.finalRefusal(sid, ch, args, plan.reason, plan.cause, { ...extra, ...(plan.wa ? { wa: plan.wa } : {}), ...(plan.owner ? { app_id: plan.owner.appId, tenant_id: plan.owner.tenantId } : {}) }, plan.why);
+    const settings = await this.settings();
+    const trunkMax = await this.trunkMax(trunk);
+    if (this.activeTotal() >= settings.maxActiveCalls || this.activeOnTrunk(trunk) >= trunkMax) return this.finalRefusal(sid, ch, args, 'capacity', 34, extra);
+    this.reserved.set(sid, trunk);
+    try {
+      const doc = this.baseDoc(sid, ch, 'inbound', {
+        ...extra,
+        wa: plan.wa,
+        app_id: plan.owner.appId,
+        tenant_id: plan.owner.tenantId,
+        voice_account_id: plan.owner.voiceAccountId,
+        app_metadata: plan.owner.metadata,
+      });
+      const parties = { callerUsername: null, calleeUsername: null };
+      if (plan.route.kind === 'voice_account') {
+        const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username: plan.route.endpointUsername, enabled: true });
+        if (!ep) {
+          this.reserved.delete(sid);
+          return await this.finalRefusal(sid, ch, args, 'failed', 1, { ...extra, wa: plan.wa }, 'the voice account endpoint is not available');
+        }
+        doc.to = ep.extension;
+        doc.endpoint_usernames = [ep.username];
+        let policy: RingPolicySnapshot | null = null;
+        if (this.ring) {
+          try {
+            policy = await this.ring.planIncoming(doc, ep.username);
+          } catch (err) {
+            this.o.log('warn', `ring planning of ${sid} failed, dialling SIP contacts: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        if (policy) await this.beginRing(doc, ari, policy);
+        else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined, parties, stamped: true });
+      } else {
+        await this.beginManaged(doc, ari, plan.route, parties);
+      }
+    } finally {
+      this.reserved.delete(sid);
+    }
+  }
+
+  /** The employee answered the call that originateMeta placed: dial the WhatsApp user through the Meta trunk. */
+  private async startMetaOutbound(sid: string, ch: AriChannel, args: string[], ari: AriClient): Promise<void> {
+    const trunk = args[1] ?? '';
+    const dest = args[2] ?? '';
+    const extra: Partial<CallSessionDoc> = { trunk_name: TRUNK_RE.test(trunk) ? trunk : null, endpoint_usernames: [], to: dest.slice(0, 32), channel: 'whatsapp' };
+    const refuse = (reason: EndReason, cause: number, why: string, more: Partial<CallSessionDoc> = {}) => this.finalRefusal(sid, ch, args, reason, cause, { ...extra, ...more }, why);
+    if (!this.meta || !TRUNK_RE.test(trunk) || !E164_RE.test(dest) || !this.meta.isMetaTrunk(trunk)) return refuse('failed', 21, 'invalid whatsapp destination');
+    const plan = await this.meta.planOutbound({ sessionId: sid, trunk, destination: dest }).catch((err) => {
+      this.o.log('warn', `whatsapp outbound planning failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    if (!plan) return refuse('failed', 34, 'whatsapp calling is unavailable');
+    if (!plan.ok) return refuse(plan.reason, plan.cause, plan.why);
+    const settings = await this.settings();
+    if (settings.outboundBlocked) return refuse('kill_switch', 21, 'outbound calling is blocked');
+    const t = await this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunk, enabled: true });
+    if (!t) return refuse('failed', 21, 'the whatsapp trunk is not available');
+    if (this.activeTotal() >= settings.maxActiveCalls) return refuse('capacity', 34, 'maximum active calls reached');
+    if (this.activeOnTrunk(trunk) >= t.max_channels) return refuse('capacity', 34, 'trunk channel limit reached');
+    this.reserved.set(sid, trunk);
+    try {
+      if (!(await this.cpsAllowed(trunk, settings.cpsPerTrunk))) return await refuse('cps_limit', 34, 'calls per second limit reached');
+      const doc = this.baseDoc(sid, ch, 'outbound', {
+        ...extra,
+        endpoint_usernames: [plan.endpointUsername],
+        caller_id_presented: plan.callerId,
+        wa: plan.wa,
+        app_id: plan.owner.appId,
+        tenant_id: plan.owner.tenantId,
+        voice_account_id: plan.owner.voiceAccountId,
+        app_metadata: plan.owner.metadata,
+      });
+      await this.begin(doc, ari, {
+        channelEndpoint: `PJSIP/${plan.dialNumber}@trunk-${trunk}`,
+        calleeEndpoint: null,
+        calleeTrunk: trunk,
+        calleeNumber: dest,
+        timeout: 60,
+        variables: { 'CALLERID(num)': plan.callerId, 'CALLERID(name)': '' },
+        parties: { callerUsername: plan.endpointUsername, calleeUsername: null },
+        stamped: true,
+      });
+    } finally {
+      this.reserved.delete(sid);
+    }
+  }
+
+  /**
+   * Business-initiated WhatsApp call: rings the employee's endpoint first; on answer the Stasis start
+   * ('mo') dials the WhatsApp user through the connection's trunk. The id becomes the session id.
+   */
+  async originateMeta(p: { sessionId: string; endpointUsername: string; trunk: string; destination: string }): Promise<{ channelId: string; sessionId: string }> {
+    if (!UUID_RE.test(p.sessionId)) throw new CallError('validation_failed', 'invalid call id');
+    if (!TRUNK_RE.test(p.trunk) || !E164_RE.test(p.destination) || !USERNAME_RE.test(p.endpointUsername)) throw new CallError('validation_failed', 'invalid whatsapp call');
+    const ari = this.requireAri();
+    const st = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(p.endpointUsername)}`).catch((e) => {
+      if (e instanceof AriError && e.status === 404) return { state: 'offline' };
+      throw this.safeMap(e);
+    });
+    if (st.state === 'offline') throw new CallError('endpoint_offline', `${p.endpointUsername} is not registered`);
+    const channelId = `bz-o-${p.sessionId}`;
+    try {
+      await ari.request('POST', '/channels', { endpoint: `PJSIP/${p.endpointUsername}`, app: ARI_APP, appArgs: `mo,${p.trunk},${p.destination}`, channelId, timeout: 30 });
+    } catch (err) {
+      throw this.safeMap(err);
+    }
+    return { channelId, sessionId: p.sessionId };
   }
 
   private async trunkMax(name: string): Promise<number> {

@@ -3,6 +3,7 @@ import { isDuplicateKey, type Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
 import { hmacSha256Hex, randomToken, safeEqualHex } from '../security/crypto-util';
 import { DEFAULT_SCOPES, parseMapping, type AppKind, type Scope } from './catalog';
+import type { TokenBinding } from './binding'; // Phase 11 (type only)
 
 export type AppStatus = 'pending' | 'configured' | 'tested' | 'active' | 'disabled' | 'error';
 
@@ -37,6 +38,8 @@ export interface AccessTokenDoc {
   app_id: string;
   credential_id: string;
   scopes: Scope[];
+  /** Phase 11: the agency / tenant (workstation) / voice account the token is limited to; absent = the whole application. */
+  binding?: TokenBinding | null;
   expires_at: Date;
   created_at: Date;
 }
@@ -289,7 +292,14 @@ export class ApplicationService {
   }
 
   /** OAuth2 client_credentials grant. Failures are audited without revealing which part was wrong. */
-  async issueToken(clientId: string, clientSecret: string, requestedScopes: Scope[] | null, meta: RequestMeta = {}) {
+  async issueToken(
+    clientId: string,
+    clientSecret: string,
+    requestedScopes: Scope[] | null,
+    meta: RequestMeta = {},
+    /** Phase 11: resolves a requested binding once the client is authenticated; it may throw (BindingError) and then no token exists. */
+    opts: { bind?: (app: ApplicationDoc) => Promise<TokenBinding | null> } = {},
+  ) {
     const fail = async (reason: string, appId?: string): Promise<never> => {
       await this.audit.append({
         actorType: 'application',
@@ -317,6 +327,7 @@ export class ApplicationService {
     const scopes = requestedScopes ? requestedScopes.filter((s) => app.scopes.includes(s)) : app.scopes;
     if (requestedScopes && scopes.length !== requestedScopes.length) return fail('scope_not_granted', app._id);
 
+    const binding = opts.bind ? await opts.bind(app) : null;
     const token = `bzt_${randomToken(32)}`;
     const now = this.now();
     const expiresAt = new Date(now.getTime() + TOKEN_TTL_SECONDS * 1000);
@@ -326,6 +337,7 @@ export class ApplicationService {
       app_id: app._id,
       credential_id: cred._id,
       scopes,
+      ...(binding ? { binding } : {}),
       expires_at: expiresAt,
       created_at: now,
     });
@@ -343,20 +355,20 @@ export class ApplicationService {
       requestId: meta.requestId,
       targetType: 'app_credential',
       targetId: cred._id,
-      details: { scopes },
+      details: { scopes, ...(binding ? { bound: true, agencyId: binding.agencyId, tenantId: binding.tenantId, workstationId: binding.workstationId, voiceAccountId: binding.voiceAccountId } : {}) },
     });
-    return { accessToken: token, tokenType: 'Bearer' as const, expiresIn: TOKEN_TTL_SECONDS, scope: scopes.join(' ') };
+    return { accessToken: token, tokenType: 'Bearer' as const, expiresIn: TOKEN_TTL_SECONDS, scope: scopes.join(' '), binding };
   }
 
   /** Bearer token → application context. */
-  async authenticate(token: string): Promise<{ app: ApplicationDoc; scopes: Scope[]; tokenId: string }> {
+  async authenticate(token: string): Promise<{ app: ApplicationDoc; scopes: Scope[]; tokenId: string; binding: TokenBinding | null }> {
     if (!/^bzt_[A-Za-z0-9_-]{40,64}$/.test(token)) throw new AppError('invalid_token', 'invalid or expired token');
     const t = await this.tokens().findOne({ token_hash: this.hash(token) });
     if (!t || t.expires_at.getTime() <= this.now().getTime()) throw new AppError('invalid_token', 'invalid or expired token');
     const app = await this.apps().findOne({ _id: t.app_id });
     if (!app || app.status === 'disabled' || app.status === 'error') throw new AppError('invalid_token', 'invalid or expired token');
     // Activation is the owner's approval: until then a token identifies the app but grants no scopes.
-    return { app, scopes: app.status === 'active' ? t.scopes : [], tokenId: t._id };
+    return { app, scopes: app.status === 'active' ? t.scopes : [], tokenId: t._id, binding: t.binding ?? null };
   }
 
   async markTested(appId: string) {

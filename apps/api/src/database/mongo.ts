@@ -90,6 +90,14 @@ export const COLLECTIONS = [
   'opt_outs',
   'compliance_requests',
   'retention_runs',
+  // 0010: Phase 11 Meta WhatsApp calling, application profiles
+  'meta_connections',
+  'meta_call_permissions',
+  'meta_permission_requests',
+  'meta_webhook_events',
+  'meta_call_links',
+  'meta_outbound_requests',
+  'app_profiles',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

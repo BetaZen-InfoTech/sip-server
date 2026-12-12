@@ -1360,11 +1360,204 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  // ---------------------------------------------------------------- Phase 11 (WhatsApp calling, Bizenly, WAapi). Written, not run before the merge.
+
+  test('WhatsApp calling: honest BLOCKED states without Meta credentials, wizard validation, QR WAapi cannot be chosen, credentials and IP ranges need step-up, SIP page shows the Meta trunk as managed', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const stamp = String(Date.now());
+
+    // Applications to choose from: an official-number app and a QR-linked WAapi app.
+    await openPage(page, 'Applications');
+    await page.getByRole('button', { name: 'New application' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(`WA calling ${stamp}`);
+    await page.getByLabel('Kind').selectOption('meta_whatsapp');
+    await page.getByLabel('WhatsApp Business Account (WABA) ID').fill('100200300');
+    await page.getByLabel('Phone number ID').fill('400500600');
+    await page.getByLabel('Business phone number (E.164)').fill('+919800000011');
+    await page.getByLabel('Calling direction').selectOption('inbound');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.getByRole('heading', { name: `WA calling ${stamp}` })).toBeVisible();
+    await expect(page.getByTestId('meta-app-link')).toBeVisible();
+
+    await page.getByRole('button', { name: 'New application' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(`WAapi QR ${stamp}`);
+    await page.getByLabel('Kind').selectOption('waapi');
+    await page.getByLabel('WAapi account ID').fill(`qr-${stamp}`);
+    await page.getByLabel('WhatsApp connection').selectOption('qr_session');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.getByRole('heading', { name: `WAapi QR ${stamp}` })).toBeVisible();
+    await page.getByRole('tab', { name: 'WAapi' }).click();
+    await expect(page.getByTestId('waapi-qr-notice')).toContainText('cannot place or receive WhatsApp calls');
+
+    // The page: empty list, BLOCKED ranges and TLS, no fake data.
+    await openPage(page, 'WhatsApp calling');
+    await expect(page.getByRole('heading', { name: 'WhatsApp calling (Meta)', exact: true })).toBeVisible();
+    await expect(page.getByTestId('meta-connections-empty')).toBeVisible();
+    await page.getByRole('tab', { name: 'Meta IP ranges' }).click();
+    await expect(page.getByTestId('meta-ip-blocked')).toContainText('BLOCKED');
+    await page.getByRole('tab', { name: 'TLS' }).click();
+    await expect(page.getByTestId('meta-tls')).toContainText('BLOCKED');
+    await page.getByRole('tab', { name: 'Guide' }).click();
+    await expect(page.getByTestId('meta-guide')).toContainText('Meta documentation used');
+    await noOverflow(page, 'WhatsApp calling');
+
+    // Wizard: prerequisites, validation messages, QR app disabled.
+    await page.getByRole('tab', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connect a number' }).first().click();
+    await expect(page.getByTestId('meta-step-prereq')).toContainText('Meta approval');
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.getByTestId('meta-qr-note')).toContainText('QR code');
+    await expect(page.getByRole('option', { name: /WAapi QR .*not supported/ })).toBeDisabled();
+    await page.getByLabel('Application').selectOption({ label: `WA calling ${stamp} (WhatsApp Business Calling)` });
+    await page.getByLabel('WhatsApp Business Account (WABA) ID').fill('12ab');
+    await page.getByLabel('Phone number ID').fill('4005');
+    await page.getByLabel('Business phone number (E.164)').fill('9800000011');
+    await page.getByRole('button', { name: 'Create connection' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'The WABA ID is 5 to 32 digits' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'international form' })).toBeVisible();
+    await page.getByLabel('WhatsApp Business Account (WABA) ID').fill('100200300');
+    await page.getByLabel('Phone number ID').fill('400500600');
+    await page.getByLabel('Business phone number (E.164)').fill('+919800000011');
+    await page.getByLabel('Connection name').fill(`E2E number ${stamp}`);
+    await page.getByRole('button', { name: 'Create connection' }).click();
+
+    // Credentials step: nothing is stored without step-up; shape is validated first.
+    await expect(page.getByTestId('meta-step-credentials')).toContainText('BLOCKED: not set');
+    await page.getByLabel('Access token').fill('short');
+    await page.getByRole('button', { name: 'Store credentials' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'access token looks wrong' })).toBeVisible();
+    page.once('dialog', (d) => void d.accept());
+    await ageMfa();
+    await page.getByLabel('Access token').fill('EAAG-test-token-not-real');
+    await page.getByLabel('App secret').fill('0123456789abcdef0123456789abcdef');
+    await page.getByRole('button', { name: 'Store credentials' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(page.getByTestId('meta-step-credentials')).toContainText('set');
+    await expect(page.getByTestId('meta-step-credentials')).not.toContainText('EAAG-test-token-not-real');
+
+    // Verifying against the real Graph API with a fake token must fail visibly, never succeed.
+    await page.getByRole('button', { name: '4. Verify with Meta' }).click();
+    await page.getByRole('button', { name: 'Run checks with Meta' }).click();
+    await expect(page.getByTestId('meta-checks').or(page.getByRole('alert')).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('meta-step-verify')).not.toContainText('Verified with Meta');
+
+    // SIP step is BLOCKED (no hostname, TLS or ranges) and cannot be started.
+    await page.getByRole('button', { name: '7. SIP at Meta' }).click();
+    await expect(page.getByTestId('meta-sip-blocked')).toContainText('BLOCKED');
+    await expect(page.getByRole('button', { name: 'Configure SIP at Meta' })).toBeDisabled();
+    await page.getByRole('button', { name: '9. Enable calling' }).click();
+    await expect(page.getByTestId('meta-enable-blocked')).toBeVisible();
+    await page.getByRole('button', { name: '11. Activate' }).click();
+    await expect(page.getByRole('button', { name: 'Activate connection' })).toBeDisabled();
+
+    // IP ranges: a malformed manual list is refused locally; a valid one needs step-up and is then shown as confirmed.
+    await page.getByRole('button', { name: 'Close wizard' }).click();
+    await page.getByRole('tab', { name: 'Meta IP ranges' }).click();
+    await page.getByRole('button', { name: 'Enter a list manually' }).click();
+    await page.getByLabel('Networks (IPv4 CIDR, one per line or comma separated)').fill('10.0.0.0/4');
+    await page.getByRole('button', { name: 'Confirm manual list' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'prefix length of 8 to 32' })).toBeVisible();
+    page.once('dialog', (d) => void d.accept());
+    await ageMfa();
+    await page.getByLabel('Networks (IPv4 CIDR, one per line or comma separated)').fill('192.0.2.0/24');
+    await page.getByRole('button', { name: 'Confirm manual list' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(page.getByTestId('meta-ip-confirmed')).toContainText('confirmed');
+
+    // The connection list and the SIP page: the Meta trunk is listed as managed, not editable.
+    await page.getByRole('tab', { name: 'Connections' }).click();
+    await expect(page.getByTestId('meta-conn-400500600')).toContainText('Pending');
+    await page.getByRole('button', { name: `E2E number ${stamp}` }).click();
+    await expect(page.getByTestId('meta-detail')).toBeVisible();
+    await expect(page.getByTestId('meta-blockers')).toContainText('BLOCKED');
+    await page.getByRole('tab', { name: 'Permissions' }).click();
+    await expect(page.getByTestId('meta-permissions-empty')).toBeVisible();
+    await page.getByLabel("User's WhatsApp number (E.164)").fill('12345');
+    await page.getByRole('button', { name: 'Send permission request' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'international form' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Activity' }).click();
+    await expect(page.getByTestId('meta-activity-events-empty')).toBeVisible();
+    await noOverflow(page, 'WhatsApp connection detail');
+
+    await openPage(page, 'SIP');
+    await expect(page.locator('[data-testid^="trunk-managed-wa-"]').first()).toContainText('managed by its connection');
+    await expect(page.locator('[data-testid^="trunk-wa-"]').first().getByRole('button', { name: 'Edit' })).toHaveCount(0);
+    await noOverflow(page, 'SIP with a Meta trunk');
+    expect(problems).toEqual([]);
+  });
+
+  test('Bizenly tab: mapping validation, profile, binding tester; WAapi official/QR explanation', async ({ page }) => {
+    test.skip(!DISPOSABLE, 'creates data; run against the local harness or a throw-away server instance');
+    test.skip(REMOTE && !process.env.E2E_AGE_MFA_CMD, 'needs a way to age the session past the step-up window');
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    const stamp = String(Date.now());
+
+    await openPage(page, 'Applications');
+    await page.getByRole('button', { name: 'New application' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(`Bizenly p11 ${stamp}`);
+    await page.getByLabel('Bizenly application ID').fill(`bz-p11-${stamp}`);
+    await page.getByLabel('Workstation IDs (comma separated)').fill('ws-a1');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.getByRole('heading', { name: `Bizenly p11 ${stamp}` })).toBeVisible();
+    await page.getByRole('tab', { name: 'Bizenly' }).click();
+    await expect(page.getByTestId('bizenly-tab')).toBeVisible();
+    await expect(page.getByTestId('bizenly-legacy')).toContainText('ws-a1');
+
+    // Mapping editor: the same workstation twice is refused before any request; a storefront needs a mapped workstation.
+    const mapping = page.getByTestId('bizenly-mapping');
+    await mapping.getByRole('button', { name: 'Add agency' }).click();
+    await mapping.getByLabel('Agency 1 ID').fill('ag-1');
+    await mapping.getByLabel('Agency 1 workstation IDs').fill('ws-a1, ws-b1');
+    await mapping.getByRole('button', { name: 'Save mapping' }).click();
+    await expect(page.getByTestId('mapping-problems')).toContainText('appears more than once');
+    await mapping.getByRole('button', { name: 'Move into the agencies list below' }).click();
+    await mapping.getByLabel('Agency 1 ID').fill('ag-1');
+    await mapping.getByLabel('Agency 1 workstation IDs').fill('ws-b1');
+    await mapping.getByLabel('Agency 2 ID').fill('ag-1');
+    await mapping.getByRole('button', { name: 'Save mapping' }).click();
+    await expect(page.getByTestId('mapping-problems')).toContainText('listed twice');
+    await mapping.getByRole('button', { name: 'Remove agency 1' }).click();
+    await mapping.getByRole('button', { name: 'Add storefront' }).click();
+    await mapping.getByLabel('Storefront 1 hostname').fill('not a host');
+    await mapping.getByRole('button', { name: 'Save mapping' }).click();
+    await expect(page.getByTestId('mapping-problems')).toContainText('not a valid hostname');
+    await mapping.getByLabel('Storefront 1 hostname').fill('shop.example.com');
+    await mapping.getByLabel('Storefront 1 workstation').selectOption('ws-a1');
+    page.once('dialog', (d) => void d.accept());
+    await ageMfa();
+    await mapping.getByRole('button', { name: 'Save mapping' }).click();
+    await stepUpIfAsked(page, secret, true);
+    await expect(mapping.getByText('saved')).toBeVisible();
+
+    // Profile: an invalid limit is refused locally; loosening binding asks for a confirmation.
+    const profile = page.getByRole('form', { name: 'Bizenly profile' });
+    await profile.getByLabel('Voice accounts per workstation (optional)').fill('0');
+    await profile.getByRole('button', { name: 'Save profile' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'whole number from 1 to 10000' })).toBeVisible();
+
+    // Binding tester: an unmapped workstation is reported with its code; a mapped one is accepted. No token is issued.
+    const tester = page.getByRole('form', { name: 'Binding test' });
+    await tester.getByLabel('Workstation ID').fill('ws-unknown');
+    await tester.getByRole('button', { name: 'Test binding' }).click();
+    await expect(page.getByTestId('binding-error-code')).toHaveText('workstation_not_mapped');
+    await tester.getByLabel('Workstation ID').fill('ws-a1');
+    await tester.getByRole('button', { name: 'Test binding' }).click();
+    await expect(page.getByTestId('binding-result')).toContainText('Binding accepted');
+    await noOverflow(page, 'Bizenly tab');
+    expect(problems).toEqual([]);
+  });
+
   test('every page loads without an error, also straight from its address', async ({ page }) => {
     const problems = watchConsole(page);
     await page.goto('/');
     await signIn(page, secret);
-    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+    for (const name of ['Overview', 'Setup Center', 'Domains & SSL', 'SIP', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'WhatsApp calling', 'API reference', 'Integration guides', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');

@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Response } from 'express';
 import type { AppContext } from '../app-context';
 import { AppError, type ApplicationDoc } from '../apps/application.service';
+import type { BindingScope, TokenBinding } from '../apps/binding'; // Phase 11 (types)
 import type { Scope } from '../apps/catalog';
 import type { TokenBucketLimiter } from '../apps/rate-limit';
 import { ApiError, type AppRequest } from '../http/http-support';
@@ -10,7 +11,9 @@ import { APP_CONTEXT } from '../http/tokens';
 import { routeSpec } from './contract';
 
 export interface PublicRequest extends AppRequest {
-  application?: { app: ApplicationDoc; scopes: Scope[]; tokenId: string };
+  application?: { app: ApplicationDoc; scopes: Scope[]; tokenId: string; binding: TokenBinding | null };
+  /** Phase 11: the tenants (and voice account) this request may touch; tenantIds null = the whole application. Set by the guard. */
+  bindingScope?: BindingScope;
 }
 
 export const REQUIRED_SCOPE = 'betazen:required-scope';
@@ -86,6 +89,10 @@ export class AppTokenGuard implements CanActivate {
       res.setHeader('WWW-Authenticate', `Bearer realm="betazen", error="insufficient_scope", scope="${scope}"`);
       throw new ApiError(403, 'insufficient_scope', `this token lacks the ${scope} scope`);
     }
+    // Phase 11 (ADR-55): token binding and the Bizenly profile, re-validated on every request. A handler without a route id is refused for bound tokens.
+    const routeId = this.reflector.getAllAndOverride<string | undefined>(ROUTE_ID, [context.getHandler(), context.getClass()]);
+    if (routeId) await this.ctx.binding.enforce(req, routeId);
+    else if (req.application.binding) throw new ApiError(403, 'binding_not_allowed', 'a bound token cannot use this route');
     return true;
   }
 }

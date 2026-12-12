@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { AppError, type ApplicationService } from '../apps/application.service';
+import type { StreamAuth, StreamFilter } from '../apps/binding'; // Phase 11
 import type { UsageRecorder } from '../apps/contracts';
 import type { Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
@@ -49,6 +50,8 @@ interface Conn {
   ready: boolean;
   /** Why the server closed it (audit); null when the peer closed. */
   closeReason: string | null;
+  /** Phase 11: a bound token only receives the events of its tenants; null = everything of the application. */
+  filter: StreamFilter | null;
 }
 
 type Log = (level: 'info' | 'warn' | 'error', msg: string) => void;
@@ -95,6 +98,7 @@ export class EventStream {
   private server: Server | null = null;
   private upgradeListener: ((req: IncomingMessage, socket: Duplex, head: Buffer) => void) | null = null;
   private readonly conns = new Set<Conn>();
+  private bindingFilter: ((auth: StreamAuth) => Promise<StreamFilter | null>) | null = null;
   private timer: NodeJS.Timeout | null = null;
   private unsubscribe: (() => void) | null = null;
 
@@ -127,6 +131,11 @@ export class EventStream {
     const tick = Math.max(20, Math.min(this.d.options.pollMs, this.d.options.tokenRecheckMs, this.d.options.heartbeatMs));
     this.timer = setInterval(() => void this.tickAll(), tick);
     this.timer.unref();
+  }
+
+  /** Phase 11: resolves the event filter of a token binding. Without it, bound tokens are refused (fail closed). */
+  useBindingFilter(fn: (auth: StreamAuth) => Promise<StreamFilter | null>): void {
+    this.bindingFilter = fn;
   }
 
   status(): { connections: number; byApp: Record<string, number> } {
@@ -179,6 +188,12 @@ export class EventStream {
       throw err;
     }
     if (!(auth.scopes as string[]).includes(STREAM_SCOPE)) return httpError(socket, 403, 'Forbidden', 'insufficient_scope', `this token lacks the ${STREAM_SCOPE} scope`);
+    // Phase 11: a token bound to an agency, workstation or voice account only receives events of its own tenants.
+    let filter: StreamFilter | null = null;
+    if (auth.binding) {
+      if (!this.bindingFilter) return httpError(socket, 403, 'Forbidden', 'binding_not_allowed', 'a bound token cannot use the event stream');
+      filter = await this.bindingFilter({ app: auth.app, binding: auth.binding });
+    }
     const url = new URL(req.url ?? '', 'http://localhost');
     const cursorRaw = url.searchParams.get('cursor');
     if (cursorRaw !== null && !/^\d{1,15}$/.test(cursorRaw)) return httpError(socket, 400, 'Bad Request', 'validation_failed', 'cursor must be a non-negative integer');
@@ -206,7 +221,7 @@ export class EventStream {
       if (socket.destroyed || !this.wss) return release();
       const cursor = cursorRaw === null ? null : Number(cursorRaw);
       this.wss.handleUpgrade(req, socket, head, (ws) => {
-        void this.onConnection(ws, { appId, tokenId: auth.tokenId, token, expiresAt: tokenDoc?.expires_at ?? null, types, cursor });
+        void this.onConnection(ws, { appId, tokenId: auth.tokenId, token, expiresAt: tokenDoc?.expires_at ?? null, types, cursor, filter });
         release(); // the connection is registered synchronously by onConnection
       });
     } catch (err) {
@@ -227,7 +242,7 @@ export class EventStream {
     return r ? r.sequence : null;
   }
 
-  private async onConnection(ws: WebSocket, p: { appId: string; tokenId: string; token: string; expiresAt: Date | null; types: string[] | null; cursor: number | null }): Promise<void> {
+  private async onConnection(ws: WebSocket, p: { appId: string; tokenId: string; token: string; expiresAt: Date | null; types: string[] | null; cursor: number | null; filter: StreamFilter | null }): Promise<void> {
     const o = this.d.options;
     const nowMs = Date.now();
     const conn: Conn = {
@@ -249,6 +264,7 @@ export class EventStream {
       closing: false,
       ready: false,
       closeReason: null,
+      filter: p.filter,
     };
     this.conns.add(conn);
     ws.on('pong', () => (conn.lastPong = Date.now()));
@@ -322,6 +338,15 @@ export class EventStream {
           }
           c.lastSent = r.sequence; // filtered rows advance the position too
           if (!matches(c.types, r.type)) continue;
+          if (c.filter) {
+            let env: { tenantId: string | null; data: Record<string, unknown> };
+            try {
+              env = JSON.parse(r.body) as { tenantId: string | null; data: Record<string, unknown> };
+            } catch {
+              continue; // an unreadable event is never sent to a bound token
+            }
+            if (!c.filter(env)) continue;
+          }
           this.send(c, `{"type":"event","sequence":${r.sequence},"event":${r.body}}`);
           c.sent++;
           sent++;
@@ -370,7 +395,10 @@ export class EventStream {
         // Revoking a credential, disabling the application or removing the scope deletes or empties the token.
         const ok = await this.d.apps
           .authenticate(c.token)
-          .then((a) => (a.scopes as string[]).includes(STREAM_SCOPE))
+          .then(async (a) => {
+            if (a.binding && this.bindingFilter) c.filter = await this.bindingFilter({ app: a.app, binding: a.binding }); // Phase 11: mapping changes narrow the stream
+            return (a.scopes as string[]).includes(STREAM_SCOPE);
+          })
           .catch((err) => !(err instanceof AppError)); // a database error keeps the stream; the next recheck tries again
         if (!ok) {
           void this.closeConn(c, CLOSE.tokenInvalid, 'token_invalid');

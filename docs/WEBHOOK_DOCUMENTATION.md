@@ -157,3 +157,15 @@ These events are mapped from the call runtime by the AI builder and are IN PROGR
 | `summary.ready` | `summaryId`, `transcriptId`, `aiGenerated` (always true) |
 
 Call views gain `mode` (`human`, `ivr`, `ai_agent`, `translation`). An IVR call is an ordinary call: `call.incoming`, `call.answered` and `call.completed` are emitted as for any call.
+
+## Phase 11 events (WhatsApp calling)
+
+| Event | Payload |
+|---|---|
+| `whatsapp.call_permission.updated` | `connectionId`, `waId` (E.164), `status` (`permanent`, `temporary`, `rejected`, `revoked`, `expired`), `expiresAt`, `source` (`webhook`, `relay`, `meta_live`, `unanswered_limit`) |
+| `whatsapp.connection.updated` | `connectionId`, `phoneNumberId`, `state`, `blockers` |
+
+Call events of WhatsApp calls (`call.incoming`, `call.answered`, `call.completed`, `call.missed`, `call.failed`) carry two additive fields:
+`channel: 'whatsapp'` (`'voice'` otherwise) and `whatsapp: { connectionId, phoneNumberId, callId }` (the WhatsApp call id, null until Meta sends
+it). Receivers that ignore unknown fields need no change. Dedupe keys: `perm:<connectionId>:<digits>:<ms>` and `conn:<id>:<version>`.
+A workstation-bound token or webhook only sees events of its own tenants.

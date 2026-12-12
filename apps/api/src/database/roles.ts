@@ -36,6 +36,10 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   usage_ledger: ['find', 'insert'],
   // Retention run history is kept (TTL index removes old rows); the service never deletes them.
   retention_runs: ['find', 'insert', 'update'],
+  // Phase 11: webhook dedupe rows are written once and expire by TTL; permission requests hold WhatsApp user numbers, so the
+  // privacy deletion of a connection may remove them.
+  meta_webhook_events: ['find', 'insert', 'remove'],
+  meta_permission_requests: ['find', 'insert', 'update', 'remove'],
 };
 
 interface Privilege {

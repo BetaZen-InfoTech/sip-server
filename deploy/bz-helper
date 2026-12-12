@@ -21,6 +21,8 @@
 #                                                                runtime.env, (re)start or stop coturn, verify, sync the
 #                                                                ufw rules tagged "betazen-turn", restore on failure
 #   turn-status                                                  coturn state, listeners, relay range, TLS, egress rules (read-only)
+#   firewall-meta <cidr>... | -                                  Phase 11: sync the ufw rules tagged "betazen-meta" (TLS 5061 + RTP from Meta's networks)
+#   meta-tls production <email|-> <fqdn>                         Phase 11: certificate for the sip-meta host (own lineage), installed for Asterisk TLS
 #   asterisk-rollback <revision>                                 re-install a kept Asterisk revision (same validation as apply)
 #   firewall-status                                              read-only firewall summary (ops status directory)
 #   backup-configure|backup-start|backup-verify-start|backup-restore-start|backup-delete|backup-fetch|backup-index
@@ -55,7 +57,7 @@ valid_fqdn() {
   [[ "$d" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
 }
 valid_email() { [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]] && [ "${#1}" -le 254 ]; }
-cert_name() { [ "$1" = staging ] && echo betazen-domains-staging || echo betazen-domains; }
+cert_name() { if [ -n "${BZ_CERT_NAME:-}" ]; then echo "$BZ_CERT_NAME"; elif [ "$1" = staging ]; then echo betazen-domains-staging; else echo betazen-domains; fi; }
 valid_mode() { [ "$1" = staging ] || [ "$1" = production ]; }
 
 op_tls_issue() {
@@ -219,7 +221,7 @@ op_tls_status() {
 # (apps/api/src/telephony/asterisk-render.ts) emits, and only then replace the live files.
 
 # --- BEGIN content validators (extracted by the local self-test; keep free of root-only code)
-PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout "
+PJSIP_KEYS=" identify_by type protocol bind allow_reload context disallow allow auth aors callerid direct_media rtp_symmetric force_rport rewrite_contact dtmf_mode allow_subscribe trust_id_inbound send_pai max_contacts remove_existing qualify_frequency auth_type username realm password_digest transport from_domain outbound_auth from_user contact endpoint match password server_uri client_uri contact_user retry_interval forbidden_retry_interval expiration line webrtc rtp_timeout cert_file priv_key_file method verify_server verify_client ca_list_file media_use_received_transport media_encryption media_encryption_optimistic timers send_connected_line trust_connected_line match_header "
 PJSIP_TYPES=" endpoint aor auth transport identify registration "
 DIAL_APPS=" Answer Echo Hangup NoOp Dial Stasis Set GotoIf Goto Gosub Return "
 DIAL_FUNCS=" GROUP GROUP_COUNT CALLERID FILTER "
@@ -254,7 +256,17 @@ validate_pjsip() {
       if [ "$key" = bind ] && ! [[ "$val" =~ $re_bind ]]; then echo "pjsip line $n: invalid bind"; return 1; fi
       if [ "$key" = webrtc ] && [ "$val" != yes ]; then echo "pjsip line $n: webrtc must be yes"; return 1; fi
       if [ "$key" = rtp_timeout ] && ! [[ "$val" =~ ^[0-9]{1,3}$ ]]; then echo "pjsip line $n: invalid rtp_timeout"; return 1; fi
-      if [ "$key" = protocol ] && [[ "$val" != udp && "$val" != tcp && "$val" != ws ]]; then echo "pjsip line $n: protocol must be udp, tcp or ws"; return 1; fi
+      if [ "$key" = protocol ] && [[ "$val" != udp && "$val" != tcp && "$val" != ws && "$val" != tls ]]; then echo "pjsip line $n: protocol must be udp, tcp, ws or tls"; return 1; fi
+      # Phase 11 (WhatsApp / Meta): fixed values only.
+      case "$key" in
+        cert_file) [ "$val" = /etc/asterisk/betazen-tls/fullchain.pem ] || { echo "pjsip line $n: invalid cert_file"; return 1; } ;;
+        priv_key_file) [ "$val" = /etc/asterisk/betazen-tls/privkey.pem ] || { echo "pjsip line $n: invalid priv_key_file"; return 1; } ;;
+        ca_list_file) [ "$val" = /etc/ssl/certs/ca-certificates.crt ] || { echo "pjsip line $n: invalid ca_list_file"; return 1; } ;;
+        method) [ "$val" = tlsv1_2 ] || { echo "pjsip line $n: method must be tlsv1_2"; return 1; } ;;
+        verify_server|verify_client|media_encryption_optimistic|timers|send_connected_line|trust_connected_line|media_use_received_transport) [[ "$val" == yes || "$val" == no ]] || { echo "pjsip line $n: $key must be yes or no"; return 1; } ;;
+        media_encryption) [ "$val" = sdes ] || { echo "pjsip line $n: media_encryption must be sdes"; return 1; } ;;
+        match_header) [[ "$val" =~ ^x-wa-meta-phone-number-id:\ [0-9]{5,32}$ ]] || { echo "pjsip line $n: invalid match_header"; return 1; } ;;
+      esac
     else
       echo "pjsip line $n: not an allowed construct"; return 1
     fi
@@ -271,8 +283,8 @@ validate_dialplan() {
   local re_dial='^PJSIP/[A-Za-z0-9_.+@:${}-]+,[0-9]+$'
   local re_set='^(GROUP\(bztrunk\)=\$\{ARG1\}|BZ_DEST=\$\{FILTER\(\+0123456789,[-A-Za-z0-9_+:${}]+\)\}|CALLERID\((num|name)\)=[0-9+]*)$'
   local re_gotoif='^(\$\[\$\{GROUP_COUNT\(\$\{ARG1\}@bztrunk\)\} > \$\{ARG2\}\]\?full|\$\["\$\{BZ_DEST:0:3\}" != "\+91"\]\?reject)$' re_gotoif_stasis='^\$\["\$\{STASISSTATUS\}" = "FAILED"\]\?direct$'
-  # Stasis(bz-calls,...): only the three argument forms the renderer writes; where each may appear is checked below.
-  local re_stasis='^bz-calls,(ep,([a-z0-9][a-z0-9_.-]{2,31})|out,([a-z0-9][a-z0-9-]{1,30}),\$\{BZ_DEST\}|join)$'
+  # Stasis(bz-calls,...): only the four argument forms the renderer writes; where each may appear is checked below.
+  local re_stasis='^bz-calls,(ep,([a-z0-9][a-z0-9_.-]{2,31})|out,([a-z0-9][a-z0-9-]{1,30}),\$\{BZ_DEST\}|did,(\+[1-9][0-9]{6,14})|join)$'
   local re_goto='^bz-out-[a-z0-9_.-]+,s,1$' re_gosub='^bz-limit,s,1\([a-z0-9_.-]+,[0-9]+\)$'
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n+1))
@@ -311,6 +323,8 @@ validate_dialplan() {
           [ "$ctx" = bz-internal ] && [ "$cur_exten" = bzjoin ] || { echo "dialplan line $n: Stasis join is only allowed on extension bzjoin in bz-internal"; return 1; }
         elif [ -n "${BASH_REMATCH[2]}" ]; then
           [[ "$ctx" == bz-internal || "$ctx" == bz-in-* ]] || { echo "dialplan line $n: Stasis ep is only allowed in bz-internal and bz-in-*"; return 1; }
+        elif [ -n "${BASH_REMATCH[4]}" ]; then
+          [[ "$ctx" == bz-in-* ]] || { echo "dialplan line $n: Stasis did is only allowed in bz-in-*"; return 1; }
         else
           [ "$ctx" = "bz-out-${BASH_REMATCH[3]}" ] || { echo "dialplan line $n: Stasis out must name its own bz-out context"; return 1; }
         fi ;;
@@ -551,6 +565,90 @@ op_firewall_sip() {
   install -d -m 0700 "$AST_STAGING"
   if [ "${#want[@]}" -gt 0 ]; then printf '%s\n' "${want[@]}" > "$AST_STAGING/last-firewall.cidrs"; else : > "$AST_STAGING/last-firewall.cidrs"; fi
   chmod 0600 "$AST_STAGING/last-firewall.cidrs"
+}
+
+# ---------------------------------------------------------------------- Phase 11: WhatsApp (Meta) firewall and TLS
+# Meta reaches Asterisk on TCP 5061 (SIP over TLS) and UDP 10000-20000 (SRTP) from its own networks only.
+op_firewall_meta() {
+  [ "$#" -ge 1 ] && [ "$#" -le 64 ] || die "usage: firewall-meta <cidr>... | -"
+  local c want=()
+  if [ "$1" = - ]; then
+    [ "$#" -eq 1 ] || die "'-' must be the only argument"
+  else
+    for c in "$@"; do
+      valid_cidr "$c" || die "invalid network: $c"
+      want+=("${c%/32}")
+    done
+  fi
+  command -v ufw >/dev/null || die "ufw is not installed: WhatsApp firewall rules were NOT applied"
+  local ufw_state; ufw_state="$(ufw status)"
+  grep -q '^Status: active' <<<"$ufw_state" || die "ufw is inactive: WhatsApp firewall rules were NOT applied (enable the firewall first)"
+  local specs=("5061/tcp" "10000:20000/udp") line num spec src key tag=betazen-meta
+  declare -A have=() keep=()
+  local -a del=()
+  local re='^\[ *([0-9]+)\][[:space:]]+([^[:space:]]+)[[:space:]]+ALLOW IN[[:space:]]+([^[:space:]]+)[[:space:]]+#[[:space:]]*'"$tag"'[[:space:]]*$'
+  for c in "${want[@]}"; do for spec in "${specs[@]}"; do keep["$spec|$c"]=1; done; done
+  while IFS= read -r line; do
+    [[ "$line" =~ $re ]] || continue
+    num="${BASH_REMATCH[1]}"; spec="${BASH_REMATCH[2]}"; src="${BASH_REMATCH[3]%/32}"; key="$spec|$src"
+    if [ -n "${keep[$key]:-}" ] && [ -z "${have[$key]:-}" ]; then have["$key"]=1; else del+=("$num"); fi
+  done < <(ufw status numbered)
+  if [ "${#del[@]}" -gt 0 ]; then
+    for num in $(printf '%s\n' "${del[@]}" | sort -rn); do
+      ufw --force delete "$num" >/dev/null || die "could not delete ufw rule $num"
+    done
+  fi
+  local added=0
+  for c in "${want[@]}"; do
+    for spec in "${specs[@]}"; do
+      [ -z "${have[$spec|$c]:-}" ] || continue
+      ufw allow from "$c" to any port "${spec%/*}" proto "${spec#*/}" comment "$tag" >/dev/null || die "could not add ufw rule for $c $spec"
+      added=$((added + 1))
+    done
+  done
+  say "firewall: ${#want[@]} Meta network(s) allowed for TLS 5061 + RTP; ${#del[@]} rule(s) removed, $added added"
+}
+
+META_TLS_DIR=/etc/asterisk/betazen-tls
+META_CERT_NAME=betazen-meta
+META_HOOK=/etc/letsencrypt/renewal-hooks/deploy/betazen-meta-tls.sh
+
+meta_install_cert() { # <live dir>: copies the lineage into the directory Asterisk reads
+  local live="$1"
+  [ -s "$live/fullchain.pem" ] && [ -s "$live/privkey.pem" ] || return 1
+  install -d -m 0750 -o root -g asterisk "$META_TLS_DIR" || return 1
+  install -m 0644 -o root -g asterisk "$live/fullchain.pem" "$META_TLS_DIR/fullchain.pem.new" || return 1
+  install -m 0640 -o root -g asterisk "$live/privkey.pem" "$META_TLS_DIR/privkey.pem.new" || return 1
+  mv -f "$META_TLS_DIR/fullchain.pem.new" "$META_TLS_DIR/fullchain.pem" && mv -f "$META_TLS_DIR/privkey.pem.new" "$META_TLS_DIR/privkey.pem"
+}
+
+op_meta_tls() {
+  [ "$#" -eq 3 ] || die "usage: meta-tls production <email|-> <fqdn>"
+  [ "$1" = production ] || die "WhatsApp needs a publicly trusted certificate: only production is supported"
+  valid_fqdn "$3" || die "invalid hostname"
+  [ -f "$RUNTIME_ENV" ] || die "$RUNTIME_ENV missing: re-run the installer"
+  getent group asterisk >/dev/null || die "the asterisk group does not exist: re-run the installer"
+  # A separate certbot lineage: the admin/API certificate is never touched.
+  BZ_CERT_NAME="$META_CERT_NAME" op_tls_issue production "$2" "$3"
+  local live="$LE_LIVE/$META_CERT_NAME"
+  meta_install_cert "$live" || die "the certificate could not be installed for Asterisk"
+  # Renewal: certbot runs this hook after every successful renewal of this lineage.
+  install -d -m 0755 "$(dirname "$META_HOOK")"
+  cat > "$META_HOOK" <<'HOOK'
+#!/bin/sh
+# Managed by BetaZen SIP Controller (bz-helper meta-tls): re-installs the sip-meta certificate for Asterisk.
+[ "${RENEWED_LINEAGE:-}" = /etc/letsencrypt/live/betazen-meta ] || exit 0
+set -e
+install -d -m 0750 -o root -g asterisk /etc/asterisk/betazen-tls
+install -m 0644 -o root -g asterisk "$RENEWED_LINEAGE/fullchain.pem" /etc/asterisk/betazen-tls/fullchain.pem.new
+install -m 0640 -o root -g asterisk "$RENEWED_LINEAGE/privkey.pem" /etc/asterisk/betazen-tls/privkey.pem.new
+mv -f /etc/asterisk/betazen-tls/fullchain.pem.new /etc/asterisk/betazen-tls/fullchain.pem
+mv -f /etc/asterisk/betazen-tls/privkey.pem.new /etc/asterisk/betazen-tls/privkey.pem
+asterisk -rx "module reload res_pjsip.so" >/dev/null 2>&1 || true
+HOOK
+  chmod 0755 "$META_HOOK"
+  renv_set META_SIP_TLS_HOST "$3"
+  say "WhatsApp TLS certificate installed for $3 (Asterisk reads it on the next SIP apply or restart)"
 }
 
 # ---------------------------------------------------------------------- Phase 12: backups, restore, updates (ADR-47..47)
@@ -1629,13 +1727,15 @@ op_firewall_status() {
   def="$(sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' <<<"$verbose" | head -1)"
   rules="$(ufw status numbered | sed -n "s/^\[ *[0-9]*\] *//p" | grep -F "$FW_TAG" | head -64 || true)"
   tag_count="$(printf '%s\n' "$rules" | grep -c . || true)"
+  local meta_count; meta_count="$(ufw status numbered | grep -cF 'betazen-meta' || true)"
   install -d -m 0750 "$OPS_DIR"; [ "$(id -u)" -ne 0 ] || chown "root:$BZ_GROUP" "$OPS_DIR"
   local tmp; tmp="$(mktemp "$OPS_DIR/.tmp.XXXXXX")"
-  jq -nc --argjson a "$active" --arg d "$def" --argjson n "${tag_count:-0}" --arg at "$(now_utc)" --arg r "$rules" \
-    '{at: $at, active: $a, defaultIncoming: (if $d == "" then null else $d end), sipRules: $n, rules: ($r | split("\n") | map(select(length > 0)))}' > "$tmp"
+  jq -nc --argjson a "$active" --arg d "$def" --argjson n "${tag_count:-0}" --argjson m "${meta_count:-0}" --arg at "$(now_utc)" --arg r "$rules" \
+    '{at: $at, active: $a, defaultIncoming: (if $d == "" then null else $d end), sipRules: $n, metaRules: $m, rules: ($r | split("\n") | map(select(length > 0)))}' > "$tmp"
   own_ops "$tmp"; mv -f "$tmp" "$OPS_DIR/firewall.json"
   say "$verbose" | head -n 12
   say "firewall: active=$active default incoming=${def:-unknown}; $tag_count rule(s) tagged $FW_TAG"
+  say "[meta] ${meta_count:-0} rule(s) tagged betazen-meta (WhatsApp TLS 5061 + RTP)"
 }
 
 # ---------------------------------------------------------------------- coturn (WebRTC relay, ADR-30/31)
@@ -1970,6 +2070,8 @@ case "$op" in
   asterisk-apply) op_asterisk_apply "$@" ;;
   asterisk-status) op_asterisk_status "$@" ;;
   firewall-sip) op_firewall_sip "$@" ;;
+  firewall-meta) op_firewall_meta "$@" ;;
+  meta-tls) op_meta_tls "$@" ;;
   turn-apply) op_turn_apply "$@" ;;
   turn-status) op_turn_status "$@" ;;
   backup-configure) op_backup_configure "$@" ;;

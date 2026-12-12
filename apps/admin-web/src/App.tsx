@@ -28,6 +28,7 @@ import { Translation } from './pages/Translation';
 import { Updates } from './pages/Updates';
 import { StepUpProvider } from './StepUp';
 import { WebRtc } from './pages/WebRtc';
+import { WhatsApp } from './pages/WhatsApp'; // Phase 11
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
 
 const PAGES = [
@@ -50,6 +51,7 @@ const PAGES = [
   { id: 'compliance', label: 'Compliance' },
   { id: 'applications', label: 'Applications' },
   { id: 'webrtc', label: 'WebRTC & Devices' },
+  { id: 'whatsapp', label: 'WhatsApp calling' }, // Phase 11
   { id: 'api', label: 'API reference' },
   { id: 'guides', label: 'Integration guides' },
   { id: 'jobs', label: 'Jobs' },
@@ -221,6 +223,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'compliance' && <Compliance />}
           {page === 'applications' && <Applications />}
           {page === 'webrtc' && <WebRtc />}
+          {page === 'whatsapp' && <WhatsApp />}
           {page === 'api' && <ApiReference />}
           {page === 'guides' && <Guides />}
           {page === 'jobs' && <Jobs />}

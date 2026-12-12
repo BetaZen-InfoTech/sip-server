@@ -36,7 +36,7 @@ export interface Harness {
   connect(c: { a: string; sid: string; b: string }): Promise<void>;
 }
 
-export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<string, unknown>; recordings?: Record<string, unknown> } = {}): Promise<Harness> {
+export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<string, unknown>; recordings?: Record<string, unknown>; /** Phase 11: extra createAppContext options (e.g. { meta: { transport } }). */ appOpts?: Record<string, unknown> } = {}): Promise<Harness> {
   const db = await createTestStore();
   const stub = await AriStub.start();
   const dir = mkdtempSync(join(tmpdir(), 'bz-rt-'));
@@ -49,6 +49,7 @@ export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<
     voice: { promptsDir: join(dir, 'prompts') }, // Phase 10
     callRuntime: { backoffInitialMs: 20, backoffMaxMs: 100, healthIntervalMs: 3_600_000, replacedBackoffMs: 300, orphanMinAgeMs: 0, ...opts.callRuntime },
     recordings: { statfs: async () => ({ bavail: 100_000_000, bsize: 4096, blocks: 200_000_000 }), ...opts.recordings },
+    ...opts.appOpts,
   });
   const sip = ctx.sip;
   const trunk = (await sip.createTrunk({ name: 'jio-main', operator: 'jio', authMode: 'ip', host: '203.0.113.10', matchCidrs: ['203.0.113.0/28'], maxChannels: 10 }, OWNER)).trunk;

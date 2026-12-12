@@ -104,6 +104,17 @@ export interface BillingSummary {
   unrated: number;
 }
 
+/** A workstation of the application mapping with its tenant and storefront hostnames. */
+export interface BizenlyWorkstation {
+  workstationId: string;
+  agencyId: string | null;
+  /** Null until the tenant of the workstation exists (the owner imports it, or provisionBizenlyWorkstation creates it). */
+  tenantId: string | null;
+  tenantStatus: "active" | "disabled" | null;
+  voiceAccounts: number;
+  storefronts: string[];
+}
+
 /** A call as the application sees it (also the `data` of call webhook events). */
 export interface Call {
   id: string;
@@ -121,6 +132,13 @@ export interface Call {
   talkSeconds: number | null;
   endReason: string | null;
   metadata: Record<string, string>;
+  /** `whatsapp` for calls over an official Meta WhatsApp Business Calling connection. */
+  channel: "voice" | "whatsapp";
+  whatsapp: {
+    connectionId: string;
+    phoneNumberId: string;
+    callId: string | null;
+  } | null;
 }
 
 export interface ChannelsUsage {
@@ -183,12 +201,12 @@ export interface DidRoute {
   effective: "endpoint" | "managed" | "apply_required" | "inactive_direct_mode" | "unrouted";
 }
 
-export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out";
+export type ErrorCode = "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out" | "binding_required" | "binding_mismatch" | "binding_not_allowed" | "workstation_not_mapped" | "agency_not_mapped" | "storefront_not_mapped" | "provisioning_not_allowed" | "qr_session_not_supported" | "app_not_eligible" | "meta_not_ready" | "meta_api_error" | "whatsapp_permission_required" | "permission_request_limited" | "business_initiated_unavailable" | "opted_out";
 
 /** Every failure uses this envelope. */
 export interface ErrorEnvelope {
   error: {
-    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out";
+    code: "invalid_json" | "unauthenticated" | "invalid_token" | "insufficient_scope" | "tenant_disabled" | "tenant_not_mapped" | "outbound_not_allowed" | "destination_not_allowed" | "not_found" | "voice_account_not_ready" | "voice_account_disabled" | "call_state_changed" | "endpoint_offline" | "outbound_blocked" | "extension_range_missing" | "extension_range_exhausted" | "idempotency_in_progress" | "in_use" | "conflict" | "payload_too_large" | "validation_failed" | "idempotency_key_reused" | "mode_not_supported" | "rate_limited" | "call_rate_limited" | "concurrency_limit" | "quota_exceeded" | "runtime_unavailable" | "already_answered" | "ring_not_active" | "device_revoked" | "not_eligible" | "webrtc_unavailable" | "graph_invalid" | "draft_conflict" | "flow_not_published" | "prompt_missing" | "target_not_allowed" | "ai_disabled" | "ai_budget_exceeded" | "ai_capacity" | "mode_conflict" | "capability_not_supported" | "provider_key_missing" | "provider_not_allowed" | "compliance_ack_required" | "transcript_not_available" | "media_unavailable" | "destination_opted_out" | "binding_required" | "binding_mismatch" | "binding_not_allowed" | "workstation_not_mapped" | "agency_not_mapped" | "storefront_not_mapped" | "provisioning_not_allowed" | "qr_session_not_supported" | "app_not_eligible" | "meta_not_ready" | "meta_api_error" | "whatsapp_permission_required" | "permission_request_limited" | "business_initiated_unavailable" | "opted_out";
     message: string;
     [key: string]: unknown;
   };
@@ -272,6 +290,17 @@ export interface Me {
     mapping: Record<string, unknown>;
   };
   scopes: string[];
+  /** The agency, workstation (tenant) or voice account this token is limited to; null = the whole application. */
+  binding: {
+    agencyId: string | null;
+    workstationId: string | null;
+    tenantId: string | null;
+    voiceAccountId: string | null;
+  } | null;
+  /** Bizenly profile of the application; null for other applications. */
+  profile: {
+    requireBinding: "none" | "workstation";
+  } | null;
   limits: {
     maxVoiceAccounts: number;
     maxConcurrentCalls: number;
@@ -312,6 +341,32 @@ export interface MediaSession {
   iceServers: IceServer[];
   iceTransportPolicy: "all" | "relay";
   credentialsExpireAt: string;
+}
+
+/** A WhatsApp Business Calling connection of the application (official Meta Cloud API). The owner enters the Meta credentials; the application never sees them. */
+export interface MetaConnection {
+  id: string;
+  phoneNumberId: string;
+  wabaId: string;
+  businessNumber: string;
+  tenantId: string | null;
+  state: "pending" | "verified" | "configured" | "tested" | "active" | "error" | "disabled";
+  /** Why the connection is not (yet) usable: facts only, e.g. `credentials_missing`, `tls_not_ready`. */
+  blockers: string[];
+  callingDirection: "inbound" | "outbound" | "both";
+  outboundEnabled: boolean;
+  route: {
+    kind: "none";
+  } | {
+    kind: "voice_account";
+    voiceAccountId: string;
+  } | {
+    kind: "ivr";
+    flowId: string;
+  } | {
+    kind: "ai_agent";
+    agentId: string;
+  };
 }
 
 /** A number on the opt-out list. */
@@ -441,6 +496,10 @@ export interface VoiceAccount {
   webrtc: boolean;
   /** `sip` rings the account's SIP contacts; `claim` offers incoming calls to devices (see answerCall). */
   incomingMode: "sip" | "claim";
+  /** Bizenly agency of the tenant, copied when the account was created. */
+  agencyId: string | null;
+  /** Bizenly workstation of the tenant, copied when the account was created. */
+  workstationId: string | null;
   outbound: {
     callerId: string;
     allowedPrefixes: string[];
@@ -465,6 +524,16 @@ export interface VoiceAccountCreated {
   secretRedacted?: boolean;
 }
 
+/** Whether WhatsApp calling exists for this WAapi application. Only numbers on the official WhatsApp Business Platform (Cloud API) can call. */
+export interface WaapiStatus {
+  waapiAccountId: string;
+  connectionType: "qr_session" | "official_cloud_api";
+  whatsappCalling: "available" | "not_configured" | "not_supported_for_qr_sessions";
+  /** The MetaAppConnection of this application (same shape as getMetaConnection), or null. */
+  metaConnection: Record<string, unknown> | null;
+  notice: string;
+}
+
 /** Signalling and ICE details for a WebRTC client. The SIP password is never returned: the device holds the voice-account credential the application delivered to it. */
 export interface WebrtcSession {
   voiceAccountId: string;
@@ -480,6 +549,18 @@ export interface WebrtcSession {
   iceTransportPolicy: "all" | "relay";
   expiresAt: string;
   ttlSeconds: number;
+}
+
+/** The call permission a WhatsApp user gave to the business number, as last reported by Meta. */
+export interface WhatsAppCallPermission {
+  waId: string;
+  status: "no_permission" | "temporary" | "permanent" | "rejected" | "revoked" | "expired";
+  expiresAt: string | null;
+  source: string;
+  responseSource: string | null;
+  consecutiveUnanswered: number;
+  eventAt: string;
+  updatedAt: string;
 }
 
 export type ActiveCallsResponse = {
@@ -569,6 +650,21 @@ export type CreateWebrtcSessionRequest = {
 
 export type CreateWebrtcSessionResponse = WebrtcSession;
 
+export type CreateWhatsAppCallRequest = {
+  connectionId: string;
+  voiceAccountId: string;
+  to: string;
+  metadata?: Record<string, string>;
+};
+
+export type CreateWhatsAppCallResponse = {
+  id: string;
+  state: "originating";
+  to: string;
+  connectionId: string;
+  voiceAccountId: string;
+};
+
 export type DisableVoiceAccountRequest = Record<string, unknown>;
 
 export type DisableVoiceAccountResponse = VoiceAccount;
@@ -581,6 +677,8 @@ export type GetAiAgentResponse = AiAgentDetail;
 
 export type GetCallResponse = Call;
 
+export type GetCallPermissionResponse = WhatsAppCallPermission;
+
 export type GetCallRingResponse = RingSession;
 
 export type GetCallTranscriptResponse = AiTranscript;
@@ -588,6 +686,8 @@ export type GetCallTranscriptResponse = AiTranscript;
 export type GetDeviceResponse = Device;
 
 export type GetIvrFlowResponse = IvrFlowDetail;
+
+export type GetMetaConnectionResponse = MetaConnection;
 
 export type GetOptOutResponse = OptOutLookup;
 
@@ -615,6 +715,10 @@ export type ListAiAgentsQuery = {
 
 export type ListAiAgentsResponse = {
   items: AiAgent[];
+};
+
+export type ListBizenlyWorkstationsResponse = {
+  items: BizenlyWorkstation[];
 };
 
 export type ListCallsQuery = {
@@ -672,6 +776,10 @@ export type ListIvrFlowsResponse = {
   nextCursor: string | null;
 };
 
+export type ListMetaConnectionsResponse = {
+  items: MetaConnection[];
+};
+
 export type ListStatementsQuery = {
   cursor?: string;
   limit?: number;
@@ -696,6 +804,7 @@ export type ListVoiceAccountsQuery = {
   cursor?: string;
   limit?: number;
   tenantId?: string;
+  workstationId?: string;
   state?: "pending_apply" | "active" | "disabled";
 };
 
@@ -716,6 +825,31 @@ export type ListWebhooksResponse = {
 export type MeResponse = Me;
 
 export type OpenapiResponse = Record<string, unknown>;
+
+export type ProvisionBizenlyWorkstationResponse = {
+  tenant: {
+    id: string;
+    name: string;
+    externalRef: string;
+    agencyId: string | null;
+    status: "active" | "disabled";
+    usable: boolean;
+  };
+  created: boolean;
+};
+
+export type ProvisionMetaRequest = {
+  phoneNumberId: string;
+  wabaId: string;
+  businessNumber: string;
+  tenantId?: string;
+};
+
+export type ProvisionMetaResponse = {
+  connection: MetaConnection;
+  created: boolean;
+  ownerActionsRequired: string[];
+};
 
 export type PublishAiAgentRequest = {
   draftRev: number;
@@ -771,6 +905,44 @@ export type RejoinCallRequest = {
 
 export type RejoinCallResponse = MediaSession;
 
+export type RelayMetaWebhookRequest = {
+  connectionId: string;
+  signature: string;
+  payload: string;
+};
+
+export type RelayMetaWebhookResponse = {
+  accepted: number;
+  duplicates: number;
+};
+
+export type RequestCallPermissionRequest = {
+  to: string;
+  kind?: "interactive" | "template";
+  bodyText?: string;
+  template?: {
+    name: string;
+    language: string;
+  };
+};
+
+export type RequestCallPermissionResponse = {
+  requestId: string;
+  state: "sent";
+  metaMessageId: string | null;
+};
+
+export type ResolveBizenlyStorefrontQuery = {
+  host: string;
+};
+
+export type ResolveBizenlyStorefrontResponse = {
+  host: string;
+  agencyId: string | null;
+  workstationId: string;
+  tenantId: string | null;
+};
+
 export type RevokeDeviceRequest = Record<string, unknown>;
 
 export type RevokeDeviceResponse = Device;
@@ -797,6 +969,21 @@ export type SetDidRouteRequest = {
 };
 
 export type SetDidRouteResponse = DidRoute;
+
+export type SetMetaRouteRequest = {
+  kind: "none";
+} | {
+  kind: "voice_account";
+  voiceAccountId: string;
+} | {
+  kind: "ivr";
+  flowId: string;
+} | {
+  kind: "ai_agent";
+  agentId: string;
+};
+
+export type SetMetaRouteResponse = MetaConnection;
 
 export type StartCallAiRequest = {
   agentId: string;
@@ -837,6 +1024,11 @@ export type TokenRequest = {
   client_id?: string;
   client_secret?: string;
   scope?: string;
+  tenant_id?: string;
+  workstation_id?: string;
+  agency_id?: string;
+  voice_account_id?: string;
+  storefront_host?: string;
 };
 
 export type TokenResponse = {
@@ -844,6 +1036,12 @@ export type TokenResponse = {
   token_type: "Bearer";
   expires_in: number;
   scope: string;
+  binding: {
+    agencyId: string | null;
+    workstationId: string | null;
+    tenantId: string | null;
+    voiceAccountId: string | null;
+  } | null;
 };
 
 export type UpdateAiAgentDraftRequest = {
@@ -908,6 +1106,8 @@ export type UsageResponse = {
   totals: UsageTotals;
 };
 
+export type WaapiStatusResponse = WaapiStatus;
+
 /** Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key. */
 export const OPERATIONS = {
   activeCalls: { method: "get", path: "/v1/calls/active", scope: "calls:read", idempotent: false, status: 200 },
@@ -920,14 +1120,17 @@ export const OPERATIONS = {
   createIvrFlow: { method: "post", path: "/v1/ivr/flows", scope: "ivr:manage", idempotent: true, status: 200 },
   createVoiceAccount: { method: "post", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: true, status: 201 },
   createWebrtcSession: { method: "post", path: "/v1/webrtc/session", scope: "webrtc:session", idempotent: false, status: 200 },
+  createWhatsAppCall: { method: "post", path: "/v1/whatsapp/calls", scope: "calls:write", idempotent: true, status: 202 },
   disableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/disable", scope: "sip:endpoints", idempotent: true, status: 200 },
   enableVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/enable", scope: "sip:endpoints", idempotent: true, status: 200 },
   getAiAgent: { method: "get", path: "/v1/ai/agents/{id}", scope: "ai:manage", idempotent: false, status: 200 },
   getCall: { method: "get", path: "/v1/calls/{id}", scope: "calls:read", idempotent: false, status: 200 },
+  getCallPermission: { method: "get", path: "/v1/integrations/meta/connections/{id}/permissions/{waId}", scope: "whatsapp:permissions", idempotent: false, status: 200 },
   getCallRing: { method: "get", path: "/v1/calls/{id}/ring", scope: "calls:read", idempotent: false, status: 200 },
   getCallTranscript: { method: "get", path: "/v1/calls/{id}/transcript", scope: "transcripts:read", idempotent: false, status: 200 },
   getDevice: { method: "get", path: "/v1/devices/{id}", scope: "devices:write", idempotent: false, status: 200 },
   getIvrFlow: { method: "get", path: "/v1/ivr/flows/{id}", scope: "ivr:manage", idempotent: false, status: 200 },
+  getMetaConnection: { method: "get", path: "/v1/integrations/meta/connections/{id}", scope: "meta:provision", idempotent: false, status: 200 },
   getOptOut: { method: "get", path: "/v1/compliance/opt-outs/{number}", scope: "compliance:write", idempotent: false, status: 200 },
   getStatement: { method: "get", path: "/v1/billing/statements/{id}", scope: "billing:read", idempotent: false, status: 200 },
   getTenant: { method: "get", path: "/v1/tenants/{id}", scope: "tenants:read", idempotent: false, status: 200 },
@@ -935,26 +1138,34 @@ export const OPERATIONS = {
   hangupCall: { method: "post", path: "/v1/calls/{id}/hangup", scope: "calls:control", idempotent: true, status: 200 },
   health: { method: "get", path: "/v1/health", scope: null, idempotent: false, status: 200 },
   listAiAgents: { method: "get", path: "/v1/ai/agents", scope: "ai:manage", idempotent: false, status: 200 },
+  listBizenlyWorkstations: { method: "get", path: "/v1/bizenly/workstations", scope: "tenants:read", idempotent: false, status: 200 },
   listCalls: { method: "get", path: "/v1/calls", scope: "calls:read", idempotent: false, status: 200 },
   listDevices: { method: "get", path: "/v1/devices", scope: "devices:write", idempotent: false, status: 200 },
   listDidRoutes: { method: "get", path: "/v1/did-routes", scope: "numbers:read", idempotent: false, status: 200 },
   listDids: { method: "get", path: "/v1/dids", scope: "numbers:read", idempotent: false, status: 200 },
   listIvrFlows: { method: "get", path: "/v1/ivr/flows", scope: "ivr:manage", idempotent: false, status: 200 },
+  listMetaConnections: { method: "get", path: "/v1/integrations/meta/connections", scope: "meta:provision", idempotent: false, status: 200 },
   listStatements: { method: "get", path: "/v1/billing/statements", scope: "billing:read", idempotent: false, status: 200 },
   listTenants: { method: "get", path: "/v1/tenants", scope: "tenants:read", idempotent: false, status: 200 },
   listVoiceAccounts: { method: "get", path: "/v1/voice-accounts", scope: "sip:endpoints", idempotent: false, status: 200 },
   listWebhooks: { method: "get", path: "/v1/webhooks", scope: "webhooks:manage", idempotent: false, status: 200 },
   me: { method: "get", path: "/v1/me", scope: null, idempotent: false, status: 200 },
   openapi: { method: "get", path: "/v1/openapi.json", scope: null, idempotent: false, status: 200 },
+  provisionBizenlyWorkstation: { method: "post", path: "/v1/bizenly/workstations/{workstationId}/provision", scope: "tenants:provision", idempotent: true, status: 200 },
+  provisionMeta: { method: "post", path: "/v1/integrations/meta/connections", scope: "meta:provision", idempotent: true, status: 200 },
   publishAiAgent: { method: "post", path: "/v1/ai/agents/{id}/publish", scope: "ai:manage", idempotent: true, status: 200 },
   publishIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/publish", scope: "ivr:manage", idempotent: true, status: 200 },
   registerDevice: { method: "post", path: "/v1/devices/register", scope: "devices:write", idempotent: true, status: 200 },
   rejectCall: { method: "post", path: "/v1/calls/{id}/reject", scope: "calls:control", idempotent: true, status: 200 },
   rejoinCall: { method: "post", path: "/v1/calls/{id}/rejoin", scope: "calls:control", idempotent: false, status: 200 },
+  relayMetaWebhook: { method: "post", path: "/v1/integrations/meta/webhook-relay", scope: "meta:provision", idempotent: false, status: 200 },
+  requestCallPermission: { method: "post", path: "/v1/integrations/meta/connections/{id}/permission-requests", scope: "whatsapp:permissions", idempotent: true, status: 200 },
+  resolveBizenlyStorefront: { method: "get", path: "/v1/bizenly/storefronts/resolve", scope: "tenants:read", idempotent: false, status: 200 },
   revokeDevice: { method: "post", path: "/v1/devices/{id}/revoke", scope: "devices:write", idempotent: true, status: 200 },
   rollbackIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/rollback", scope: "ivr:manage", idempotent: true, status: 200 },
   rotateVoiceAccount: { method: "post", path: "/v1/voice-accounts/{id}/rotate", scope: "sip:endpoints", idempotent: true, status: 200 },
   setDidRoute: { method: "post", path: "/v1/did-routes", scope: "numbers:route", idempotent: true, status: 200 },
+  setMetaRoute: { method: "patch", path: "/v1/integrations/meta/connections/{id}/route", scope: "numbers:route", idempotent: false, status: 200 },
   startCallAi: { method: "post", path: "/v1/calls/{id}/ai/start", scope: "ai:control", idempotent: true, status: 200 },
   startCallTranslation: { method: "post", path: "/v1/calls/{id}/translation/start", scope: "ai:control", idempotent: true, status: 200 },
   stopCallAi: { method: "post", path: "/v1/calls/{id}/ai/stop", scope: "ai:control", idempotent: true, status: 200 },
@@ -965,4 +1176,5 @@ export const OPERATIONS = {
   updateIvrFlowDraft: { method: "patch", path: "/v1/ivr/flows/{id}/draft", scope: "ivr:manage", idempotent: false, status: 200 },
   updateVoiceAccount: { method: "patch", path: "/v1/voice-accounts/{id}", scope: "sip:endpoints", idempotent: false, status: 200 },
   usage: { method: "get", path: "/v1/usage", scope: "usage:read", idempotent: false, status: 200 },
+  waapiStatus: { method: "get", path: "/v1/waapi/status", scope: "tenants:read", idempotent: false, status: 200 },
 } as const;

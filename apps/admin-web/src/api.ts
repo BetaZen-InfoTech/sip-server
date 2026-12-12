@@ -330,11 +330,12 @@ export interface SipEndpoint {
 export interface SipTrunk {
   id: string;
   name: string;
-  operator: SipOperatorId;
-  authMode: 'ip' | 'register';
+  /** Phase 11: 'meta' trunks belong to a WhatsApp (Meta) connection and are managed there. */
+  operator: SipOperatorId | 'meta';
+  authMode: 'ip' | 'register' | 'meta';
   host: string;
   port: number;
-  transport: 'udp' | 'tcp';
+  transport: 'udp' | 'tcp' | 'tls';
   matchCidrs: string[];
   codecs: SipCodec[];
   dtmfMode: 'rfc4733' | 'inband' | 'info';

@@ -14,14 +14,17 @@ const Map<String, Map<String, Object?>> operations = {
   "createIvrFlow": {'method': "post", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "createVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': true, 'status': 201},
   "createWebrtcSession": {'method': "post", 'path': "/v1/webrtc/session", 'scope': "webrtc:session", 'idempotent': false, 'status': 200},
+  "createWhatsAppCall": {'method': "post", 'path': "/v1/whatsapp/calls", 'scope': "calls:write", 'idempotent': true, 'status': 202},
   "disableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/disable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "enableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/enable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "getAiAgent": {'method': "get", 'path': "/v1/ai/agents/{id}", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "getCall": {'method': "get", 'path': "/v1/calls/{id}", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "getCallPermission": {'method': "get", 'path': "/v1/integrations/meta/connections/{id}/permissions/{waId}", 'scope': "whatsapp:permissions", 'idempotent': false, 'status': 200},
   "getCallRing": {'method': "get", 'path': "/v1/calls/{id}/ring", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "getCallTranscript": {'method': "get", 'path': "/v1/calls/{id}/transcript", 'scope': "transcripts:read", 'idempotent': false, 'status': 200},
   "getDevice": {'method': "get", 'path': "/v1/devices/{id}", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "getIvrFlow": {'method': "get", 'path': "/v1/ivr/flows/{id}", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "getMetaConnection": {'method': "get", 'path': "/v1/integrations/meta/connections/{id}", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
   "getOptOut": {'method': "get", 'path': "/v1/compliance/opt-outs/{number}", 'scope': "compliance:write", 'idempotent': false, 'status': 200},
   "getStatement": {'method': "get", 'path': "/v1/billing/statements/{id}", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "getTenant": {'method': "get", 'path': "/v1/tenants/{id}", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
@@ -29,26 +32,34 @@ const Map<String, Map<String, Object?>> operations = {
   "hangupCall": {'method': "post", 'path': "/v1/calls/{id}/hangup", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "health": {'method': "get", 'path': "/v1/health", 'scope': null, 'idempotent': false, 'status': 200},
   "listAiAgents": {'method': "get", 'path': "/v1/ai/agents", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
+  "listBizenlyWorkstations": {'method': "get", 'path': "/v1/bizenly/workstations", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "listCalls": {'method': "get", 'path': "/v1/calls", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "listDevices": {'method': "get", 'path': "/v1/devices", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "listDidRoutes": {'method': "get", 'path': "/v1/did-routes", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "listDids": {'method': "get", 'path': "/v1/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "listIvrFlows": {'method': "get", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "listMetaConnections": {'method': "get", 'path': "/v1/integrations/meta/connections", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
   "listStatements": {'method': "get", 'path': "/v1/billing/statements", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "listTenants": {'method': "get", 'path': "/v1/tenants", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "listVoiceAccounts": {'method': "get", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "listWebhooks": {'method': "get", 'path': "/v1/webhooks", 'scope': "webhooks:manage", 'idempotent': false, 'status': 200},
   "me": {'method': "get", 'path': "/v1/me", 'scope': null, 'idempotent': false, 'status': 200},
   "openapi": {'method': "get", 'path': "/v1/openapi.json", 'scope': null, 'idempotent': false, 'status': 200},
+  "provisionBizenlyWorkstation": {'method': "post", 'path': "/v1/bizenly/workstations/{workstationId}/provision", 'scope': "tenants:provision", 'idempotent': true, 'status': 200},
+  "provisionMeta": {'method': "post", 'path': "/v1/integrations/meta/connections", 'scope': "meta:provision", 'idempotent': true, 'status': 200},
   "publishAiAgent": {'method': "post", 'path': "/v1/ai/agents/{id}/publish", 'scope': "ai:manage", 'idempotent': true, 'status': 200},
   "publishIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/publish", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "registerDevice": {'method': "post", 'path': "/v1/devices/register", 'scope': "devices:write", 'idempotent': true, 'status': 200},
   "rejectCall": {'method': "post", 'path': "/v1/calls/{id}/reject", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "rejoinCall": {'method': "post", 'path': "/v1/calls/{id}/rejoin", 'scope': "calls:control", 'idempotent': false, 'status': 200},
+  "relayMetaWebhook": {'method': "post", 'path': "/v1/integrations/meta/webhook-relay", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
+  "requestCallPermission": {'method': "post", 'path': "/v1/integrations/meta/connections/{id}/permission-requests", 'scope': "whatsapp:permissions", 'idempotent': true, 'status': 200},
+  "resolveBizenlyStorefront": {'method': "get", 'path': "/v1/bizenly/storefronts/resolve", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "revokeDevice": {'method': "post", 'path': "/v1/devices/{id}/revoke", 'scope': "devices:write", 'idempotent': true, 'status': 200},
   "rollbackIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/rollback", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "rotateVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/rotate", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "setDidRoute": {'method': "post", 'path': "/v1/did-routes", 'scope': "numbers:route", 'idempotent': true, 'status': 200},
+  "setMetaRoute": {'method': "patch", 'path': "/v1/integrations/meta/connections/{id}/route", 'scope': "numbers:route", 'idempotent': false, 'status': 200},
   "startCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/start", 'scope': "ai:control", 'idempotent': true, 'status': 200},
   "startCallTranslation": {'method': "post", 'path': "/v1/calls/{id}/translation/start", 'scope': "ai:control", 'idempotent': true, 'status': 200},
   "stopCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
@@ -59,6 +70,7 @@ const Map<String, Map<String, Object?>> operations = {
   "updateIvrFlowDraft": {'method': "patch", 'path': "/v1/ivr/flows/{id}/draft", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "updateVoiceAccount": {'method': "patch", 'path': "/v1/voice-accounts/{id}", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "usage": {'method': "get", 'path': "/v1/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "waapiStatus": {'method': "get", 'path': "/v1/waapi/status", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
 };
 
 class ActiveCallsResponse {
@@ -548,6 +560,43 @@ class BillingSummaryLinesItem {
       };
 }
 
+/// A workstation of the application mapping with its tenant and storefront hostnames.
+class BizenlyWorkstation {
+  final String workstationId;
+  final String? agencyId;
+  final String? tenantId;
+  final String? tenantStatus;
+  final int voiceAccounts;
+  final List<String> storefronts;
+
+  const BizenlyWorkstation({
+    required this.workstationId,
+    this.agencyId,
+    this.tenantId,
+    this.tenantStatus,
+    required this.voiceAccounts,
+    required this.storefronts,
+  });
+
+  factory BizenlyWorkstation.fromJson(Map<String, dynamic> json) => BizenlyWorkstation(
+        workstationId: json["workstationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        tenantStatus: json["tenantStatus"] == null ? null : json["tenantStatus"] as String,
+        voiceAccounts: (json["voiceAccounts"] as num).toInt(),
+        storefronts: (json["storefronts"] as List<dynamic>).map((e) => e as String).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        if (agencyId != null) "agencyId": agencyId!,
+        if (tenantId != null) "tenantId": tenantId!,
+        if (tenantStatus != null) "tenantStatus": tenantStatus!,
+        "voiceAccounts": voiceAccounts,
+        "storefronts": storefronts.map((e) => e).toList(),
+      };
+}
+
 /// A call as the application sees it (also the `data` of call webhook events).
 class Call {
   final String id;
@@ -565,6 +614,8 @@ class Call {
   final int? talkSeconds;
   final String? endReason;
   final Map<String, String> metadata;
+  final String channel;
+  final CallWhatsapp? whatsapp;
 
   const Call({
     required this.id,
@@ -582,6 +633,8 @@ class Call {
     this.talkSeconds,
     this.endReason,
     required this.metadata,
+    required this.channel,
+    this.whatsapp,
   });
 
   factory Call.fromJson(Map<String, dynamic> json) => Call(
@@ -600,6 +653,8 @@ class Call {
         talkSeconds: json["talkSeconds"] == null ? null : (json["talkSeconds"] as num).toInt(),
         endReason: json["endReason"] == null ? null : json["endReason"] as String,
         metadata: (json["metadata"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+        channel: json["channel"] as String,
+        whatsapp: json["whatsapp"] == null ? null : CallWhatsapp.fromJson(json["whatsapp"] as Map<String, dynamic>),
       );
 
   Map<String, dynamic> toJson() => {
@@ -618,6 +673,32 @@ class Call {
         if (talkSeconds != null) "talkSeconds": talkSeconds!,
         if (endReason != null) "endReason": endReason!,
         "metadata": metadata.map((k, v) => MapEntry(k, v)),
+        "channel": channel,
+        if (whatsapp != null) "whatsapp": whatsapp!.toJson(),
+      };
+}
+
+class CallWhatsapp {
+  final String connectionId;
+  final String phoneNumberId;
+  final String? callId;
+
+  const CallWhatsapp({
+    required this.connectionId,
+    required this.phoneNumberId,
+    this.callId,
+  });
+
+  factory CallWhatsapp.fromJson(Map<String, dynamic> json) => CallWhatsapp(
+        connectionId: json["connectionId"] as String,
+        phoneNumberId: json["phoneNumberId"] as String,
+        callId: json["callId"] == null ? null : json["callId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "connectionId": connectionId,
+        "phoneNumberId": phoneNumberId,
+        if (callId != null) "callId": callId!,
       };
 }
 
@@ -873,6 +954,66 @@ class CreateWebrtcSessionRequest {
       );
 
   Map<String, dynamic> toJson() => {
+        "voiceAccountId": voiceAccountId,
+      };
+}
+
+class CreateWhatsAppCallRequest {
+  final String connectionId;
+  final String voiceAccountId;
+  final String to;
+  final Map<String, String>? metadata;
+
+  const CreateWhatsAppCallRequest({
+    required this.connectionId,
+    required this.voiceAccountId,
+    required this.to,
+    this.metadata,
+  });
+
+  factory CreateWhatsAppCallRequest.fromJson(Map<String, dynamic> json) => CreateWhatsAppCallRequest(
+        connectionId: json["connectionId"] as String,
+        voiceAccountId: json["voiceAccountId"] as String,
+        to: json["to"] as String,
+        metadata: json["metadata"] == null ? null : (json["metadata"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "connectionId": connectionId,
+        "voiceAccountId": voiceAccountId,
+        "to": to,
+        if (metadata != null) "metadata": metadata!.map((k, v) => MapEntry(k, v)),
+      };
+}
+
+class CreateWhatsAppCallResponse {
+  final String id;
+  final String state;
+  final String to;
+  final String connectionId;
+  final String voiceAccountId;
+
+  const CreateWhatsAppCallResponse({
+    required this.id,
+    required this.state,
+    required this.to,
+    required this.connectionId,
+    required this.voiceAccountId,
+  });
+
+  factory CreateWhatsAppCallResponse.fromJson(Map<String, dynamic> json) => CreateWhatsAppCallResponse(
+        id: json["id"] as String,
+        state: json["state"] as String,
+        to: json["to"] as String,
+        connectionId: json["connectionId"] as String,
+        voiceAccountId: json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "state": state,
+        "to": to,
+        "connectionId": connectionId,
         "voiceAccountId": voiceAccountId,
       };
 }
@@ -1403,6 +1544,22 @@ class ListAiAgentsResponse {
       };
 }
 
+class ListBizenlyWorkstationsResponse {
+  final List<BizenlyWorkstation> items;
+
+  const ListBizenlyWorkstationsResponse({
+    required this.items,
+  });
+
+  factory ListBizenlyWorkstationsResponse.fromJson(Map<String, dynamic> json) => ListBizenlyWorkstationsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BizenlyWorkstation.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
 class ListCallsResponse {
   final List<Call> items;
   final String? nextCursor;
@@ -1496,6 +1653,22 @@ class ListIvrFlowsResponse {
   Map<String, dynamic> toJson() => {
         "items": items.map((e) => e.toJson()).toList(),
         if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class ListMetaConnectionsResponse {
+  final List<MetaConnection> items;
+
+  const ListMetaConnectionsResponse({
+    required this.items,
+  });
+
+  factory ListMetaConnectionsResponse.fromJson(Map<String, dynamic> json) => ListMetaConnectionsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => MetaConnection.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
       };
 }
 
@@ -1606,23 +1779,31 @@ class ListWebhooksResponseWebhooksItem {
 class Me {
   final MeApplication application;
   final List<String> scopes;
+  final MeBinding? binding;
+  final MeProfile? profile;
   final MeLimits limits;
 
   const Me({
     required this.application,
     required this.scopes,
+    this.binding,
+    this.profile,
     required this.limits,
   });
 
   factory Me.fromJson(Map<String, dynamic> json) => Me(
         application: MeApplication.fromJson(json["application"] as Map<String, dynamic>),
         scopes: (json["scopes"] as List<dynamic>).map((e) => e as String).toList(),
+        binding: json["binding"] == null ? null : MeBinding.fromJson(json["binding"] as Map<String, dynamic>),
+        profile: json["profile"] == null ? null : MeProfile.fromJson(json["profile"] as Map<String, dynamic>),
         limits: MeLimits.fromJson(json["limits"] as Map<String, dynamic>),
       );
 
   Map<String, dynamic> toJson() => {
         "application": application.toJson(),
         "scopes": scopes.map((e) => e).toList(),
+        if (binding != null) "binding": binding!.toJson(),
+        if (profile != null) "profile": profile!.toJson(),
         "limits": limits.toJson(),
       };
 }
@@ -1656,6 +1837,34 @@ class MeApplication {
         "kind": kind,
         "status": status,
         "mapping": mapping,
+      };
+}
+
+class MeBinding {
+  final String? agencyId;
+  final String? workstationId;
+  final String? tenantId;
+  final String? voiceAccountId;
+
+  const MeBinding({
+    this.agencyId,
+    this.workstationId,
+    this.tenantId,
+    this.voiceAccountId,
+  });
+
+  factory MeBinding.fromJson(Map<String, dynamic> json) => MeBinding(
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (agencyId != null) "agencyId": agencyId!,
+        if (workstationId != null) "workstationId": workstationId!,
+        if (tenantId != null) "tenantId": tenantId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
       };
 }
 
@@ -1740,6 +1949,22 @@ class MeLimitsRing {
         "directPush": directPush,
         "pushTargets": pushTargets,
         "maxDevicesPerVoiceAccount": maxDevicesPerVoiceAccount,
+      };
+}
+
+class MeProfile {
+  final String requireBinding;
+
+  const MeProfile({
+    required this.requireBinding,
+  });
+
+  factory MeProfile.fromJson(Map<String, dynamic> json) => MeProfile(
+        requireBinding: json["requireBinding"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "requireBinding": requireBinding,
       };
 }
 
@@ -1844,6 +2069,59 @@ class MediaSessionSip {
       };
 }
 
+/// A WhatsApp Business Calling connection of the application (official Meta Cloud API). The owner enters the Meta credentials; the application never sees them.
+class MetaConnection {
+  final String id;
+  final String phoneNumberId;
+  final String wabaId;
+  final String businessNumber;
+  final String? tenantId;
+  final String state;
+  final List<String> blockers;
+  final String callingDirection;
+  final bool outboundEnabled;
+  final dynamic route;
+
+  const MetaConnection({
+    required this.id,
+    required this.phoneNumberId,
+    required this.wabaId,
+    required this.businessNumber,
+    this.tenantId,
+    required this.state,
+    required this.blockers,
+    required this.callingDirection,
+    required this.outboundEnabled,
+    this.route,
+  });
+
+  factory MetaConnection.fromJson(Map<String, dynamic> json) => MetaConnection(
+        id: json["id"] as String,
+        phoneNumberId: json["phoneNumberId"] as String,
+        wabaId: json["wabaId"] as String,
+        businessNumber: json["businessNumber"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        state: json["state"] as String,
+        blockers: (json["blockers"] as List<dynamic>).map((e) => e as String).toList(),
+        callingDirection: json["callingDirection"] as String,
+        outboundEnabled: json["outboundEnabled"] as bool,
+        route: json["route"],
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "phoneNumberId": phoneNumberId,
+        "wabaId": wabaId,
+        "businessNumber": businessNumber,
+        if (tenantId != null) "tenantId": tenantId!,
+        "state": state,
+        "blockers": blockers.map((e) => e).toList(),
+        "callingDirection": callingDirection,
+        "outboundEnabled": outboundEnabled,
+        "route": route,
+      };
+}
+
 /// A number on the opt-out list.
 class OptOutEntry {
   final String number;
@@ -1891,6 +2169,114 @@ class OptOutLookup {
         "number": number,
         "optedOut": optedOut,
         if (scope != null) "scope": scope!,
+      };
+}
+
+class ProvisionBizenlyWorkstationResponse {
+  final ProvisionBizenlyWorkstationResponseTenant tenant;
+  final bool created;
+
+  const ProvisionBizenlyWorkstationResponse({
+    required this.tenant,
+    required this.created,
+  });
+
+  factory ProvisionBizenlyWorkstationResponse.fromJson(Map<String, dynamic> json) => ProvisionBizenlyWorkstationResponse(
+        tenant: ProvisionBizenlyWorkstationResponseTenant.fromJson(json["tenant"] as Map<String, dynamic>),
+        created: json["created"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "tenant": tenant.toJson(),
+        "created": created,
+      };
+}
+
+class ProvisionBizenlyWorkstationResponseTenant {
+  final String id;
+  final String name;
+  final String externalRef;
+  final String? agencyId;
+  final String status;
+  final bool usable;
+
+  const ProvisionBizenlyWorkstationResponseTenant({
+    required this.id,
+    required this.name,
+    required this.externalRef,
+    this.agencyId,
+    required this.status,
+    required this.usable,
+  });
+
+  factory ProvisionBizenlyWorkstationResponseTenant.fromJson(Map<String, dynamic> json) => ProvisionBizenlyWorkstationResponseTenant(
+        id: json["id"] as String,
+        name: json["name"] as String,
+        externalRef: json["externalRef"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        status: json["status"] as String,
+        usable: json["usable"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "name": name,
+        "externalRef": externalRef,
+        if (agencyId != null) "agencyId": agencyId!,
+        "status": status,
+        "usable": usable,
+      };
+}
+
+class ProvisionMetaRequest {
+  final String phoneNumberId;
+  final String wabaId;
+  final String businessNumber;
+  final String? tenantId;
+
+  const ProvisionMetaRequest({
+    required this.phoneNumberId,
+    required this.wabaId,
+    required this.businessNumber,
+    this.tenantId,
+  });
+
+  factory ProvisionMetaRequest.fromJson(Map<String, dynamic> json) => ProvisionMetaRequest(
+        phoneNumberId: json["phoneNumberId"] as String,
+        wabaId: json["wabaId"] as String,
+        businessNumber: json["businessNumber"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "phoneNumberId": phoneNumberId,
+        "wabaId": wabaId,
+        "businessNumber": businessNumber,
+        if (tenantId != null) "tenantId": tenantId!,
+      };
+}
+
+class ProvisionMetaResponse {
+  final MetaConnection connection;
+  final bool created;
+  final List<String> ownerActionsRequired;
+
+  const ProvisionMetaResponse({
+    required this.connection,
+    required this.created,
+    required this.ownerActionsRequired,
+  });
+
+  factory ProvisionMetaResponse.fromJson(Map<String, dynamic> json) => ProvisionMetaResponse(
+        connection: MetaConnection.fromJson(json["connection"] as Map<String, dynamic>),
+        created: json["created"] as bool,
+        ownerActionsRequired: (json["ownerActionsRequired"] as List<dynamic>).map((e) => e as String).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "connection": connection.toJson(),
+        "created": created,
+        "ownerActionsRequired": ownerActionsRequired.map((e) => e).toList(),
       };
 }
 
@@ -2043,6 +2429,150 @@ class RejoinCallRequest {
   Map<String, dynamic> toJson() => {
         "voiceAccountId": voiceAccountId,
         if (deviceId != null) "deviceId": deviceId!,
+      };
+}
+
+class RelayMetaWebhookRequest {
+  final String connectionId;
+  final String signature;
+  final String payload;
+
+  const RelayMetaWebhookRequest({
+    required this.connectionId,
+    required this.signature,
+    required this.payload,
+  });
+
+  factory RelayMetaWebhookRequest.fromJson(Map<String, dynamic> json) => RelayMetaWebhookRequest(
+        connectionId: json["connectionId"] as String,
+        signature: json["signature"] as String,
+        payload: json["payload"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "connectionId": connectionId,
+        "signature": signature,
+        "payload": payload,
+      };
+}
+
+class RelayMetaWebhookResponse {
+  final int accepted;
+  final int duplicates;
+
+  const RelayMetaWebhookResponse({
+    required this.accepted,
+    required this.duplicates,
+  });
+
+  factory RelayMetaWebhookResponse.fromJson(Map<String, dynamic> json) => RelayMetaWebhookResponse(
+        accepted: (json["accepted"] as num).toInt(),
+        duplicates: (json["duplicates"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "accepted": accepted,
+        "duplicates": duplicates,
+      };
+}
+
+class RequestCallPermissionRequest {
+  final String to;
+  final String? kind;
+  final String? bodyText;
+  final RequestCallPermissionRequestTemplate? template;
+
+  const RequestCallPermissionRequest({
+    required this.to,
+    this.kind,
+    this.bodyText,
+    this.template,
+  });
+
+  factory RequestCallPermissionRequest.fromJson(Map<String, dynamic> json) => RequestCallPermissionRequest(
+        to: json["to"] as String,
+        kind: json["kind"] == null ? null : json["kind"] as String,
+        bodyText: json["bodyText"] == null ? null : json["bodyText"] as String,
+        template: json["template"] == null ? null : RequestCallPermissionRequestTemplate.fromJson(json["template"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "to": to,
+        if (kind != null) "kind": kind!,
+        if (bodyText != null) "bodyText": bodyText!,
+        if (template != null) "template": template!.toJson(),
+      };
+}
+
+class RequestCallPermissionRequestTemplate {
+  final String name;
+  final String language;
+
+  const RequestCallPermissionRequestTemplate({
+    required this.name,
+    required this.language,
+  });
+
+  factory RequestCallPermissionRequestTemplate.fromJson(Map<String, dynamic> json) => RequestCallPermissionRequestTemplate(
+        name: json["name"] as String,
+        language: json["language"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "name": name,
+        "language": language,
+      };
+}
+
+class RequestCallPermissionResponse {
+  final String requestId;
+  final String state;
+  final String? metaMessageId;
+
+  const RequestCallPermissionResponse({
+    required this.requestId,
+    required this.state,
+    this.metaMessageId,
+  });
+
+  factory RequestCallPermissionResponse.fromJson(Map<String, dynamic> json) => RequestCallPermissionResponse(
+        requestId: json["requestId"] as String,
+        state: json["state"] as String,
+        metaMessageId: json["metaMessageId"] == null ? null : json["metaMessageId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "requestId": requestId,
+        "state": state,
+        if (metaMessageId != null) "metaMessageId": metaMessageId!,
+      };
+}
+
+class ResolveBizenlyStorefrontResponse {
+  final String host;
+  final String? agencyId;
+  final String workstationId;
+  final String? tenantId;
+
+  const ResolveBizenlyStorefrontResponse({
+    required this.host,
+    this.agencyId,
+    required this.workstationId,
+    this.tenantId,
+  });
+
+  factory ResolveBizenlyStorefrontResponse.fromJson(Map<String, dynamic> json) => ResolveBizenlyStorefrontResponse(
+        host: json["host"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        workstationId: json["workstationId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "host": host,
+        if (agencyId != null) "agencyId": agencyId!,
+        "workstationId": workstationId,
+        if (tenantId != null) "tenantId": tenantId!,
       };
 }
 
@@ -2329,12 +2859,22 @@ class TokenRequest {
   final String? clientId;
   final String? clientSecret;
   final String? scope;
+  final String? tenantId;
+  final String? workstationId;
+  final String? agencyId;
+  final String? voiceAccountId;
+  final String? storefrontHost;
 
   const TokenRequest({
     required this.grantType,
     this.clientId,
     this.clientSecret,
     this.scope,
+    this.tenantId,
+    this.workstationId,
+    this.agencyId,
+    this.voiceAccountId,
+    this.storefrontHost,
   });
 
   factory TokenRequest.fromJson(Map<String, dynamic> json) => TokenRequest(
@@ -2342,6 +2882,11 @@ class TokenRequest {
         clientId: json["client_id"] == null ? null : json["client_id"] as String,
         clientSecret: json["client_secret"] == null ? null : json["client_secret"] as String,
         scope: json["scope"] == null ? null : json["scope"] as String,
+        tenantId: json["tenant_id"] == null ? null : json["tenant_id"] as String,
+        workstationId: json["workstation_id"] == null ? null : json["workstation_id"] as String,
+        agencyId: json["agency_id"] == null ? null : json["agency_id"] as String,
+        voiceAccountId: json["voice_account_id"] == null ? null : json["voice_account_id"] as String,
+        storefrontHost: json["storefront_host"] == null ? null : json["storefront_host"] as String,
       );
 
   Map<String, dynamic> toJson() => {
@@ -2349,6 +2894,11 @@ class TokenRequest {
         if (clientId != null) "client_id": clientId!,
         if (clientSecret != null) "client_secret": clientSecret!,
         if (scope != null) "scope": scope!,
+        if (tenantId != null) "tenant_id": tenantId!,
+        if (workstationId != null) "workstation_id": workstationId!,
+        if (agencyId != null) "agency_id": agencyId!,
+        if (voiceAccountId != null) "voice_account_id": voiceAccountId!,
+        if (storefrontHost != null) "storefront_host": storefrontHost!,
       };
 }
 
@@ -2357,12 +2907,14 @@ class TokenResponse {
   final String tokenType;
   final int expiresIn;
   final String scope;
+  final TokenResponseBinding? binding;
 
   const TokenResponse({
     required this.accessToken,
     required this.tokenType,
     required this.expiresIn,
     required this.scope,
+    this.binding,
   });
 
   factory TokenResponse.fromJson(Map<String, dynamic> json) => TokenResponse(
@@ -2370,6 +2922,7 @@ class TokenResponse {
         tokenType: json["token_type"] as String,
         expiresIn: (json["expires_in"] as num).toInt(),
         scope: json["scope"] as String,
+        binding: json["binding"] == null ? null : TokenResponseBinding.fromJson(json["binding"] as Map<String, dynamic>),
       );
 
   Map<String, dynamic> toJson() => {
@@ -2377,6 +2930,35 @@ class TokenResponse {
         "token_type": tokenType,
         "expires_in": expiresIn,
         "scope": scope,
+        if (binding != null) "binding": binding!.toJson(),
+      };
+}
+
+class TokenResponseBinding {
+  final String? agencyId;
+  final String? workstationId;
+  final String? tenantId;
+  final String? voiceAccountId;
+
+  const TokenResponseBinding({
+    this.agencyId,
+    this.workstationId,
+    this.tenantId,
+    this.voiceAccountId,
+  });
+
+  factory TokenResponseBinding.fromJson(Map<String, dynamic> json) => TokenResponseBinding(
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (agencyId != null) "agencyId": agencyId!,
+        if (workstationId != null) "workstationId": workstationId!,
+        if (tenantId != null) "tenantId": tenantId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
       };
 }
 
@@ -2846,6 +3428,8 @@ class VoiceAccount {
   final VoiceAccountSip sip;
   final bool webrtc;
   final String incomingMode;
+  final String? agencyId;
+  final String? workstationId;
   final VoiceAccountOutbound? outbound;
   final String createdAt;
   final String updatedAt;
@@ -2861,6 +3445,8 @@ class VoiceAccount {
     required this.sip,
     required this.webrtc,
     required this.incomingMode,
+    this.agencyId,
+    this.workstationId,
     this.outbound,
     required this.createdAt,
     required this.updatedAt,
@@ -2877,6 +3463,8 @@ class VoiceAccount {
         sip: VoiceAccountSip.fromJson(json["sip"] as Map<String, dynamic>),
         webrtc: json["webrtc"] as bool,
         incomingMode: json["incomingMode"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
         outbound: json["outbound"] == null ? null : VoiceAccountOutbound.fromJson(json["outbound"] as Map<String, dynamic>),
         createdAt: json["createdAt"] as String,
         updatedAt: json["updatedAt"] as String,
@@ -2893,6 +3481,8 @@ class VoiceAccount {
         "sip": sip.toJson(),
         "webrtc": webrtc,
         "incomingMode": incomingMode,
+        if (agencyId != null) "agencyId": agencyId!,
+        if (workstationId != null) "workstationId": workstationId!,
         if (outbound != null) "outbound": outbound!.toJson(),
         "createdAt": createdAt,
         "updatedAt": updatedAt,
@@ -3003,6 +3593,39 @@ class VoiceAccountSip {
       };
 }
 
+/// Whether WhatsApp calling exists for this WAapi application. Only numbers on the official WhatsApp Business Platform (Cloud API) can call.
+class WaapiStatus {
+  final String waapiAccountId;
+  final String connectionType;
+  final String whatsappCalling;
+  final Map<String, dynamic>? metaConnection;
+  final String notice;
+
+  const WaapiStatus({
+    required this.waapiAccountId,
+    required this.connectionType,
+    required this.whatsappCalling,
+    this.metaConnection,
+    required this.notice,
+  });
+
+  factory WaapiStatus.fromJson(Map<String, dynamic> json) => WaapiStatus(
+        waapiAccountId: json["waapiAccountId"] as String,
+        connectionType: json["connectionType"] as String,
+        whatsappCalling: json["whatsappCalling"] as String,
+        metaConnection: json["metaConnection"] == null ? null : json["metaConnection"] as Map<String, dynamic>,
+        notice: json["notice"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "waapiAccountId": waapiAccountId,
+        "connectionType": connectionType,
+        "whatsappCalling": whatsappCalling,
+        if (metaConnection != null) "metaConnection": metaConnection!,
+        "notice": notice,
+      };
+}
+
 /// Signalling and ICE details for a WebRTC client. The SIP password is never returned: the device holds the voice-account credential the application delivered to it.
 class WebrtcSession {
   final String voiceAccountId;
@@ -3069,5 +3692,50 @@ class WebrtcSessionSip {
         "username": username,
         "extension": extension,
         "certificateTrusted": certificateTrusted,
+      };
+}
+
+/// The call permission a WhatsApp user gave to the business number, as last reported by Meta.
+class WhatsAppCallPermission {
+  final String waId;
+  final String status;
+  final String? expiresAt;
+  final String source;
+  final String? responseSource;
+  final int consecutiveUnanswered;
+  final String eventAt;
+  final String updatedAt;
+
+  const WhatsAppCallPermission({
+    required this.waId,
+    required this.status,
+    this.expiresAt,
+    required this.source,
+    this.responseSource,
+    required this.consecutiveUnanswered,
+    required this.eventAt,
+    required this.updatedAt,
+  });
+
+  factory WhatsAppCallPermission.fromJson(Map<String, dynamic> json) => WhatsAppCallPermission(
+        waId: json["waId"] as String,
+        status: json["status"] as String,
+        expiresAt: json["expiresAt"] == null ? null : json["expiresAt"] as String,
+        source: json["source"] as String,
+        responseSource: json["responseSource"] == null ? null : json["responseSource"] as String,
+        consecutiveUnanswered: (json["consecutiveUnanswered"] as num).toInt(),
+        eventAt: json["eventAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "waId": waId,
+        "status": status,
+        if (expiresAt != null) "expiresAt": expiresAt!,
+        "source": source,
+        if (responseSource != null) "responseSource": responseSource!,
+        "consecutiveUnanswered": consecutiveUnanswered,
+        "eventAt": eventAt,
+        "updatedAt": updatedAt,
       };
 }

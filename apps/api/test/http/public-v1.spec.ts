@@ -344,7 +344,7 @@ describe('POST /v1/calls', () => {
     expect(session).toMatchObject({ _id: callId, app_id: A.app._id, tenant_id: t.id, voice_account_id: x.voiceAccount.id, direction: 'internal', app_metadata: { ticket: 'T-1' } });
     const view = await A.get(`/v1/calls/${callId}`).expect(200);
     expect(view.body).toMatchObject({ id: callId, tenantId: t.id, voiceAccountId: x.voiceAccount.id, metadata: { ticket: 'T-1' } });
-    expect(Object.keys(view.body).sort()).toEqual(['answeredAt', 'createdAt', 'did', 'direction', 'endReason', 'endedAt', 'from', 'id', 'metadata', 'ringingAt', 'state', 'talkSeconds', 'tenantId', 'to', 'voiceAccountId']);
+    expect(Object.keys(view.body).sort()).toEqual(['answeredAt', 'channel', 'createdAt', 'did', 'direction', 'endReason', 'endedAt', 'from', 'id', 'metadata', 'ringingAt', 'state', 'talkSeconds', 'tenantId', 'to', 'voiceAccountId', 'whatsapp']);
     expect((await A.get('/v1/calls?state=active')).body.items.map((c: { id: string }) => c.id)).toContain(callId);
 
     // hang up through the API

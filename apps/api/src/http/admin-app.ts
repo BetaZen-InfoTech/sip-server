@@ -25,6 +25,8 @@ import { SipController } from './sip.controller';
 import { TenancyController } from './tenancy.controller';
 import { AiController, AppAiPolicyController, CallAiController } from './ai.controller'; // Phase 10
 import { DidRoutesController, IvrController, VoicePromptsController } from './ivr.controller'; // Phase 10
+import { MetaController } from './meta.controller'; // Phase 11
+import { AppProfilesController } from './app-profiles.controller'; // Phase 11
 import {
   ApiError,
   ApiExceptionFilter,
@@ -46,7 +48,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController],
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, SipController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController, MetaController, AppProfilesController],
       providers: [{ provide: APP_CONTEXT, useValue: ctx }, OwnerSessionGuard],
     };
   }

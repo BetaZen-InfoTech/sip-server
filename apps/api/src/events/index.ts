@@ -33,6 +33,8 @@ export interface EventsModule {
   worker: { start(): void; stop(): Promise<void>; deliverNow(dispatchId: string): Promise<void>; status(): Promise<WorkerStatus> };
   stream: { attach(server: import('node:http').Server): void; close(): Promise<void>; status(): { connections: number; byApp: Record<string, number> } };
   admin: EventsAdminService;
+  /** Phase 11: event filter for tokens bound to an agency, workstation or voice account. */
+  useBindingFilter(fn: Parameters<EventStream['useBindingFilter']>[0]): void;
 }
 
 /** Wires the outbox, the call-event router, the delivery worker, the WebSocket stream and the owner views. */
@@ -73,5 +75,5 @@ export function createEventsModule(deps: EventsModuleDeps): EventsModule {
   const router = new CallEventRouter(deps.store, bus, deps.usage);
   const admin = new EventsAdminService(deps.store, deps.audit, bus, deps.now);
   deps.webhooks.useEvents(bus, worker, o.testing);
-  return { bus, router, worker, stream, admin };
+  return { bus, router, worker, stream, admin, useBindingFilter: (fn) => stream.useBindingFilter(fn) };
 }
