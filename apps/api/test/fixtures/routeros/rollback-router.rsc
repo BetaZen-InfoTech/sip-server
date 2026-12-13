@@ -9,7 +9,7 @@
 #   /export file=pre-betazen
 #   /system backup save name=pre-betazen
 # Upload this file (WinBox > Files > Upload), then import it:
-#   /import file-name=rollback-CCR2004.rsc verbose=yes
+#   /import file-name=rollback-ccr2004.rsc verbose=yes
 # Importing the same file twice is safe: existing objects are found by their betazen: comment and not duplicated.
 # Use Safe Mode (Ctrl+X in the terminal) when you change VLANs, and keep a local console connection.
 # Removes only objects with a comment starting betazen: . Never resets the configuration.

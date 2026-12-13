@@ -55,6 +55,8 @@ Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cut
   - Both SDKs refuse to verify a webhook with an empty signing secret.
   - A burst of TURN credential requests larger than the hourly limit admitted nobody; it now admits up to the limit. The limit is still never exceeded.
   - A WhatsApp connection without its Meta app secret answers Meta's own webhook with 503 (Meta retries) until the secret is stored, and the `/v1` relay (`POST /v1/integrations/meta/webhook-relay`) with 409 `meta_not_ready`. Neither counts a signature failure. `meta_not_ready` is now in that route's documented errors (OpenAPI and SDK error lists).
+  - Live job output stops about 2 seconds after the owner session ends, and an open stream no longer keeps an unattended session alive.
+  - Job output redaction also covers `--password X` options, escaped JSON, values cut off at the end of a line, and secrets in very long lines.
 - **Panel.**
   - The Diagnostics and Downloads pages no longer go blank on first load.
   - The Setup Center no longer shows a "checks just ran" error to someone who only opened the page.
@@ -65,8 +67,12 @@ Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cut
   - Barge needs a confirmation. Pages that hid a failed request now show the error with a Retry.
   - A slow older response no longer overwrites a newer filtered job list.
   - Security > Limits has "Load more" paging, and a filter change while a page is loading no longer mixes two lists.
+  - MikroTik Manager: verifying by pasted device output works (the page sent a value the API refused), and the bridge list can be pasted too.
+  - The Hardware page has fields for a switch's management VLAN, port and address. Without them, MikroTik Manager warns and asks for a confirmation before it generates the VLAN filtering file, which can lock you out of the switch.
+  - Generating the default MikroTik files no longer fails as a whole when one cannot be made yet; the page lists what was skipped and why. The import command names the file exactly as it is downloaded, and the page shows the right order for the router's WireGuard key.
 - **Jobs, erasure and IVR.**
   - Job requests are strict: unknown fields are refused.
+  - A retry after a request that started a job and then failed returns that job instead of starting a second one.
   - An invalid cursor on the network artifacts list answers `validation_failed` instead of being ignored.
   - The erasure result counts gain `transcriptsDeleted`, and the subject-data export gains a `notIncluded` list.
   - A repeated IVR callback step with the same id is not scheduled twice.

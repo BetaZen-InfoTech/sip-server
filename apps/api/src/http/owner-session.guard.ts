@@ -8,6 +8,10 @@ export const REQUIRE_STEP_UP = 'betazen:require-step-up';
 /** Marks a handler as critical: the session must have completed MFA within the step-up window (SEC-09). */
 export const RequireStepUp = () => SetMetadata(REQUIRE_STEP_UP, true);
 
+export const NO_SESSION_TOUCH = 'betazen:no-session-touch';
+/** Marks a handler the browser calls by itself (EventSource reconnects, which cannot send X-BZ-Background): it never counts as owner activity. */
+export const NoSessionTouch = () => SetMetadata(NO_SESSION_TOUCH, true);
+
 export function sessionCookieName(secure: boolean): string {
   return secure ? '__Host-bz_session' : 'bz_session';
 }
@@ -32,7 +36,7 @@ export class OwnerSessionGuard implements CanActivate {
     const req = context.switchToHttp().getRequest<AppRequest>();
     const token = req.cookies?.[sessionCookieName(this.ctx.config.COOKIE_SECURE)];
     // Background polling (X-BZ-Background: 1) must not keep an unattended session alive.
-    const touch = req.get('x-bz-background') !== '1';
+    const touch = req.get('x-bz-background') !== '1' && !this.reflector.getAllAndOverride<boolean>(NO_SESSION_TOUCH, [context.getHandler(), context.getClass()]);
     const session = typeof token === 'string' ? await this.ctx.auth.validateSession(token, { touch }) : null;
     if (!session) throw new ApiError(401, 'unauthenticated', 'sign in required');
 

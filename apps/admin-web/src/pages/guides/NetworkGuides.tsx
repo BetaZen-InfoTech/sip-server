@@ -77,6 +77,7 @@ function Hardware() {
       <H>Step by step</H>
       <Steps>
         <li>Add your switch, router and ONT on the Devices tab. Choose the exact model; confirm port names by pasting <code>/interface/print terse</code> output from the device.</li>
+        <li>On the Ports tab, enter the switch's own <b>management VLAN, port, address and gateway</b> (for example VLAN 10, a laptop port, 192.168.10.2/24). Without them the generated files give the switch no management address, and stage 2 can lock you out.</li>
         <li>Decide a VLAN per operator (for example 101 Jio, 102 Airtel). Set the ONT-facing port as an access port with that VLAN, and the link to the CCR2004 as a trunk carrying those VLANs.</li>
         <li>Record each cable (it gets a code such as C01). Print the labels and stick them on both ends.</li>
         <li>Plug cables only after the labels are on. Connect the router uplink to the internet last.</li>
@@ -145,15 +146,15 @@ function Mikrotik() {
         <li>Connect with WinBox (or the local console). Press <b>Safe Mode</b>.</li>
         <li><ActorChip actor="manual" /> In Terminal: <code>/export file=pre-betazen</code> and <code>/system backup save name=pre-betazen</code>.</li>
         <li>Upload the generated <code>.rsc</code> with WinBox &gt; Files.</li>
-        <li>In Terminal: <code>/import file-name=&lt;file&gt; verbose=yes</code>. Read the output.</li>
-        <li>Press Safe Mode again to keep the changes. Run the CRS326 stage 2 file only from a management-VLAN port.</li>
+        <li>In Terminal: <code>/import file-name=&lt;file&gt; verbose=yes</code>, with the exact file name the panel shows (profile, then the device label in lower case with dashes, for example <code>crs326-vlans-crs326-a.rsc</code>). It is also in the first lines of each file. Read the output.</li>
+        <li>Press Safe Mode again to keep the changes. Run the CRS326 stage 2 file only from the management-VLAN port, and only when the switch has a management VLAN recorded (the panel warns when it has not).</li>
       </Steps>
-      <CodeBlock title="RouterOS Terminal: import" code="/import file-name=betazen-crs326-vlans.rsc verbose=yes" />
+      <CodeBlock title="RouterOS Terminal: import (example name: profile plus device label)" code="/import file-name=crs326-vlans-crs326-a.rsc verbose=yes" />
       <CodeBlock title="RouterOS Terminal: show the WireGuard public key to paste into the VPN Manager" code="/interface/wireguard/print" />
       <H>Verify</H>
       <p className="text-sm text-slate-700">On the MikroTik Manager, run the shown commands in Terminal and paste the output. The panel compares VLANs, PVIDs, addresses, routes and the WireGuard peer with what it generated, and checks the handshake from the VPS side. "I imported it" alone never counts as verified.</p>
       <H>Roll back</H>
-      <CodeBlock title="RouterOS Terminal: undo this product's objects only" code="/import file-name=betazen-ccr2004-rollback.rsc verbose=yes" />
+      <CodeBlock title="RouterOS Terminal: undo this product's objects only" code="/import file-name=rollback-ccr2004-a.rsc verbose=yes" />
       <Note tone="warn">Rollback removes only objects commented <code>betazen:</code>. It never resets the device. A local console and a recent backup are your real safety net.</Note>
       <H>Troubleshooting</H>
       <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
@@ -171,8 +172,8 @@ function FilesTable() {
       ['crs326-vlans', 'CRS326', 'Bridge, port VLANs, management VLAN (filtering still off)'],
       ['crs326-enable-filtering', 'CRS326', 'Turns VLAN filtering on (Safe Mode, from the management VLAN)'],
       ['ccr2004-base', 'CCR2004', 'Carrier VLAN interfaces, addresses, routes, NAT'],
-      ['ccr2004-wireguard', 'CCR2004', 'Tunnel to this VPS; the router creates its own key'],
-      ['ccr2004-firewall', 'CCR2004', 'Carrier isolation and tunnel-only forwarding'],
+      ['ccr2004-wireguard', 'CCR2004', 'Tunnel address and peer for this VPS; the router creates its own key (create the interface first, see the VPN guide)'],
+      ['ccr2004-firewall', 'CCR2004', 'Carrier VLANs isolated from each other and from the router, tunnel and NATed carrier traffic accepted. No drop rule for the internet (WAN) side: protect that yourself'],
       ['rollback', 'either', 'Removes only objects this product created'],
     ]} />
   );
@@ -197,8 +198,10 @@ function Vpn() {
       <CodeBlock title="runs in Windows PowerShell: check the tunnel address answers (after activating in the WireGuard app)" code="Test-NetConnection 10.240.10.1 -Port 443" />
       <H>Office VPN: the router</H>
       <Steps>
-        <li>Enable the office VPN and Apply. Generate the "ccr2004-wireguard" file in the MikroTik Manager and import it.</li>
-        <li>On the router run <code>/interface/wireguard/print</code>, copy the public key, and add the router as a peer ("Office router") in VPN Manager. Apply.</li>
+        <li>Enable the office VPN and Apply, so the server has its own public key.</li>
+        <li><ActorChip actor="manual" /> On the router, create the interface: <code>/interface/wireguard add name=wg-betazen listen-port=13231</code>, then <code>/interface/wireguard print</code> and copy its public key. The private key stays on the router.</li>
+        <li>Add the router as a peer ("Office router") in VPN Manager with that public key. Apply.</li>
+        <li>Only now generate the "ccr2004-wireguard" file in the MikroTik Manager (it needs the peer) and import it. It finds the interface by name and adds the tunnel address and the server as peer.</li>
         <li>Diagnose the peer: handshake, route to the carrier networks, and an optional SIP OPTIONS probe.</li>
       </Steps>
       <H>Restrict the admin panel to the VPN (optional)</H>

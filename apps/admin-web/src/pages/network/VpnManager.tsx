@@ -124,7 +124,7 @@ function AddPeer({ interfaces, onDone, onCreated }: { interfaces: VpnInterfaceVi
         </div>
       )}
       {(keyMode === 'peer_generated' || router) && (
-        <Field label="Peer public key" hint={router ? 'On the CCR2004 run /interface/wireguard/print and copy the public-key. Generate the MikroTik file first (MikroTik Manager), import it, then add the router here.' : undefined}><input className="input font-mono" value={pub} onChange={(e) => setPub(e.target.value)} spellCheck={false} autoComplete="off" /></Field>
+        <Field label="Peer public key" hint={router ? 'Order: (1) on the CCR2004 create the interface: /interface/wireguard add name=wg-betazen listen-port=13231, (2) run /interface/wireguard print and copy its public-key, (3) add the router here and apply, (4) only then generate the Router WireGuard file in MikroTik Manager and import it. The file needs this peer, so it cannot be generated first.' : undefined}><input className="input font-mono" value={pub} onChange={(e) => setPub(e.target.value)} spellCheck={false} autoComplete="off" /></Field>
       )}
       <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={psk} onChange={(e) => setPsk(e.target.checked)} /> Add a pre-shared key (the files then contain a secret and download once)</label>
       <Field label="Extra networks behind this peer (optional)" hint={router ? 'Office LAN or management LAN reached through the router. Carrier networks are added automatically when a handoff is activated.' : 'Normally empty.'}><input className="input font-mono" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="192.168.88.0/24" spellCheck={false} /></Field>

@@ -32,6 +32,11 @@ const KNOWN_EXCEPTIONS: Record<string, string> = {
   getStatement: 'a usage statement exists only for a closed billing month with rated usage; the lookup is filtered by application id in billing/invoice.service.ts (code review), not exercised here',
 };
 
+/** Runs fn for every item, a few at a time: the matrices send several hundred requests. */
+async function inBatches<T>(items: T[], fn: (item: T) => Promise<void>, size = 8): Promise<void> {
+  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(fn));
+}
+
 let h: SecurityHarness;
 beforeAll(async () => {
   h = await makeSecurityHarness();
@@ -54,24 +59,24 @@ describe('admin API: every route is guarded', () => {
 
   it('no cookie -> 401, a forged cookie -> 401', async () => {
     const failures: string[] = [];
-    for (const r of routes.filter((x) => x.ownerGuarded)) {
+    await inBatches(routes.filter((x) => x.ownerGuarded), async (r) => {
       const path = fill(r.path, FAKE_UUID);
       const none = await send(h.a(), r.method, path);
       if (none.status !== 401) failures.push(`${r.method} ${r.path}: no cookie -> ${none.status}`);
       const forged = await send(h.a(), r.method, path).set('Cookie', '__Host-bz_session=forged-session-token; __Host-bz_csrf=forged');
       if (forged.status !== 401) failures.push(`${r.method} ${r.path}: forged cookie -> ${forged.status}`);
-    }
+    });
     expect(failures).toEqual([]);
   }, 180_000);
 
   it('a valid session without the CSRF header is refused on every mutation, and reads need no CSRF header', async () => {
     const failures: string[] = [];
-    for (const r of routes.filter((x) => x.ownerGuarded && x.method !== 'GET')) {
+    await inBatches(routes.filter((x) => x.ownerGuarded && x.method !== 'GET'), async (r) => {
       const res = await send(h.a(), r.method, fill(r.path, FAKE_UUID)).set('Cookie', h.owner.cookie());
       if (res.status !== 403 || res.body?.error?.code !== 'csrf_failed') failures.push(`${r.method} ${r.path}: ${res.status} ${res.body?.error?.code}`);
       const wrong = await send(h.a(), r.method, fill(r.path, FAKE_UUID)).set('Cookie', h.owner.cookie()).set('X-CSRF-Token', 'x'.repeat(43));
       if (wrong.status !== 403) failures.push(`${r.method} ${r.path}: wrong CSRF -> ${wrong.status}`);
-    }
+    });
     expect(failures).toEqual([]);
   }, 180_000);
 

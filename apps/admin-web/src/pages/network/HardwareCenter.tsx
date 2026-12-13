@@ -4,13 +4,69 @@ import type { CableView, CatalogModel, DeviceKind, DeviceView, HwPort } from '..
 import { Badge, EmptyState, ErrorNote, Field, PageHeader, Spinner, TableWrap, Tabs } from '../../ui';
 import { ConfirmPanel, Gate, Info, Section, useAction, useLoad } from '../ops-common';
 import { HandoffWizard } from './HandoffWizard';
-import { ActorChip, Help, Mono, NetStatus, PageNav } from './net-common';
+import { ActorChip, Help, Mono, NetStatus, PageNav, isCidr, isIpv4 } from './net-common';
 import { PendingChangeBanner } from './PendingChangeBanner';
 import { PortLabels } from './PortLabels';
 import { WiringDiagram } from './WiringDiagram';
 
 type Tab = 'devices' | 'ports' | 'cables' | 'diagram' | 'labels' | 'handoffs';
 interface Cat { models: CatalogModel[] }
+
+interface MgmtForm { vlan: string; port: string; address: string; gateway: string }
+const NO_MGMT: MgmtForm = { vlan: '', port: '', address: '', gateway: '' };
+const mgmtOf = (m: DeviceView['mgmt']): MgmtForm => (m ? { vlan: m.vlanId === null ? '' : String(m.vlanId), port: m.port ?? '', address: m.address ?? '', gateway: m.gateway ?? '' } : NO_MGMT);
+const mgmtEmpty = (f: MgmtForm) => !f.vlan.trim() && !f.port && !f.address.trim() && !f.gateway.trim();
+
+/** Null when valid (all four empty means "no management VLAN recorded"). */
+function mgmtProblem(f: MgmtForm): string | null {
+  if (mgmtEmpty(f)) return null;
+  if (!/^\d+$/.test(f.vlan.trim()) || Number(f.vlan) < 1 || Number(f.vlan) > 4094) return 'Management VLAN: a number from 1 to 4094.';
+  if (!isCidr(f.address.trim())) return 'Management address: IPv4 with prefix, for example 192.168.10.2/24.';
+  if (f.gateway.trim() && !isIpv4(f.gateway.trim())) return 'Management gateway: an IPv4 address such as 192.168.10.1, or leave it empty.';
+  return null;
+}
+const mgmtBody = (f: MgmtForm) => (mgmtEmpty(f) ? null : { vlanId: Number(f.vlan), port: f.port || null, address: f.address.trim(), gateway: f.gateway.trim() || null });
+
+function MgmtFields({ value, onChange, ports }: { value: MgmtForm; onChange: (v: MgmtForm) => void; ports: HwPort[] }) {
+  const set = (patch: Partial<MgmtForm>) => onChange({ ...value, ...patch });
+  const chosen = ports.find((p) => p.name === value.port);
+  return (
+    <fieldset className="mb-3 rounded-lg border border-slate-200 p-3" data-testid="mgmt-fields">
+      <legend className="px-1 text-sm font-medium">Management VLAN and address of the device</legend>
+      <p className="mb-2 text-xs text-slate-600">The address you use to reach the switch itself, on its own VLAN. Without it the generated files give the switch no management address, and turning on VLAN filtering (stage 2) can lock you out. Leave all four empty only if you reach the device on the local console. Use a VLAN that no carrier uses.</p>
+      <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-4">
+        <Field label="Management VLAN"><input className="input font-mono" aria-label="Management VLAN" value={value.vlan} onChange={(e) => set({ vlan: e.target.value })} inputMode="numeric" placeholder="10" /></Field>
+        <Field label="Management port" hint="The port you plug your laptop into."><select className="input" aria-label="Management port" value={value.port} onChange={(e) => set({ port: e.target.value })}><option value="">None</option>{ports.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</select></Field>
+        <Field label="Address (CIDR)"><input className="input font-mono" aria-label="Management address" value={value.address} onChange={(e) => set({ address: e.target.value })} placeholder="192.168.10.2/24" spellCheck={false} /></Field>
+        <Field label="Gateway (optional)"><input className="input font-mono" aria-label="Management gateway" value={value.gateway} onChange={(e) => set({ gateway: e.target.value })} placeholder="192.168.10.1" spellCheck={false} /></Field>
+      </div>
+      {chosen && chosen.role !== 'mgmt' && <p className="text-xs text-amber-800">The role of port {chosen.name} is "{chosen.role.replace('_', ' ')}". Set it to "mgmt" on the Ports tab, otherwise the management VLAN is not put on that port.</p>}
+    </fieldset>
+  );
+}
+
+function MgmtEditor({ device, onSaved }: { device: DeviceView; onSaved: () => void }) {
+  const a = useAction();
+  const [f, setF] = useState<MgmtForm>(mgmtOf(device.mgmt));
+  const [local, setLocal] = useState<string | null>(null);
+  async function save() {
+    const bad = mgmtProblem(f);
+    if (bad) return setLocal(bad);
+    setLocal(null);
+    const r = await a.run(() => api<DeviceView>('PATCH', `/hardware/devices/${device.id}`, { mgmt: mgmtBody(f) }), 'Management settings saved. Generate the files again.');
+    if (r) onSaved();
+  }
+  return (
+    <div data-testid="mgmt-editor">
+      {!device.mgmt && <Info tone="warn" testId="mgmt-missing">No management VLAN and address are recorded for {device.label}. Its files will not configure a management address, and stage 2 (VLAN filtering) can cut you off.</Info>}
+      <MgmtFields value={f} onChange={setF} ports={device.ports} />
+      {local && <p role="alert" className="mb-2 text-sm text-rose-700">{local}</p>}
+      <ErrorNote error={a.error} />
+      {a.done && <p className="mb-2 text-sm text-emerald-700">{a.done}</p>}
+      <button className="btn btn-primary" onClick={() => void save()} disabled={a.busy}>{a.busy && <Spinner />} Save management settings</button>
+    </div>
+  );
+}
 
 function AddDevice({ models, onDone }: { models: CatalogModel[]; onDone: () => void }) {
   const a = useAction();
@@ -19,15 +75,21 @@ function AddDevice({ models, onDone }: { models: CatalogModel[]; onDone: () => v
   const [os, setOs] = useState('unknown');
   const [ros, setRos] = useState('');
   const [bridge, setBridge] = useState('bridge');
+  const [mgmt, setMgmt] = useState<MgmtForm>(NO_MGMT);
   const [local, setLocal] = useState<string | null>(null);
   const m = models.find((x) => x.id === model);
+  const isNet = m?.kind === 'switch';
+  const isRos = isNet || m?.kind === 'router';
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(label.trim())) return setLocal('Label: 1 to 40 letters, digits, spaces, dot, dash or underscore.');
     if (ros && !/^\d+\.\d+(\.\d+)?$/.test(ros.trim())) return setLocal('RouterOS version looks like 7.15.2.');
+    const bad = isNet ? mgmtProblem(mgmt) : null;
+    if (bad) return setLocal(bad);
     setLocal(null);
-    const r = await a.run(() => api<DeviceView>('POST', '/hardware/devices', { kind: (m?.kind ?? 'other') as DeviceKind, model, label: label.trim(), vendor: m?.vendor, os, ...(ros ? { rosVersion: ros.trim() } : {}), ...(m?.kind === 'switch' || m?.kind === 'router' ? { bridgeName: bridge.trim() || 'bridge' } : {}) }));
-    if (r) { setLabel(''); setRos(''); onDone(); }
+    const mb = isNet ? mgmtBody(mgmt) : null;
+    const r = await a.run(() => api<DeviceView>('POST', '/hardware/devices', { kind: (m?.kind ?? 'other') as DeviceKind, model, label: label.trim(), vendor: m?.vendor, os, ...(ros ? { rosVersion: ros.trim() } : {}), ...(isRos ? { bridgeName: bridge.trim() || 'bridge' } : {}), ...(mb ? { mgmt: mb } : {}) }));
+    if (r) { setLabel(''); setRos(''); setMgmt(NO_MGMT); onDone(); }
   }
   return (
     <form onSubmit={submit} aria-label="Add device" className="max-w-xl">
@@ -40,6 +102,7 @@ function AddDevice({ models, onDone }: { models: CatalogModel[]; onDone: () => v
         <Field label="RouterOS version" hint="7.12 or newer."><input className="input font-mono" value={ros} onChange={(e) => setRos(e.target.value)} placeholder="7.15.2" /></Field>
         <Field label="Bridge name"><input className="input font-mono" value={bridge} onChange={(e) => setBridge(e.target.value)} /></Field>
       </div>
+      {isNet && <MgmtFields value={mgmt} onChange={setMgmt} ports={m?.ports ?? []} />}
       {local && <p role="alert" className="mb-2 text-sm text-rose-700">{local}</p>}
       <ErrorNote error={a.error} />
       <button className="btn btn-primary" type="submit" disabled={a.busy}>{a.busy && <Spinner />} Add device</button>
@@ -106,6 +169,8 @@ function PortEditor({ device, onSaved }: { device: DeviceView; onSaved: () => vo
   }
   return (
     <div data-testid="port-editor">
+      {device.kind === 'switch' && <MgmtEditor device={device} onSaved={onSaved} />}
+      <h3 className="mb-2 mt-5 text-sm font-semibold">Ports</h3>
       <details className="mb-4 rounded-lg border border-slate-200 p-3 text-sm">
         <summary className="cursor-pointer font-medium">Confirm real port names: paste the interface list from the device</summary>
         <p className="mt-2 text-xs text-slate-600">On the MikroTik, in <b>Terminal</b>, run <Mono>/interface/print terse</Mono> and paste the output. It is parsed here and not stored.</p>

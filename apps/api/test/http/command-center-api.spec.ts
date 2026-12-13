@@ -1,5 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
+import type { AgentClient } from '../../src/agent/agent-client';
+import type { AgentEvent } from '../../src/agent/ops';
 import { createAdminApp } from '../../src/http/admin-app';
 import { assertIfMatch, isIdempotentRoute } from '../../src/http/admin-idempotency';
 import { totpAt } from '../../src/security/totp';
@@ -14,6 +16,11 @@ describe('Command Center and admin API contract (UI-14, API-02, API-03)', () => 
   let csrf = '';
   const a = () => request(admin.getHttpServer());
   const auth = (r: request.Test) => r.set('Cookie', `__Host-bz_session=${session}; __Host-bz_csrf=${csrf}`).set('X-CSRF-Token', csrf);
+
+  /** Replaces the privileged agent (absent in tests) behind the real JobService. */
+  const agentRun = (run: (onEvent: (e: AgentEvent) => void) => Promise<Extract<AgentEvent, { type: 'done' | 'rejected' }>>) => {
+    (h.ctx.jobs as unknown as { agent: Pick<AgentClient, 'run'> }).agent = { run: (_id, _op, _params, onEvent) => run(onEvent) };
+  };
 
   beforeEach(async () => {
     h = await makeV1Harness();
@@ -87,6 +94,49 @@ describe('Command Center and admin API contract (UI-14, API-02, API-03)', () => 
     await auth(a().get(`${P}/jobs/not-a-uuid/events`)).expect(404);
   });
 
+  it.each(['logged out', 'idle for too long'])('an open stream stops when its session is %s, and never extends it', async (why) => {
+    let release = () => {};
+    let emitted = 0;
+    agentRun((onEvent) => new Promise((resolve) => {
+      const timer = setInterval(() => onEvent({ type: 'output', stream: 'stdout', line: `line ${++emitted}` }), 50);
+      release = () => {
+        clearInterval(timer);
+        resolve({ type: 'done', ok: true, exitCode: 0 });
+      };
+    }));
+    const sessions = h.ctx.store.col<{ _id: string; last_seen_at: Date }>('admin_sessions');
+    const job = (await auth(a().post(`${P}/tls/inspect`)).send({}).expect(202)).body.job.id as string;
+    try {
+      const seen = async () => (await sessions.findOne({}))!.last_seen_at.getTime();
+      const before = await seen();
+      let text = '';
+      let ended = false;
+      const stream = auth(a().get(`${P}/jobs/${job}/events`)).buffer(true).parse((res, cb) => {
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => (text += c));
+        res.on('end', () => cb(null, text));
+      }).expect(200).then(() => (ended = true));
+      // Longer than the check interval: a valid session keeps its stream, and the stream does not count as activity.
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(ended).toBe(false);
+      expect(text).toContain('event: line');
+      expect(await seen()).toBe(before);
+
+      if (why === 'logged out') await auth(a().post(`${P}/auth/logout`)).send({}).expect(200);
+      else await sessions.updateOne({}, { $set: { last_seen_at: new Date(Date.now() - 24 * 3_600_000) } });
+      await stream;
+      expect(text).toMatch(/event: end\ndata: \{"status":"running","reason":"session_ended"[^\n]*\}\n\n$/);
+      const shown = (text.match(/event: line/g) ?? []).length;
+      await new Promise((r) => setTimeout(r, 500));
+      expect(emitted).toBeGreaterThan(shown);
+      expect((await h.ctx.jobs.get(job))?.status).toBe('running'); // only the stream ended
+      await auth(a().get(`${P}/jobs/${job}/events`)).expect(401);
+    } finally {
+      release();
+      await h.ctx.jobs.waitFor(job);
+    }
+  });
+
   it('serves the operation catalog, the combined runs and the manual commands (data only)', async () => {
     const cat = await auth(a().get(`${P}/operations/catalog`)).expect(200);
     expect(cat.body.operations.find((o: { op: string }) => o.op === 'backup.start')).toMatchObject({ label: 'Create a backup' });
@@ -124,6 +174,85 @@ describe('Command Center and admin API contract (UI-14, API-02, API-03)', () => 
     const key = 'retry-key-0001';
     await auth(a().post(`${P}/tls/activate`)).set('Idempotency-Key', key).send({ staging: true }).expect(409); // no domain settings yet
     expect(await h.ctx.store.col('idempotency_keys').countDocuments()).toBe(0);
+  });
+
+  describe('a request that fails after it started a job', () => {
+    const rotate = (key: string) => auth(a().post(`${P}/config/secrets/rotate`)).set('Idempotency-Key', key).send({ target: 'ari', confirm: 'ROTATE ARI' });
+    const jobs = () => h.ctx.store.col<{ _id: string }>('privileged_jobs').find({}).toArray();
+    /** The audit append of one action fails once. */
+    const failAudit = (action: string) => {
+      const real = h.ctx.audit.append.bind(h.ctx.audit);
+      let failed = false;
+      return jest.spyOn(h.ctx.audit, 'append').mockImplementation(async (entry, tx) => {
+        if (entry.action === action && !failed) {
+          failed = true;
+          throw new Error('audit store unavailable');
+        }
+        return real(entry, tx);
+      });
+    };
+    let runs = 0;
+    beforeEach(() => {
+      runs = 0;
+      agentRun(async () => {
+        runs++;
+        return { type: 'done', ok: true, exitCode: 0 };
+      });
+    });
+
+    it('reports the audit failure, and a retry with the same key gets the started job instead of a second one', async () => {
+      const audit = failAudit('config.secret.rotate_requested');
+      const key = 'audit-fails-0001';
+      const first = await rotate(key).expect(500);
+      expect(first.body.error.code).toBe('internal_error');
+      const [started] = await jobs();
+      for (let i = 0; i < 2; i++) {
+        const retry = await rotate(key).expect(202);
+        expect(retry.headers['idempotent-replayed']).toBe('true');
+        expect(retry.body.job).toMatchObject({ id: started!._id, op: 'secret.rotate' });
+        expect(retry.body.warning.code).toBe('request_incomplete'); // the failure stays visible
+      }
+      await h.ctx.jobs.waitFor(started!._id);
+      expect(await jobs()).toHaveLength(1);
+      expect(runs).toBe(1);
+      // The key still belongs to that request only, and a new key starts a new job.
+      expect((await auth(a().post(`${P}/tls/inspect`)).set('Idempotency-Key', key).send({}).expect(422)).body.error.code).toBe('idempotency_key_reused');
+      const fresh = await rotate('audit-fails-0002').expect(202);
+      expect(fresh.body.job.id).not.toBe(started!._id);
+      expect(fresh.body.warning).toBeUndefined();
+      await h.ctx.jobs.waitFor(fresh.body.job.id);
+      audit.mockRestore();
+    });
+
+    it('keeps the key when it cannot tell whether a job runs, and finds the job later', async () => {
+      const audit = failAudit('config.secret.rotate_requested');
+      const lookup = jest.spyOn(h.ctx.jobs, 'startedFor').mockRejectedValueOnce(new Error('database unavailable'));
+      const key = 'lookup-fails-0001';
+      await rotate(key).expect(500);
+      expect((await rotate(key).expect(409)).body.error.code).toBe('idempotency_in_progress');
+      // After two minutes the marker counts as abandoned; the job is found before anything runs again.
+      await h.ctx.store.col('idempotency_keys').updateOne({}, { $set: { created_at: new Date(h.ctx.now().getTime() - 180_000) } });
+      const retry = await rotate(key).expect(202);
+      const all = await jobs();
+      expect(all).toHaveLength(1);
+      expect(retry.body.job.id).toBe(all[0]!._id);
+      await h.ctx.jobs.waitFor(all[0]!._id);
+      expect(runs).toBe(1);
+      lookup.mockRestore();
+      audit.mockRestore();
+    });
+
+    it('a job that never ran because its own request could not be audited does not block the retry', async () => {
+      const audit = failAudit('job.requested');
+      const key = 'never-ran-0001';
+      await rotate(key).expect(500);
+      expect(runs).toBe(0);
+      const retry = await rotate(key).expect(202);
+      expect(retry.headers['idempotent-replayed']).toBeUndefined();
+      expect((await h.ctx.jobs.waitFor(retry.body.job.id)).status).toBe('succeeded');
+      expect(runs).toBe(1);
+      audit.mockRestore();
+    });
   });
 
   it('If-Match guards configuration apply with an ETag from the set', async () => {

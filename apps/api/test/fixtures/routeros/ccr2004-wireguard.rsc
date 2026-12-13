@@ -9,7 +9,7 @@
 #   /export file=pre-betazen
 #   /system backup save name=pre-betazen
 # Upload this file (WinBox > Files > Upload), then import it:
-#   /import file-name=ccr2004-wireguard-CCR2004.rsc verbose=yes
+#   /import file-name=ccr2004-wireguard-ccr2004.rsc verbose=yes
 # Importing the same file twice is safe: existing objects are found by their betazen: comment and not duplicated.
 # Use Safe Mode (Ctrl+X in the terminal) when you change VLANs, and keep a local console connection.
 

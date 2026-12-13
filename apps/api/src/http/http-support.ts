@@ -10,6 +10,8 @@ import type { SessionInfo } from '../auth/owner-auth.service';
 export interface AppRequest extends Request {
   requestId?: string;
   ownerSession?: SessionInfo;
+  /** Set by the admin interceptor when the request carries an Idempotency-Key (API-03). */
+  idempotencyRef?: string;
 }
 
 /** Error with an HTTP status and a stable machine-readable code (API-03). */
@@ -169,11 +171,12 @@ export class RateLimiter {
   }
 }
 
-export function metaOf(req: AppRequest): RequestMeta {
+export function metaOf(req: AppRequest): RequestMeta & { idempotencyRef?: string } {
   return {
     ip: req.ip ?? null,
     userAgent: (req.get('user-agent') ?? '').slice(0, 300) || null,
     requestId: req.requestId ?? null,
+    ...(req.idempotencyRef ? { idempotencyRef: req.idempotencyRef } : {}),
   };
 }
 

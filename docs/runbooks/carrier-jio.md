@@ -16,16 +16,16 @@ Take the handoff values Jio sends you, store them in the panel, create the trunk
 
 ## Where it runs
 
-Panel pages: Hardware Connection Center (tab Handoffs), Network & VPN, SIP (sections 3b, 4, 4b, 6). Every physical connection and every Jio-side change is outside the panel and is marked below.
+Panel pages: Hardware Connection Center (tab Operator handoffs), Network & VPN, SIP (sections 3b, 4, 4b, 6). Every physical connection and every Jio-side change is outside the panel and is marked below.
 
 ## Steps
 
 1. **Ask Jio for the handoff sheet and for written VPN permission** (provider side, you). The handoff page can generate a sheet of the questions to send to Jio (button "Generate the sheet to send to the operator"). If Jio forbids a VPN or tunnel, tell the panel so: a handoff with `forbidden` permission cannot be activated and a trunk created from it cannot be enabled.
-2. **Add the handoff** (Hardware Connection Center, tab Handoffs, Add operator handoff). Operator: Jio. Choose how Jio connects (untagged Ethernet, tagged Ethernet, managed CPE, direct to the router, or carrier cloud SIP). Give it a name you will recognise.
+2. **Add the handoff** (Hardware Connection Center, tab Operator handoffs, Add operator handoff). Operator: Jio. Choose how Jio connects (untagged Ethernet, tagged Ethernet, managed CPE, direct to the router, or carrier cloud SIP). Give it a name you will recognise.
 3. **Enter the carrier values exactly as written on the sheet** (form "Carrier values"). Leave a field empty when the sheet does not give it. The panel never fills a carrier field in for you; the handoff status stays `awaiting_external` and lists the missing fields until they are supplied. Record the document name and the date you received it.
 4. **Record where it connects** (form "Where it connects"): the CRS326 port, the CCR2004 port and, for untagged handoffs, your own local VLAN. The status moves to `ready` only when nothing is missing and no overlap or permission block remains (`blocked_overlap`, `blocked_permission`).
 5. **Connect the cable** (physical, you; or Jio's installer). Follow the wiring diagram tab and the generated labels. The panel cannot see the cable.
-6. **Activate the handoff** (Handoffs tab, Activate, with confirmation). This is a staged network change with a timed rollback: confirm it from a second session if the panel asks.
+6. **Activate the handoff** (tab Operator handoffs, Activate, with step-up verification). Activating is not a staged change and has no timed rollback: it marks the handoff active, reserves its SIP transport port (5071 to 5079) and flags the office VPN as having a pending change. The staged part, with the timed rollback window and the confirmation, is the **Apply** of the office VPN (VPN Manager) that you do next; the SIP page then shows its own pending change.
 7. **Apply the router files** (Downloads Center, MikroTik Manager): after the office VPN is applied (Network & VPN), download the RouterOS file generated for the handoff, import it on your own CCR2004 as the MikroTik guide says (MikroTik Terminal, not the VPS), and run the verification. The handoff is not shown as verified until at least one check observed by the router itself passes.
 8. **Create the trunk from the handoff** (SIP page, section 3b "Create a trunk from a carrier handoff"). Choose the Jio handoff and read the preview: it shows the host and port from the SIP proxy, the signalling networks, the codecs that are supported (an unsupported codec such as G.729 is named and dropped), DTMF, channel limit and calls per second. A missing SIP proxy, authentication type, signalling networks (IP trunks), codecs or channel limit is a refusal, not a default. If the sheet gave no port, the panel uses 5060 and says so; for TLS enter the port Jio states.
 9. **Create it** (confirm with step-up). The trunk is created **disabled**. Open it in section 3, add the registration username and password if Jio uses registration (stored encrypted), check the number format against the sheet, then enable it (step-up). If the handoff is `forbidden` the enable is refused.
@@ -41,7 +41,7 @@ The trunk shows online on Live status (registered, or reachable for an IP trunk)
 ## Validation
 
 - SIP page, Live status, and the trunk row.
-- Diagnostics: the SIP tests and the Network checks of the handoff (Handoffs tab, the handoff checks).
+- Diagnostics: the SIP tests and the Network checks of the handoff (Operator handoffs tab, the handoff checks).
 - Setup Center step "first trunk and test call".
 
 ## Common errors
@@ -60,7 +60,7 @@ The trunk shows online on Live status (registered, or reachable for an IP trunk)
 
 ## Rollback
 
-SIP page: disable the trunk, or roll the configuration back from the version history. Handoffs tab: Deactivate (staged, with timed rollback). Cable and Jio-side provisioning are undone only by you and Jio.
+SIP page: disable the trunk, or roll the configuration back from the version history. Operator handoffs tab: Deactivate (it releases the transport port and flags the office VPN as changed; the carrier networks leave the tunnel when you apply the office VPN, which has the timed rollback). Cable and Jio-side provisioning are undone only by you and Jio.
 
 ## Evidence to export
 

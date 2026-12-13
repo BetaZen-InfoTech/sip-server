@@ -456,6 +456,16 @@ export interface MikrotikDevice {
   profiles: ProfileStatus[];
   api: ApiStatus;
 }
+/** The kinds the API accepts for "verify by paste" (server list: PASTE_KINDS in routeros.service.ts; a test keeps both equal). */
+export const PASTE_KINDS = ['resource', 'bridges', 'bridge_ports', 'bridge_vlans', 'wg_peers', 'addresses', 'routes'] as const;
+export type PasteKind = (typeof PASTE_KINDS)[number];
+export interface GenerateResult {
+  artifacts: ArtifactView[];
+  diffs: { profile: string; lines: { op: string; text: string }[] }[];
+  /** Default generation only: profiles that could not be produced, with the reason. */
+  skipped?: { profile: string; code: string; reason: string }[];
+  warnings?: { profile: string; message: string }[];
+}
 export interface VerifyResult {
   status: 'verified' | 'mismatch';
   checks: { name: string; ok: boolean; expected: string; observed: string }[];

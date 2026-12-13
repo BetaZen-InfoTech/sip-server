@@ -51,9 +51,12 @@ flowchart LR
 
 ## Set up the office VPN (router)
 
+The router peer must exist **before** the Router WireGuard file can be generated, and the peer needs the router's public key. The order is therefore:
+
 1. Enable and apply the office VPN (a /30 is enough).
-2. MikroTik Manager: generate **Router WireGuard** (and the other profiles), import it on the CCR2004 ([MIKROTIK_SETUP.md](MIKROTIK_SETUP.md)).
-3. On the router, `/interface/wireguard/print`, copy the public key, add peer kind "Office router" in the VPN Manager (peer-generated only), apply.
+2. On the router (RouterOS Terminal) create the interface and read its key: `/interface/wireguard/add name=wg-betazen listen-port=13231`, then `/interface/wireguard/print`, and copy the public key. The router creates its private key; this server never sees or stores it.
+3. Add peer kind "Office router" in the VPN Manager with that public key (peer-generated only), apply.
+4. MikroTik Manager: generate **Router WireGuard** (the default selection also tries the other router files and reports any it had to skip), import it on the CCR2004 ([MIKROTIK_SETUP.md](MIKROTIK_SETUP.md)).
 4. When an operator handoff is activated, its signalling and media networks join the router peer's allowed addresses on the next apply. A router's allowed addresses never include `0.0.0.0/0`.
 
 ## Restrict the admin panel to the VPN (optional, ADR-74)

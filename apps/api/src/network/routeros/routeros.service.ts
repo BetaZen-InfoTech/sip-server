@@ -19,6 +19,7 @@ import { assertScriptable, deviceCompatibility, parseRosVersion } from './compat
 import { buildRouterPlan, generateCcr2004Base, generateCcr2004Firewall, generateCcr2004Wireguard, WG_IF, type RouterInput } from './generate-ccr2004';
 import { buildSwitchPlan, generateCrs326EnableFiltering, generateCrs326Vlans, type SwitchInput } from './generate-crs326';
 import { generateRollback } from './generate-rollback';
+import { rscFilename } from './rsc-builder';
 import { parseAddresses, parseBridgePorts, parseBridgeVlans, parseBridges, parseResource, parseRoutes, parseWgPeers, parseTerse, MAX_PASTE, stripSecrets } from './parse-print';
 import { swosInstructions } from './swos';
 
@@ -28,10 +29,10 @@ const SWITCH_PROFILES: ProfileName[] = ['crs326-vlans', 'crs326-enable-filtering
 const ROUTER_PROFILES: ProfileName[] = ['ccr2004-base', 'ccr2004-wireguard', 'ccr2004-firewall', 'rollback'];
 
 export const GenerateInput = z
-  .object({ profiles: z.array(z.enum(PROFILES)).min(1).max(6), wireguardListenPort: z.number().int().min(1024).max(65535).optional(), removeWireguardOnRollback: z.boolean().optional() })
+  .object({ profiles: z.array(z.enum(PROFILES)).min(1).max(6).optional(), wireguardListenPort: z.number().int().min(1024).max(65535).optional(), removeWireguardOnRollback: z.boolean().optional() })
   .strict();
 export const ImportReportInput = z.object({ artifactId: z.string().uuid(), outcome: z.enum(['imported', 'failed']), note: z.string().max(200).optional() }).strict();
-const PASTE_KINDS = ['resource', 'bridges', 'bridge_ports', 'bridge_vlans', 'wg_peers', 'addresses', 'routes'] as const;
+export const PASTE_KINDS = ['resource', 'bridges', 'bridge_ports', 'bridge_vlans', 'wg_peers', 'addresses', 'routes'] as const;
 export const VerifyInput = z.union([
   z.object({ source: z.literal('paste'), pastes: z.array(z.object({ kind: z.enum(PASTE_KINDS), text: PasteInput.shape.text }).strict()).min(1).max(7) }).strict(),
   z.object({ source: z.literal('api') }).strict(),
@@ -145,7 +146,7 @@ export class RouterOsService {
     const office = await this.vpn.interfaceDoc('office');
     if (!office || !office.address) throw new NetError('vpn_not_configured', 'configure the office VPN interface first (VPN Manager)');
     const peer = await this.vpn.officeRouterPeer();
-    if (!peer) throw new NetError('vpn_not_configured', 'add the office router as a VPN peer first');
+    if (!peer) throw new NetError('vpn_not_configured', 'add the office router as a VPN peer first: create the wg-betazen interface on the router, copy its public key (/interface/wireguard/print), add it in the VPN Manager as the office router and apply');
     const cidr = await this.vpn.interfaceCidr('office');
     const prefix = cidr ? parseCidr(cidr)!.prefix : Number(office.address.split('/')[1]);
     const server = await this.vpn.serverHost('office');
@@ -182,7 +183,12 @@ export class RouterOsService {
   }
 
   // ------------------------------------------------------------------ generate
-  async generate(deviceId: string, raw: unknown, actor: NetActor): Promise<{ artifacts: ArtifactView[]; diffs: { profile: string; lines: DiffLine[] }[] }> {
+  /**
+   * `profiles` omitted: the default set of the device (everything except stage 2 and the rollback file) is produced best-effort,
+   * and every profile that cannot be produced is listed in `skipped` with its reason.
+   * `profiles` given: each one is required and the first failure rejects the whole request with its own error.
+   */
+  async generate(deviceId: string, raw: unknown, actor: NetActor): Promise<{ artifacts: ArtifactView[]; diffs: { profile: string; lines: DiffLine[] }[]; skipped: { profile: string; code: string; reason: string }[]; warnings: { profile: string; message: string }[] }> {
     const input = GenerateInput.parse(raw);
     const d = await this.hardware.getDevice(deviceId);
     if (d.os === 'swos') {
@@ -195,38 +201,52 @@ export class RouterOsService {
       throw new NetError('routeros_unsupported', 'SwOS cannot be scripted. Manual steps were generated instead (Downloads Center).', { artifact: a });
     }
     assertScriptable(d);
+    const bestEffort = input.profiles === undefined;
+    const wanted: ProfileName[] = input.profiles ?? this.profileList(d).filter((p) => p !== 'rollback' && p !== 'crs326-enable-filtering');
     const artifacts: ArtifactView[] = [];
     const diffs: { profile: string; lines: DiffLine[] }[] = [];
+    const skipped: { profile: string; code: string; reason: string }[] = [];
+    const warnings: { profile: string; message: string }[] = [];
     const states: Record<string, ProfileStatusDoc> = {};
-    for (const profile of input.profiles) {
-      const base = await this.render(d, profile, { revision: 0, wireguardListenPort: input.wireguardListenPort, removeWireguard: input.removeWireguardOnRollback });
-      const sourceHash = sha(base.text);
-      const prev = await this.artifacts.latestOf('routeros_rsc', d._id, profile);
-      const revision = prev ? (prev.sourceHash === sourceHash ? prev.version : prev.version + 1) : 1;
-      const final = await this.render(d, profile, { revision, wireguardListenPort: input.wireguardListenPort, removeWireguard: input.removeWireguardOnRollback });
-      const filename = `${profile}-${d.label.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}.rsc`.replace(/^-+/, 'f-');
-      const view = await this.artifacts.create(
-        {
-          kind: 'routeros_rsc',
-          format: 'rsc',
-          filename,
-          title: `${profile} for ${d.label}`,
-          target: { kind: 'device', id: d._id, label: d.label },
-          profile: { name: profile, version: revision },
-          ...(final.secrets ? { template: final.text, secrets: final.secrets } : { content: final.text }),
-          sourceHash,
-        },
-        actor,
-      );
-      artifacts.push(view);
-      diffs.push({ profile, lines: changedOnly(lineDiff(prev?.content ?? null, final.secrets ? '(secret-bearing file: not diffed)' : final.text)) });
-      states[profile] = { artifact_id: view.id, generated_at: this.now(), state: 'generated', reported_at: null, verified_at: null, source_hash: sourceHash, note: null };
+    for (const profile of wanted) {
+      try {
+        const base = await this.render(d, profile, { revision: 0, wireguardListenPort: input.wireguardListenPort, removeWireguard: input.removeWireguardOnRollback });
+        const sourceHash = sha(base.text);
+        const prev = await this.artifacts.latestOf('routeros_rsc', d._id, profile);
+        const revision = prev ? (prev.sourceHash === sourceHash ? prev.version : prev.version + 1) : 1;
+        const final = await this.render(d, profile, { revision, wireguardListenPort: input.wireguardListenPort, removeWireguard: input.removeWireguardOnRollback });
+        const view = await this.artifacts.create(
+          {
+            kind: 'routeros_rsc',
+            format: 'rsc',
+            filename: rscFilename(profile, d.label),
+            title: `${profile} for ${d.label}`,
+            target: { kind: 'device', id: d._id, label: d.label },
+            profile: { name: profile, version: revision },
+            ...(final.secrets ? { template: final.text, secrets: final.secrets } : { content: final.text }),
+            sourceHash,
+          },
+          actor,
+        );
+        artifacts.push(view);
+        diffs.push({ profile, lines: changedOnly(lineDiff(prev?.content ?? null, final.secrets ? '(secret-bearing file: not diffed)' : final.text)) });
+        states[profile] = { artifact_id: view.id, generated_at: this.now(), state: 'generated', reported_at: null, verified_at: null, source_hash: sourceHash, note: null };
+        if (profile === 'crs326-enable-filtering' && !d.mgmt) {
+          warnings.push({ profile, message: `${d.label} has no management VLAN and address recorded. Stage 2 turns VLAN filtering on and can cut you off from the switch: enter the management VLAN, port and address first (Hardware, Ports tab), regenerate stage 1, and run stage 2 only in Safe Mode from the local console.` });
+        }
+      } catch (e) {
+        if (bestEffort && e instanceof NetError) skipped.push({ profile, code: e.code, reason: e.message });
+        else throw e;
+      }
+    }
+    if (artifacts.length === 0) {
+      throw new NetError('validation_failed', `no file could be produced: ${skipped.map((s) => `${s.profile}: ${s.reason}`).join('; ')}`, { skipped });
     }
     const set: Record<string, unknown> = { updated_at: this.now() };
     for (const [k, v] of Object.entries(states)) set[`config.profiles.${k}`] = v;
     await this.devices().updateOne({ _id: d._id }, { $set: set });
-    await this.log(actor, 'mikrotik.generated', deviceId, { profiles: input.profiles });
-    return { artifacts, diffs };
+    await this.log(actor, 'mikrotik.generated', deviceId, { profiles: Object.keys(states), skipped: skipped.map((s) => s.profile) });
+    return { artifacts, diffs, skipped, warnings };
   }
 
   async configurations(deviceId: string) {

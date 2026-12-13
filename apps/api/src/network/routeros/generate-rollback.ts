@@ -1,6 +1,6 @@
 import { NetError } from '../contracts';
 import type { DeviceDoc } from '../hardware/hardware-model';
-import { Rsc, q } from './rsc-builder';
+import { Rsc, q, rscFilename } from './rsc-builder';
 
 export interface RollbackInput {
   device: DeviceDoc;
@@ -23,7 +23,7 @@ export function generateRollback(i: RollbackInput): string {
     title: `Remove what the BetaZen scripts created on this ${d.kind}`,
     device: `${q.label(d.label)} (${d.model})`,
     revision: i.revision,
-    filename: i.filename ?? `rollback-${q.label(d.label).replace(/ /g, '_')}.rsc`,
+    filename: i.filename ?? rscFilename('rollback', d.label),
     extraNotes: ['Removes only objects with a comment starting betazen: . Never resets the configuration.', 'To undo changes to objects that existed before, restore the backup you took before the import.'],
   });
   if (d.kind === 'switch') {

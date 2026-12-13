@@ -1,7 +1,7 @@
 import { NetError } from '../contracts';
 import type { DeviceDoc } from '../hardware/hardware-model';
 import { handoffVlan, carrierCidrs, type HandoffDoc } from '../hardware/handoff-model';
-import { Rsc, q } from './rsc-builder';
+import { Rsc, q, rscFilename } from './rsc-builder';
 
 export interface RouterInput {
   device: DeviceDoc;
@@ -59,7 +59,7 @@ const head = (i: RouterInput, profile: string, title: string, extraNotes: string
   title,
   device: `${q.label(i.device.label)} (${i.device.model})`,
   revision: i.revision,
-  filename: i.filename ?? `${profile}-${q.label(i.device.label).replace(/ /g, '_')}.rsc`,
+  filename: i.filename ?? rscFilename(profile, i.device.label),
   extraNotes,
 });
 

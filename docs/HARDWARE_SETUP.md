@@ -50,11 +50,12 @@ The VLAN number per operator is **your choice** (untagged handoffs) or **the ope
 
 1. **Devices**: Hardware Connection Center > Devices. Choose the model; ports are pre-filled from the catalogue and shown as *to be confirmed*.
 2. **Confirm port names**: on each MikroTik, in **Terminal**, run `/interface/print terse` and paste the output on the Ports tab. The names are replaced by the real ones.
-3. **Ports and VLANs**: set each port's role (`carrier_access`, `carrier_tagged`, `trunk`, `uplink_internet`, `mgmt`, `lan`) and VLAN mode.
-4. **Cables**: record each cable; codes `C01`, `C02`, ... are assigned. One cable per port; the server refuses a port that is already cabled.
-5. **Labels**: Labels tab > Print. Stick a label on both ends before plugging in.
-6. **Operator handoffs**: add one per operator (see below).
-7. **Diagram**: Diagram tab; "Save as SVG file" puts it in the Downloads Center.
+3. **Management VLAN and address** (switches; the router files do not use it; Ports tab, top block, or when adding the device): the management VLAN, the port you manage from, the device address with prefix and an optional gateway. Without them no management address is generated for the switch and stage 2 (VLAN filtering) can lock you out; the MikroTik Manager warns and asks for confirmation.
+4. **Ports and VLANs**: set each port's role (`carrier_access`, `carrier_tagged`, `trunk`, `uplink_internet`, `mgmt`, `lan`) and VLAN mode.
+5. **Cables**: record each cable; codes `C01`, `C02`, ... are assigned. One cable per port; the server refuses a port that is already cabled.
+6. **Labels**: Labels tab > Print. Stick a label on both ends before plugging in.
+7. **Operator handoffs**: add one per operator (see below).
+8. **Diagram**: Diagram tab; "Save as SVG file" puts it in the Downloads Center.
 
 ## Operator handoffs
 

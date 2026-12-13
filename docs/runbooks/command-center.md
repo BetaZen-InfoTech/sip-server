@@ -20,14 +20,14 @@ The log follows the job over a server-sent event stream. If the stream cannot be
 
 ## Redaction
 
-Output is redacted before it is stored: `key=value` secrets, bearer tokens, credentials in URLs, age identities, JWTs and PEM private-key blocks are replaced by `[redacted]`. This is a safety net; the helper does not print secrets in the first place.
+Output is redacted before it is stored: `key=value` secrets, `--password X` style options (not short ones such as `-p X`), bearer tokens, credentials in URLs, age identities, JWTs and PEM private-key blocks are replaced by `[redacted]`. This is a safety net; the helper does not print secrets in the first place.
 
 ## Admin API (for scripts)
 
 - `GET /admin/v1/openapi.json` (owner session): every admin route, with step-up and idempotency flags.
 - `GET /admin/v1/jobs?op=&status=&from=&to=&cursor=&limit=` returns `{ jobs, nextCursor }`.
-- `GET /admin/v1/jobs/:id/events` (server-sent events: `line`, `status`, `end`; `Last-Event-ID` resumes).
-- `Idempotency-Key: <8-128 characters>` on job-starting POSTs (TLS, backups, updates, configuration apply and rollback, SIP and WebRTC apply, recovery): a repeat returns the first response with `Idempotent-Replayed: true`.
+- `GET /admin/v1/jobs/:id/events` (server-sent events: `line`, `status`, `end`; `Last-Event-ID` resumes). When the owner session ends, the stream stops with an `end` event that carries `reason: "session_ended"`; the job itself keeps running.
+- `Idempotency-Key: <8-128 characters>` on job-starting POSTs (TLS, backups, updates, configuration apply and rollback, SIP and WebRTC apply, recovery): a repeat returns the first response with `Idempotent-Replayed: true`. If the first request started a job but then failed, the repeat returns that job with `warning.code` `request_incomplete`: check the audit log, its entry may be missing.
 - `If-Match: "cfg-asterisk-<n>"` on `POST /config/sets/asterisk.generated/apply`: take the value from the `ETag` of `GET /config/sets/asterisk.generated`; a stale value gives 412 `precondition_failed` and nothing runs.
 - `GET /admin/v1/audit?beforeId=` pages the audit log by cursor (`nextBeforeId`).
 

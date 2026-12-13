@@ -56,6 +56,12 @@ export interface RscHeader {
   extraNotes?: string[];
 }
 
+/** The one name of a generated RouterOS file: used for the download, the `/import file-name=` line in its header and every guide. */
+export function rscFilename(profile: string, deviceLabel: string): string {
+  const slug = deviceLabel.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'device';
+  return `${profile}-${slug}.rsc`;
+}
+
 export class Rsc {
   private readonly lines: string[] = [];
   constructor(private readonly h: RscHeader) {}

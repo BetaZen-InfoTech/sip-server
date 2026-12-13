@@ -1892,7 +1892,43 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('generated')).toContainText('/import file-name=');
     await expect(page.getByTestId('generated').getByTestId('runs-on').first()).toContainText('MikroTik Terminal');
     await expect(page.getByTestId('api-blocked')).toContainText('BLOCKED');
+    // Default generation reports skipped files instead of failing; a switch without a management VLAN is warned about before stage 2.
+    await expect(page.getByTestId('no-mgmt-warning')).toContainText('no management VLAN');
+    await page.getByRole('checkbox', { name: /Enable VLAN filtering/ }).check();
+    await expect(page.getByTestId('stage2-ack')).toBeVisible();
+    await page.getByRole('button', { name: 'Generate files' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'lock-out risk' })).toBeVisible();
+    await page.getByTestId('stage2-ack').getByRole('checkbox').check();
+    await page.getByRole('button', { name: 'Generate files' }).click();
+    await expect(page.getByTestId('gen-warning')).toContainText('no management VLAN');
+    // Verify by paste offers the commands to run and sends the API kinds (value), never the command text.
+    const kindSel = page.getByLabel('Which command');
+    await expect(kindSel.locator('option[value="bridges"]')).toHaveText('/interface/bridge/print terse');
+    await expect(kindSel.locator('option[value="bridge_vlans"]')).toHaveText('/interface/bridge/vlan/print terse');
+    await expect(kindSel.locator('option[value="bridge_ports"]')).toHaveText('/interface/bridge/port/print terse');
+    await expect(kindSel.locator('option', { hasText: '/interface/print terse' })).toHaveCount(0);
+    await kindSel.selectOption('bridge_vlans');
+    await page.getByLabel('Pasted device output').fill(' 0 bridge=bridge vlan-ids=10 tagged=bridge untagged=ether2');
+    const verifyReq = page.waitForRequest((r) => r.url().includes('/verify') && r.method() === 'POST');
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+    expect(JSON.parse((await verifyReq).postData() ?? '{}')).toMatchObject({ source: 'paste', pastes: [{ kind: 'bridge_vlans' }] });
     await noOverflow(page, 'MikroTik Manager');
+
+    // Management VLAN and address of the switch: validated in the panel, saved, and the warning goes away.
+    await openPage(page, 'Hardware Connection Center');
+    await page.getByRole('tab', { name: 'Ports' }).click();
+    await page.getByLabel('Device', { exact: true }).selectOption({ label: 'CRS326-e2e' });
+    await expect(page.getByTestId('mgmt-missing')).toBeVisible();
+    await page.getByLabel('Management VLAN').fill('10');
+    await page.getByLabel('Management address').fill('192.168.10.2');
+    await page.getByRole('button', { name: 'Save management settings' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'IPv4 with prefix' })).toBeVisible();
+    await page.getByLabel('Management address').fill('192.168.10.2/24');
+    await page.getByRole('button', { name: 'Save management settings' }).click();
+    await expect(page.getByTestId('mgmt-editor')).toContainText('Management settings saved');
+    await openPage(page, 'MikroTik Manager');
+    await page.getByTestId('mt-CRS326-e2e').getByRole('button', { name: 'Open' }).click();
+    await expect(page.getByTestId('no-mgmt-warning')).toHaveCount(0);
 
     await openPage(page, 'VPN Manager');
     await expect(page.getByRole('heading', { name: 'VPN Manager', exact: true })).toBeVisible();

@@ -9,7 +9,7 @@
 #   /export file=pre-betazen
 #   /system backup save name=pre-betazen
 # Upload this file (WinBox > Files > Upload), then import it:
-#   /import file-name=crs326-enable-filtering-CRS326.rsc verbose=yes
+#   /import file-name=crs326-enable-filtering-crs326.rsc verbose=yes
 # Importing the same file twice is safe: existing objects are found by their betazen: comment and not duplicated.
 # Use Safe Mode (Ctrl+X in the terminal) when you change VLANs, and keep a local console connection.
 # Run in Safe Mode (Ctrl+X) from a port in the management VLAN, or from the local console.

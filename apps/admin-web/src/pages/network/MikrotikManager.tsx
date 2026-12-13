@@ -1,19 +1,19 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiFailure } from '../../api';
-import type { ApiStatus, ArtifactView, MikrotikDevice, ProfileName, ProfileStatus, VerifyResult } from '../../api-network';
+import type { ApiStatus, ArtifactView, GenerateResult, MikrotikDevice, PasteKind, ProfileName, ProfileStatus, VerifyResult } from '../../api-network';
 import { useStepUp } from '../../StepUp';
 import { Badge, CodeBlock, EmptyState, ErrorNote, Field, PageHeader, Spinner, TableWrap } from '../../ui';
 import { Blocked, ConfirmPanel, Gate, Info, Section, fmtTime, useAction, useLoad } from '../ops-common';
 import { ArtifactActions } from './ArtifactActions';
-import { ActorChip, Help, NetStatus, PageNav, isIpv4 } from './net-common';
+import { ActorChip, Help, Mono, NetStatus, PageNav, isIpv4 } from './net-common';
 import { PendingChangeBanner } from './PendingChangeBanner';
 
 const PROFILE_INFO: Record<ProfileName, { title: string; for: 'switch' | 'router' | 'both'; text: string }> = {
   'crs326-vlans': { title: 'Switch VLANs (stage 1)', for: 'switch', text: 'Creates the bridge if missing, bridge ports with PVID and frame types, VLAN table, management VLAN. VLAN filtering stays off.' },
-  'crs326-enable-filtering': { title: 'Enable VLAN filtering (stage 2)', for: 'switch', text: 'One command. Run it in Safe Mode from a port in the management VLAN, otherwise you can lock yourself out of the switch.' },
+  'crs326-enable-filtering': { title: 'Enable VLAN filtering (stage 2)', for: 'switch', text: 'One command. Needs the switch management VLAN and address (Hardware, Ports tab). Run it in Safe Mode from a port in the management VLAN, otherwise you can lock yourself out of the switch.' },
   'ccr2004-base': { title: 'Router base', for: 'router', text: 'VLAN interfaces per carrier, customer IP addresses, routes to carrier networks, NAT for SIP and RTP towards the tunnel.' },
-  'ccr2004-wireguard': { title: 'Router WireGuard', for: 'router', text: 'Creates the tunnel to this VPS. The router makes its own private key; you paste its public key into the VPN Manager.' },
-  'ccr2004-firewall': { title: 'Router firewall', for: 'router', text: 'Isolates carrier VLANs from each other and from the router itself; allows only the tunnel and NATed carrier traffic.' },
+  'ccr2004-wireguard': { title: 'Router WireGuard', for: 'router', text: 'Sets the tunnel address and the peer (this VPS). The router makes its own private key. Order: create the interface on the router, copy its public key into the VPN Manager and apply, then generate this file.' },
+  'ccr2004-firewall': { title: 'Router firewall', for: 'router', text: 'Keeps the carrier VLANs apart from each other and from the router itself, and accepts the tunnel and the NATed carrier traffic between the tunnel and those VLANs. It adds no drop rule for the internet (WAN) side: protect that interface yourself.' },
   rollback: { title: 'Rollback file', for: 'both', text: 'Removes only objects whose comment starts with "betazen:". Never resets the device.' },
 };
 
@@ -25,36 +25,72 @@ function profilesFor(d: MikrotikDevice): ProfileName[] {
 function Generate({ dev, onDone }: { dev: MikrotikDevice; onDone: () => void }) {
   const a = useAction();
   const options = profilesFor(dev);
-  const [sel, setSel] = useState<ProfileName[]>(options.filter((p) => p !== 'rollback' && p !== 'crs326-enable-filtering'));
+  const defaults = options.filter((p) => p !== 'rollback' && p !== 'crs326-enable-filtering');
+  const [sel, setSel] = useState<ProfileName[]>(defaults);
+  // Untouched selection = "default generation": the server makes every file it can and lists the rest as skipped.
+  const [touched, setTouched] = useState(false);
+  const [ack, setAck] = useState(false);
   const [port, setPort] = useState('13231');
   const [rmWg, setRmWg] = useState(false);
-  const [result, setResult] = useState<{ artifacts: ArtifactView[]; diffs: { profile: string; lines: { op: string; text: string }[] }[] } | null>(null);
+  const [result, setResult] = useState<GenerateResult | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const wg = sel.includes('ccr2004-wireguard');
+  const stage2NoMgmt = sel.includes('crs326-enable-filtering') && !dev.device.mgmt;
   async function go() {
     if (sel.length === 0) return setLocal('Select at least one file to generate.');
+    if (stage2NoMgmt && !ack) return setLocal('Confirm that you understand the lock-out risk of stage 2, or add the management VLAN first.');
     if (wg && (!/^\d+$/.test(port) || Number(port) < 1024 || Number(port) > 65535)) return setLocal('The router WireGuard port is 1024 to 65535.');
     setLocal(null);
-    const r = await a.run(() => api<NonNullable<typeof result>>('POST', `/mikrotik/devices/${dev.device.id}/generate`, { profiles: sel, ...(wg ? { wireguardListenPort: Number(port) } : {}), ...(sel.includes('rollback') ? { removeWireguardOnRollback: rmWg } : {}) }));
+    const r = await a.run(() => api<GenerateResult>('POST', `/mikrotik/devices/${dev.device.id}/generate`, { ...(touched ? { profiles: sel } : {}), ...(wg ? { wireguardListenPort: Number(port) } : {}), ...(sel.includes('rollback') ? { removeWireguardOnRollback: rmWg } : {}) }));
     if (r) { setResult(r); onDone(); }
   }
   return (
     <div data-testid="generate">
+      {dev.device.kind === 'router' && (
+        <Info testId="wg-order">
+          <b>Order for the router tunnel</b> (the router creates its own key; this server never sees it):
+          <ol className="mt-1 list-decimal space-y-1 pl-5">
+            <li>VPN Manager: enable the office interface and apply it, so the server has its public key.</li>
+            <li>On the router, in Terminal, create the interface and show its key: <Mono>/interface/wireguard add name=wg-betazen listen-port=13231</Mono> then <Mono>/interface/wireguard print</Mono>. Copy the <b>public-key</b>.</li>
+            <li>VPN Manager: add the router as the office router peer with that public key, and apply.</li>
+            <li>Here: generate the files and import them. The file finds the interface by name and adds the address and the peer.</li>
+          </ol>
+        </Info>
+      )}
+      {dev.device.kind === 'switch' && !dev.device.mgmt && (
+        <Info tone="warn" testId="no-mgmt-warning">
+          This switch has <b>no management VLAN and address</b>. Stage 1 then creates no management address on the switch, and stage 2 (VLAN filtering) can cut you off from it. Add them on the <a className="underline" href="#/hardware">Hardware Connection Center</a>, Ports tab, before you generate stage 2.
+        </Info>
+      )}
       <div className="mb-3 space-y-2">
         {options.map((p) => (
           <label key={p} className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1" checked={sel.includes(p)} onChange={(e) => setSel(e.target.checked ? [...sel, p] : sel.filter((x) => x !== p))} />
+            <input type="checkbox" className="mt-1" checked={sel.includes(p)} onChange={(e) => { setTouched(true); setSel(e.target.checked ? [...sel, p] : sel.filter((x) => x !== p)); }} />
             <span><span className="font-medium">{PROFILE_INFO[p].title}</span><span className="block text-xs text-slate-600">{PROFILE_INFO[p].text}</span></span>
           </label>
         ))}
       </div>
       {wg && <Field label="Router WireGuard listen port"><input className="input w-32 font-mono" value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" /></Field>}
       {sel.includes('rollback') && <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={rmWg} onChange={(e) => setRmWg(e.target.checked)} /> The rollback file also removes the WireGuard interface</label>}
+      {stage2NoMgmt && (
+        <label className="mb-3 flex items-start gap-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-900" data-testid="stage2-ack">
+          <input type="checkbox" className="mt-1" checked={ack} onChange={(e) => setAck(e.target.checked)} />
+          <span>I understand that this switch has no management VLAN or address recorded, so stage 2 can lock me out. I will run it in Safe Mode from the local console.</span>
+        </label>
+      )}
       {local && <p role="alert" className="mb-2 text-sm text-rose-700">{local}</p>}
       <ErrorNote error={a.error} />
       <button className="btn btn-primary" onClick={() => void go()} disabled={a.busy}>{a.busy && <Spinner />} Generate files</button>
       {result && (
         <div className="mt-4 space-y-4" data-testid="generated">
+          {(result.skipped?.length ?? 0) > 0 && (
+            <Info tone="warn" testId="skipped">
+              <b>Not generated:</b>
+              <ul className="mt-1 list-disc pl-5">{result.skipped!.map((x) => <li key={x.profile}><span className="font-medium">{PROFILE_INFO[x.profile as ProfileName]?.title ?? x.profile}</span>: {x.reason}</li>)}</ul>
+              <p className="mt-1 text-xs">The other files were generated. Fix the reason, then generate again.</p>
+            </Info>
+          )}
+          {(result.warnings ?? []).map((w) => <Info key={w.profile} tone="warn" testId="gen-warning">{w.message}</Info>)}
           {result.diffs.map((d) => (
             <details key={d.profile} className="rounded-lg border border-slate-200 p-3 text-sm">
               <summary className="cursor-pointer font-medium">Changes since the previous file: {PROFILE_INFO[d.profile as ProfileName]?.title ?? d.profile} ({d.lines.filter((l) => l.op !== '=').length})</summary>
@@ -62,14 +98,14 @@ function Generate({ dev, onDone }: { dev: MikrotikDevice; onDone: () => void }) 
             </details>
           ))}
           {result.artifacts.map((x) => <ArtifactActions key={x.id} art={x} onChanged={onDone} />)}
-          <ImportHelp filename={result.artifacts[0]?.filename ?? 'file.rsc'} />
+          <ImportHelp filenames={result.artifacts.map((x) => x.filename)} />
         </div>
       )}
     </div>
   );
 }
 
-function ImportHelp({ filename }: { filename: string }) {
+function ImportHelp({ filenames }: { filenames: string[] }) {
   return (
     <div className="rounded-lg bg-slate-50 p-3 text-sm" data-testid="import-help">
       <h4 className="font-medium">How to import (you do this on the MikroTik) <ActorChip actor="manual" /></h4>
@@ -80,17 +116,33 @@ function ImportHelp({ filename }: { filename: string }) {
         <li>Open <b>Terminal</b> and import it.</li>
       </ol>
       <CodeBlock title="RouterOS Terminal: backup first" code={'/export file=pre-betazen\n/system backup save name=pre-betazen'} />
-      <CodeBlock title="RouterOS Terminal: import" code={`/import file-name=${filename} verbose=yes`} />
+      <CodeBlock title="RouterOS Terminal: import (in the order listed, stage 1 before stage 2)" code={filenames.map((f) => `/import file-name=${f} verbose=yes`).join('\n')} />
       <p className="text-xs text-slate-600">Then press Safe Mode again to keep the changes. Importing twice is safe: every object is checked before it is added.</p>
     </div>
   );
 }
 
+/** What the owner runs in the router Terminal for each kind the API accepts. Record<PasteKind, ...> makes a missing or unknown kind a compile error. */
+const PASTE_COMMANDS: Record<PasteKind, string> = {
+  resource: '/system/resource/print',
+  bridges: '/interface/bridge/print terse',
+  bridge_ports: '/interface/bridge/port/print terse',
+  bridge_vlans: '/interface/bridge/vlan/print terse',
+  wg_peers: '/interface/wireguard/peers/print terse',
+  addresses: '/ip/address/print terse',
+  routes: '/ip/route/print terse',
+};
+const PASTE_KINDS_FOR: Record<'switch' | 'router', PasteKind[]> = {
+  switch: ['bridge_vlans', 'bridge_ports', 'bridges', 'addresses', 'resource'],
+  router: ['addresses', 'routes', 'wg_peers', 'resource'],
+};
+
 function ReportAndVerify({ dev, onDone }: { dev: MikrotikDevice; onDone: () => void }) {
   const a = useAction();
   const v = useAction();
   const cfg = useLoad<{ items: ArtifactView[]; profiles: ProfileStatus[] }>(`/mikrotik/devices/${dev.device.id}/configurations`);
-  const [kind, setKind] = useState('/interface/bridge/vlan/print terse');
+  const kinds = PASTE_KINDS_FOR[dev.device.kind === 'switch' ? 'switch' : 'router'];
+  const [kind, setKind] = useState<PasteKind>(kinds[0]!);
   const [text, setText] = useState('');
   const [res, setRes] = useState<VerifyResult | null>(null);
   const [local, setLocal] = useState<string | null>(null);
@@ -132,7 +184,7 @@ function ReportAndVerify({ dev, onDone }: { dev: MikrotikDevice; onDone: () => v
       <h4 className="mt-3 text-sm font-medium">Verify from the device state</h4>
       <p className="text-xs text-slate-600">Run the command on the MikroTik in <b>Terminal</b> and paste the result. Keys in the paste are discarded before parsing; the paste itself is not stored.</p>
       <div className="mt-2 grid grid-cols-1 gap-x-3 sm:grid-cols-2">
-        <Field label="Which command"><select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>{['/system/resource/print', '/interface/print terse', '/interface/bridge/vlan/print terse', '/interface/bridge/port/print terse', '/interface/wireguard/peers/print terse', '/ip/address/print terse', '/ip/route/print terse'].map((k) => <option key={k} value={k}>{k}</option>)}</select></Field>
+        <Field label="Which command"><select className="input" value={kind} onChange={(e) => setKind(e.target.value as PasteKind)}>{kinds.map((k) => <option key={k} value={k}>{PASTE_COMMANDS[k]}</option>)}</select></Field>
       </div>
       <textarea className="input h-28 font-mono text-xs" value={text} onChange={(e) => setText(e.target.value)} aria-label="Pasted device output" spellCheck={false} />
       {local && <p role="alert" className="mt-1 text-sm text-rose-700">{local}</p>}

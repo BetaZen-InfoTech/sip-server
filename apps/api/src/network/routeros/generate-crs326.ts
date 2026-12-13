@@ -1,7 +1,7 @@
 import { NetError } from '../contracts';
 import type { DeviceDoc, HwPort } from '../hardware/hardware-model';
 import { handoffVlan, type HandoffDoc } from '../hardware/handoff-model';
-import { Rsc, q } from './rsc-builder';
+import { Rsc, q, rscFilename } from './rsc-builder';
 
 export interface SwitchInput {
   device: DeviceDoc;
@@ -94,7 +94,7 @@ export function buildSwitchPlan(i: SwitchInput): SwitchPlan {
   };
 }
 
-const header = (i: SwitchInput, profile: string, title: string) => ({ profile, title, device: `${q.label(i.device.label)} (${i.device.model})`, revision: i.revision, filename: i.filename ?? `${profile}-${q.label(i.device.label).replace(/ /g, '_')}.rsc` });
+const header = (i: SwitchInput, profile: string, title: string) => ({ profile, title, device: `${q.label(i.device.label)} (${i.device.model})`, revision: i.revision, filename: i.filename ?? rscFilename(profile, i.device.label) });
 
 /** Stage 1: bridge, ports, VLAN table. VLAN filtering stays off, so nothing is cut yet. */
 export function generateCrs326Vlans(i: SwitchInput): string {

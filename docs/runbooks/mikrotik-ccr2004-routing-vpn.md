@@ -29,7 +29,7 @@ Panel: VPN Manager, Hardware Connection Center, MikroTik Manager, SIP. Router: *
 
 ## Order matters
 
-All CCR2004 files need the office router to exist as a VPN peer first, and the peer needs the router's public key, which exists only after the tunnel interface exists on the router. The older guides say "generate the Router WireGuard file, import it, then add the peer". The code refuses that: generation stops with "add the office router as a VPN peer first". Follow the order below.
+All CCR2004 files need the office router to exist as a VPN peer first, and the peer needs the router's public key, which exists only after the tunnel interface exists on the router. Generating the Router WireGuard file first and adding the peer afterwards does not work: generation stops with "add the office router as a VPN peer first". The panel states the same order where you work: in MikroTik Manager (box "Order for the router tunnel", on every router), in the VPN Manager (hint of the peer public key field) and in the guides. Follow the order below. The server never creates or stores the router's private key: the router makes it, and only the public key is entered.
 
 ## Steps
 
@@ -46,7 +46,7 @@ All CCR2004 files need the office router to exist as a VPN peer first, and the p
    Copy the `public-key` value (44 characters ending in `=`). The private key stays on the router. The generated file reuses this interface by its name `wg-betazen`.
 4. **Add the router as a peer** (VPN Manager > Add peer): Interface "Office VPN", Kind "Office router (CCR2004)", a name, paste the public key. "Extra networks behind this peer" is optional (for example your office LAN). Keep keepalive 25. Press **Add peer**. Only one router peer is allowed on the office interface.
 5. **Apply the VPN again** (banner "The saved VPN settings are not applied" > **Apply**, window 60 to 1800 seconds, then **Confirm and keep**). A router peer needs a rollback window; 0 is not accepted for it.
-6. **Generate the tunnel file** (MikroTik Manager > Open the router): tick **only Router WireGuard**, press **Generate files**, download `ccr2004-wireguard-<label>.rsc`. Do not tick the base file yet: it is refused until a handoff is activated, and a refusal stops the whole generation. The file sets the tunnel address on `wg-betazen` and adds the peer: the VPS public key, `endpoint-address` = your VPS public address, `endpoint-port` = the office port (51821 unless you changed it), `allowed-address` = the VPS tunnel address `/32`, keepalive 25 s. It contains no private key. If the peer has a pre-shared key the file is a one-time secret download.
+6. **Generate the tunnel file** (MikroTik Manager > Open the router): press **Generate files**, download `ccr2004-wireguard-<label in lower case>.rsc`. With the default selection (nothing ticked or unticked by you) the panel generates every file that can be produced and lists the others under "Not generated" with the reason: before a handoff is activated the Router base file is reported there, and the tunnel and firewall files are still made. If you tick files yourself, each ticked file must be producible, otherwise the request is refused with that file's error. The file sets the tunnel address on `wg-betazen` and adds the peer: the VPS public key, `endpoint-address` = your VPS public address, `endpoint-port` = the office port (51821 unless you changed it), `allowed-address` = the VPS tunnel address `/32`, keepalive 25 s. It contains no private key. If the peer has a pre-shared key the file is a one-time secret download.
 7. **Import it on the router** (manual). In WinBox press **Safe Mode**, back up:
 
    ```routeros
@@ -55,7 +55,7 @@ All CCR2004 files need the office router to exist as a VPN peer first, and the p
    /system backup save name=pre-betazen
    ```
 
-   Upload the file (WinBox > Files) and import it with the exact file name that Files shows (the name in the file's header comment is spelled differently):
+   Upload the file (WinBox > Files) and import it with the exact file name that Files shows. It is the same name as the download and as the `/import` line in the file's header comment and in the panel's "How to import" box:
 
    ```routeros
    # Runs on the MikroTik: RouterOS Terminal
@@ -64,14 +64,14 @@ All CCR2004 files need the office router to exist as a VPN peer first, and the p
 
    Press Safe Mode again to keep it.
 8. **Check the tunnel** (VPN Manager > Peers > **Diagnose** > **Run checks**). You want "Handshake" under 180 s ("ok"), traffic in both directions, "through WireGuard" for the route, and ping replies. If not, see the errors table.
-9. **Activate the handoff** (Hardware Connection Center > Operator handoffs > Open wizard > 3. Readiness and activation > **Activate**, step-up). It works only when the status is `ready`. It reserves a SIP transport port (UDP 5071 to 5079; the wizard shows "SIP transport <port>/udp") and adds the operator's signalling and media networks to the router peer's allowed addresses. A VPN change that would replace a route the server already has is refused.
+9. **Activate the handoff** (Hardware Connection Center > Operator handoffs > Open wizard > 3. Readiness and activation > **Activate**, with step-up verification). It works only when the status is `ready`. Activating is not itself a staged change with a rollback timer: it marks the handoff active and flags the office VPN as changed. The staged part is the VPN apply of step 10. It reserves a SIP transport port (UDP 5071 to 5079; the wizard shows "SIP transport <port>/udp") and adds the operator's signalling and media networks to the router peer's allowed addresses. A VPN change that would replace a route the server already has is refused.
 10. **Apply the VPN again** (Apply, window, **Confirm and keep**), then **apply the SIP configuration** (SIP page, section 6) so Asterisk gets the carrier transport bound to the server tunnel address.
-11. **Generate the base and firewall files** (MikroTik Manager): tick **Router base** and **Router firewall**, press **Generate files**, download both, then import them on the router as in step 7 (backup first, Safe Mode, exact file name).
+11. **Generate the base and firewall files** (MikroTik Manager): leave the default selection (Router base, Router WireGuard, Router firewall) and press **Generate files**, download the files, then import them on the router as in step 7 (backup first, Safe Mode, exact file name).
    - **Router base** per handoff: a VLAN interface `vlan<id>-<operator>` on the router port, the customer IP on it, address lists `bz-<operator>-sig` and `bz-<operator>-media`, routes to every signalling and media network via the operator gateway, a source NAT from the server tunnel address leaving through that VLAN (to the customer IP), a destination NAT for UDP 5060 arriving on that VLAN from the signalling networks to the server tunnel address at the transport port (5071 to 5079), and a destination NAT for UDP 10000 to 20000 from the media networks to the server tunnel address. No default route is touched.
-   - **Router firewall**: an interface list `bz-carrier-vlans`, input accepts established traffic and UDP to the router's WireGuard port and drops anything from the carrier VLANs to the router itself. Forwarding allows tunnel to carrier, NATed carrier to tunnel, and established carrier traffic, and drops carrier to carrier and carrier to anything else. It adds no rule that drops internet traffic to the router: the router's own default firewall stays your responsibility.
+   - **Router firewall**: an interface list `bz-carrier-vlans`, input accepts established traffic and UDP to the router's WireGuard port and drops anything from the carrier VLANs to the router itself. Forwarding allows tunnel to carrier, NATed carrier to tunnel, and established carrier traffic, and drops carrier to carrier and carrier to anything else. It does **not** drop other traffic arriving from the internet (WAN) side, neither to the router nor through it: no such rule is generated, so the router's own default firewall or your own rules stay your responsibility.
 12. **SIP ALG** (manual): the base file does not configure it and says to disable it if enabled. On the router run `/ip/firewall/service-port/print`. If the `sip` entry is not disabled, disable it (`/ip/firewall/service-port/set sip disabled=yes`); this is the standard RouterOS command, not generated by the panel.
 13. **Check the router's own port settings** (manual, RouterOS behaviour that the panel does not check): the router port that carries the VLAN interface should not be a member of a bridge on the router, otherwise the VLAN interface does not receive the traffic. Check with `/interface/bridge/port/print`.
-14. **Report and verify.** In MikroTik Manager press **I imported it** for each file. "Verify from the device state" compares the router's addresses, routes and WireGuard peer with what was generated, and checks the VPS side (handshake younger than 180 s, a route towards a carrier network through `wg-bzoffice`). The paste verification box has a known defect, see Validation. Finally run **Diagnose** with the optional "SIP OPTIONS target" (an address inside the operator's signalling network).
+14. **Report and verify.** In MikroTik Manager press **I imported it** for each file. "Verify from the device state" compares the router's addresses, routes and WireGuard peer with what was generated, and checks the VPS side (handshake younger than 180 s, a route towards a carrier network through `wg-bzoffice`). The box offers `/ip/address/print terse`, `/ip/route/print terse`, `/interface/wireguard/peers/print terse` and `/system/resource/print`; run the one shown and paste it. Finally run **Diagnose** with the optional "SIP OPTIONS target" (an address inside the operator's signalling network).
 
 ## Expected result
 
@@ -81,7 +81,7 @@ The Peers table shows the router peer with a recent handshake. `/interface/wireg
 
 - VPN Manager > Peers > Diagnose (handshake, bytes, route, ping, SIP OPTIONS).
 - Network & VPN > "Route lookup and ping": an operator signalling address must go out through `wg-bzoffice`.
-- MikroTik Manager verification. Known defect in this release: the paste box sends the command text where the server expects a short type name, so a paste can be refused with a validation error. Compare the router output with the generated file by eye until it is fixed. The VPS-side checks alone never mark a file verified; at least one check observed on the router must pass.
+- MikroTik Manager verification (paste of the commands named in step 14). The VPS-side checks alone never mark a file verified; at least one check observed on the router must pass.
 - A real call test with a number from the operator, as in the carrier runbooks.
 
 ## Common errors

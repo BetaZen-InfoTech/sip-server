@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
-import { type CallHandler, type ExecutionContext, Inject, Injectable, type NestInterceptor } from '@nestjs/common';
+import { type CallHandler, type ExecutionContext, HttpException, Inject, Injectable, type NestInterceptor } from '@nestjs/common';
 import type { Response } from 'express';
 import { defer, lastValueFrom, type Observable } from 'rxjs';
+import { z } from 'zod';
 import type { AppContext } from '../app-context';
+import { AuthError } from '../auth/owner-auth.service';
 import { isDuplicateKey } from '../database/mongo';
+import type { JobDoc } from '../jobs/job.service';
 import { canonicalJson } from '../security/audit-log';
 import { ApiError, type AppRequest } from './http-support';
+import { jobOut } from './ops-support';
 import { APP_CONTEXT } from './tokens';
 
 /**
@@ -95,8 +99,13 @@ interface AdminIdemDoc {
   state: 'in_progress' | 'completed';
   response?: unknown;
   response_omitted?: boolean;
+  /** The request failed after it had started this job: a retry gets the job, never a second one. */
+  job_id?: string;
   created_at: Date;
 }
+
+/** Errors a handler raises on purpose: the request was refused or its outcome is known. Anything else is an internal failure. */
+const isDeliberate = (err: unknown) => err instanceof ApiError || err instanceof AuthError || err instanceof HttpException || err instanceof z.ZodError;
 
 /** Registered once as a global interceptor of the admin app (guards have already run: the owner session exists). */
 @Injectable()
@@ -148,22 +157,40 @@ export class AdminContractInterceptor implements NestInterceptor {
       if (row.state === 'in_progress') {
         // A crashed process leaves its marker behind: after two minutes it counts as abandoned.
         if (this.ctx.now().getTime() - row.created_at.getTime() > ABANDONED_MS) {
-          const gone = await col.deleteOne({ _id: id, state: 'in_progress', created_at: row.created_at });
+          const abandoned = { _id: id, state: 'in_progress' as const, created_at: row.created_at };
+          const job = await this.ctx.jobs.startedFor(id, row.created_at);
+          if (job) {
+            await col.updateOne(abandoned, { $set: { state: 'completed', response: null, job_id: job._id } });
+            return this.startedJob(res, job);
+          }
+          const gone = await col.deleteOne(abandoned);
           if (gone.deletedCount === 1) return this.run(context, key, work);
         }
         res.setHeader('Retry-After', '1');
         throw new ApiError(409, 'idempotency_in_progress', 'a request with this Idempotency-Key is still being processed');
       }
+      if (row.job_id) return this.startedJob(res, await this.ctx.jobs.get(row.job_id));
       res.setHeader('Idempotent-Replayed', 'true');
       if (row.response_omitted) throw new ApiError(409, 'idempotent_response_unavailable', 'the original request completed, but its response was too large to store; read the resource instead of retrying');
       return row.response;
     }
     let result: unknown;
+    req.idempotencyRef = id; // metaOf() hands it to JobService.start, which stores it on the job
     try {
       result = await work();
     } catch (err) {
-      // A failed request is forgotten so the same key can be retried.
-      await col.deleteOne({ _id: id, app_id: ns, state: 'in_progress', created_at: createdAt }).catch(() => undefined);
+      const marker = { _id: id, app_id: ns, state: 'in_progress' as const, created_at: createdAt };
+      let job: { _id: string } | null = null;
+      if (!isDeliberate(err)) {
+        try {
+          job = await this.ctx.jobs.startedFor(id, createdAt);
+        } catch {
+          // Unknown whether a job runs: keep the marker. The abandoned-marker path above looks again before anything is started.
+          throw err;
+        }
+      }
+      // A failed request is forgotten so the same key can be retried, unless it failed (e.g. its audit entry) after it had started a job.
+      await (job ? col.updateOne(marker, { $set: { state: 'completed', response: null, job_id: job._id } }) : col.deleteOne(marker)).catch(() => undefined);
       throw err;
     }
     // The status code is not stored: Nest applies the handler's @HttpCode again on replay.
@@ -185,5 +212,16 @@ export class AdminContractInterceptor implements NestInterceptor {
       }
     }
     return result;
+  }
+
+  /** Answers a retry whose first request failed after starting a job. The warning keeps that failure visible: it is not a clean replay. */
+  private startedJob(res: Response, job: Omit<JobDoc, 'output'> | null): unknown {
+    res.setHeader('Idempotent-Replayed', 'true');
+    if (!job) throw new ApiError(409, 'idempotent_response_unavailable', 'the original request started a job that is no longer recorded; check the job list instead of retrying');
+    return {
+      job: jobOut(job),
+      jobId: job._id,
+      warning: { code: 'request_incomplete', message: 'the original request started this job but failed before it was fully recorded, so its audit entry may be missing; check the audit log and the server log' },
+    };
   }
 }

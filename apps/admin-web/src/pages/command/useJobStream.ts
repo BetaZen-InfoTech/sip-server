@@ -100,7 +100,10 @@ export function useJobStream(id: string, onFinished?: (j: Job) => void) {
         source.close();
         es = null;
         void refreshJob().then((j) => {
-          if (j && !stop) finish(j);
+          if (stop) return;
+          // `end` also comes when the session behind the stream was replaced (step-up) or ended: the job may still be running.
+          if (j && isDone(j)) finish(j);
+          else startPolling();
         });
       });
       // EventSource reconnects by itself; only a stream that never opened, or that the browser gave up on, falls back.

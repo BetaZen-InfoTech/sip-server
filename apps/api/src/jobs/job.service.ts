@@ -27,6 +27,8 @@ export interface JobDoc {
   output: JobLine[];
   /** Lines ever written (output keeps only the last MAX_LINES); absent on jobs recorded before 0.8.0. */
   output_total?: number;
+  /** Id of the `idempotency_keys` row of the admin request that started this job (API-03); absent without an Idempotency-Key. */
+  idempotency_ref?: string;
   /** Present (true) only while the job is unfinished. */
   active_lock?: true;
 }
@@ -43,6 +45,8 @@ export class JobError extends Error {
 export interface RequestMeta {
   ip?: string | null;
   requestId?: string | null;
+  /** Set by metaOf() for a request with an Idempotency-Key; stored on the job so a retry can find it. */
+  idempotencyRef?: string | null;
 }
 
 type SuccessHook = (job: JobDoc) => Promise<void>;
@@ -137,6 +141,7 @@ export class JobService {
       requested_by: actorId,
       created_at: this.now(),
       output: [],
+      ...(meta.idempotencyRef ? { idempotency_ref: meta.idempotencyRef } : {}),
       active_lock: true,
     };
     try {
@@ -298,6 +303,17 @@ export class JobService {
 
   async get(id: string) {
     return this.col().findOne({ _id: id });
+  }
+
+  /**
+   * The first job started by the admin request with this idempotency row (API-03), or null. A job that failed before it was handed
+   * to the agent (its request could not be audited) never ran and does not count. `since` bounds the scan (created_at is indexed).
+   */
+  async startedFor(idempotencyRef: string, since: Date) {
+    return this.col().findOne(
+      { created_at: { $gte: since }, idempotency_ref: idempotencyRef, $or: [{ status: { $ne: 'failed' } }, { started_at: { $type: 'date' } }] },
+      { sort: { created_at: 1 }, projection: { output: 0 } },
+    );
   }
 
   /** Last successful job of an op (for status displays). */

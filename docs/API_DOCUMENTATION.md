@@ -477,6 +477,8 @@ Owner-only, under `/admin/v1` (session cookie plus CSRF; step-up where noted). *
 | MikroTik | `GET /mikrotik/devices`, `POST /mikrotik/devices/:id/generate` `/import-report` `/verify`, `GET /mikrotik/devices/:id/configurations`, `PUT/DELETE /mikrotik/devices/:id/api`, `POST /mikrotik/devices/:id/api/test` |
 | Downloads | `GET /artifacts`, `GET /artifacts/:id`, `POST /artifacts/:id/download` (POST on purpose), `DELETE /artifacts/:id`, `POST /artifacts/export-plan`, `/import-plan/preview` and `/apply`, `/netplan-secondary`, `/firewall-diff`, `/diagnostic-report` |
 
+MikroTik generate: `profiles` is optional. Omitted, the device's default files are produced best-effort and the response lists the others in `skipped` (`profile`, `code`, `reason`); given, every listed profile must be producible or the request fails with that profile's error. The response also carries `warnings` (for example stage 2 for a switch without a management VLAN). `verify` by paste takes the kinds `resource`, `bridges`, `bridge_ports`, `bridge_vlans`, `wg_peers`, `addresses`, `routes`. These routes are not part of the public `/v1` OpenAPI document.
+
 Errors use the usual envelope. Network error codes include `cidr_overlap` (409), `change_pending` (409), `lockout_risk` (422), `protected_port` (422), `managed_elsewhere` (422), `carrier_fields_missing` (409), `carrier_overlap` (409), `routeros_unsupported` (422), `artifact_expired` (410) and `secret_consumed` (410).
 
 ## Admin API additions in the gap round (owner routes under `/admin/v1`, not `/v1`)
@@ -494,4 +496,4 @@ Errors use the usual envelope. Network error codes include `cidr_overlap` (409),
 | `POST /domains/tls/renew`, `POST /domains/tls-test`, `GET\|PUT /domains/provider`, `POST /domains/provider/test\|plan\|apply` | TLS renewal and DNS provider (SSL-02, DNS-03) |
 | `GET /ivr/callbacks` | call-back requests of the IVR call-back node (503 when the service is not wired) |
 
-Headers (API-03): `Idempotency-Key` on job-starting mutations (a repeat returns the first response with `Idempotent-Replayed: true`; the same key with another request gives 422 `idempotency_key_reused`); `If-Match` with the `ETag` of `GET /config/sets/asterisk.generated` on its apply (a stale value gives 412 `precondition_failed`).
+Headers (API-03): `Idempotency-Key` on job-starting mutations (a repeat returns the first response with `Idempotent-Replayed: true`; the same key with another request gives 422 `idempotency_key_reused`; if the first request started a job and then failed, for example because its audit entry could not be written, it answers 500, and a repeat starts nothing and returns `{ job, jobId, warning: { code: "request_incomplete" } }`); `If-Match` with the `ETag` of `GET /config/sets/asterisk.generated` on its apply (a stale value gives 412 `precondition_failed`).

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
@@ -11,7 +11,7 @@ import { OP_SCHEMAS } from '../agent/ops';
 import { combinedRuns } from '../jobs/runs-view';
 import { tlsCertInfo } from '../system/system-info';
 import { ApiError, metaOf, parseBody, type AppRequest } from './http-support';
-import { OwnerSessionGuard, RequireStepUp } from './owner-session.guard';
+import { NoSessionTouch, OwnerSessionGuard, RequireStepUp, sessionCookieName } from './owner-session.guard';
 import { APP_CONTEXT } from './tokens';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,6 +24,8 @@ const MAX_STREAMS = 8;
 /** A stream ends after this long; the panel reconnects with Last-Event-ID. */
 const MAX_STREAM_MS = 30 * 60_000;
 const HEARTBEAT_MS = 15_000;
+/** How often an open stream checks that the owner session behind it is still valid. */
+const SESSION_CHECK_MS = 2_000;
 
 export const SETTING_ACTIVE_DOMAINS = 'domains.active';
 
@@ -115,9 +117,11 @@ export class OperationsController {
 
   /**
    * Server-sent events for one job: `line` (id = absolute line number, so Last-Event-ID resumes),
-   * `status`, then `end`. The panel falls back to polling GET /jobs/:id when a stream cannot be held.
+   * `status`, then `end`. When the session is revoked, logged out, rotated or expired meanwhile, the stream stops with an `end`
+   * event carrying `reason: "session_ended"`; the stream itself never extends the session. The panel falls back to polling GET /jobs/:id when a stream cannot be held.
    */
   @Get('jobs/:id/events')
+  @NoSessionTouch()
   async events(@Param('id') id: string, @Query() query: Record<string, unknown>, @Req() req: AppRequest, @Res() res: Response) {
     if (!UUID.test(id)) throw new ApiError(404, 'not_found', 'job not found');
     const q = EventsQuery.parse(query);
@@ -141,10 +145,19 @@ export class OperationsController {
     };
     let lastStatus = '';
     let lastBeat = Date.now();
+    let lastCheck = Date.now(); // the guard has just validated the session
+    const token = String(req.cookies?.[sessionCookieName(this.ctx.config.COOKIE_SECURE)] ?? '');
     const startedAt = Date.now();
     try {
       for (let snap: typeof first | null = first; !closed && Date.now() - startedAt < MAX_STREAM_MS; snap = await this.ctx.jobs.linesAfter(id, next)) {
         if (!snap) break;
+        if (Date.now() - lastCheck >= SESSION_CHECK_MS) {
+          if (!(await this.ctx.auth.validateSession(token, { touch: false }))) {
+            send('end', { status: snap.status, reason: 'session_ended', exitCode: null, error: null });
+            break;
+          }
+          lastCheck = Date.now();
+        }
         for (const l of snap.lines) {
           send('line', { seq: l.seq, t: l.line.t.toISOString(), s: l.line.s, l: l.line.l }, l.seq);
           next = l.seq + 1;
@@ -164,6 +177,10 @@ export class OperationsController {
         }
         await new Promise((r) => setTimeout(r, 400));
       }
+    } catch (err) {
+      // The headers are out, so this cannot become a JSON error. Close without `end` (also when the session could not be checked):
+      // the browser reconnects and passes the guard again.
+      new Logger('api').error(`[${req.requestId}] job event stream closed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       openStreams--;
       res.end();
