@@ -45,9 +45,7 @@ fi
   echo "version $VERSION"
   echo "commit $COMMIT${DIRTY:+-dirty}"
   echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  (cd "$OUT/release" && find . -type f ! -name MANIFEST | LC_ALL=C sort | sed 's#^\./##' | while read -r f; do
-    echo "file $(sha256sum "$f" | cut -d' ' -f1)  $f"
-  done)
+  (cd "$OUT/release" && find . -type f ! -name MANIFEST | LC_ALL=C sort | sed 's#^\./##' | xargs -d '\n' sha256sum | sed -E 's/^([0-9a-f]{64}) [ *]/file \1  /')
 } > "$OUT/release/MANIFEST"
 
 tar -C dist-release -czf "dist-release/$NAME.tar.gz" "$NAME"
