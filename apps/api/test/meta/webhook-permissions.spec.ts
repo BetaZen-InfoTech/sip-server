@@ -46,8 +46,8 @@ describe('WhatsApp (Meta) webhooks and call permissions', () => {
     c = await w.create();
     await w.h.ctx.meta.connections.setCredentials(c._id, { accessToken: TOKEN, appSecret: APP_SECRET }, OWNER);
     c = await w.h.ctx.meta.connections.getDoc(c._id);
-  });
-  afterEach(async () => w.close());
+  }, 120_000); // harness build runs all migrations; slow under CPU load
+  afterEach(async () => w?.close());
 
   it('answers the GET handshake only for the right verify token and records the evidence', async () => {
     const { verifyToken } = await w.h.ctx.meta.connections.revealVerifyToken(c._id, OWNER);
@@ -65,6 +65,14 @@ describe('WhatsApp (Meta) webhooks and call permissions', () => {
     await expect(w.h.ctx.meta.webhooks.receive(c.hook_key, Buffer.from(`${raw.toString()} `), sign(raw))).rejects.toMatchObject({ status: 401 }); // one byte more
     await expect(w.h.ctx.meta.webhooks.receive('no-such-hook-key', raw, sign(raw))).rejects.toMatchObject({ status: 404 });
     expect((await w.h.ctx.meta.connections.getDoc(c._id)).evidence.signature_failures.count).toBe(3);
+    expect(await w.h.db.col('meta_call_permissions').countDocuments({})).toBe(0);
+  });
+
+  it('a connection without an app secret answers 503 meta_not_ready (Meta retries) and counts no signature failure', async () => {
+    await w.h.db.col('meta_connections').updateOne({ _id: c._id as never }, { $set: { 'secrets.app_secret_id': null } });
+    const raw = permissionReply();
+    await expect(w.h.ctx.meta.webhooks.receive(c.hook_key, raw, sign(raw))).rejects.toMatchObject({ status: 503, code: 'meta_not_ready' });
+    expect((await w.h.ctx.meta.connections.getDoc(c._id)).evidence.signature_failures.count).toBe(0);
     expect(await w.h.db.col('meta_call_permissions').countDocuments({})).toBe(0);
   });
 

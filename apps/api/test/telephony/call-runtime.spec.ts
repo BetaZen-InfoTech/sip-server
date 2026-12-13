@@ -1,12 +1,14 @@
 import type { CallSessionDoc } from '../../src/telephony/call-model';
 import { makeHarness, until, OWNER, type Harness } from '../support/call-harness';
 
+// Each harness build runs every migration (~260 index creations) on a fresh database; under CPU load that alone takes tens of seconds.
+const HOOK_MS = 120_000;
 const INTERNAL = { context: 'bz-internal', exten: '1002', caller: '1001', args: ['ep', 'bob'] };
 
 describe('call runtime: controlled calls', () => {
   let h: Harness;
-  beforeEach(async () => (h = await makeHarness()));
-  afterEach(async () => h.close());
+  beforeEach(async () => (h = await makeHarness()), HOOK_MS);
+  afterEach(async () => h?.close());
   const reqs = (m: string, re: RegExp) => h.stub.requestsMatching(m, re);
 
   it('internal call: ring, bridge, dial, answer, active, hangup, final record', async () => {
@@ -218,8 +220,8 @@ describe('call runtime: outbound safety', () => {
     // Phase 13: the fraud policy's per-endpoint rate (1 call/s) would refuse the second call first; these tests are about the trunk and global limits.
     const p = await h.ctx.fraud.policy();
     await h.ctx.fraud.updatePolicy({ ...p, endpointDefaults: { cps: 100, maxConcurrent: 1000 } }, 'owner-1');
-  });
-  afterEach(async () => h.close());
+  }, HOOK_MS);
+  afterEach(async () => h?.close());
   const out = (o: { dest?: string; caller?: string; name?: string; trunk?: string } = {}) =>
     h.startCall({ context: 'bz-out-jio-main', exten: 's', caller: o.caller ?? '+911140000001', name: o.name ?? 'PJSIP/alice-0000abcd', args: ['out', o.trunk ?? 'jio-main', o.dest ?? '+919876543210'] });
 
@@ -274,7 +276,7 @@ describe('call runtime: outbound safety', () => {
 
 describe('call runtime: connection loss and reconciliation', () => {
   let h: Harness;
-  afterEach(async () => h.close());
+  afterEach(async () => h?.close());
 
   it('socket drop: reconnects, keeps live calls controllable, re-subscribes', async () => {
     h = await makeHarness();
@@ -397,6 +399,52 @@ describe('call runtime: connection loss and reconciliation', () => {
     await until(async () => (await h.session(c.sid))?.state === 'completed');
   });
 
+  it('API restart: a restored call still holds its slot, and the slot is free again once it ends', async () => {
+    h = await makeHarness();
+    await h.ctx.calls.updateSettings({ maxActiveCalls: 1 }, OWNER);
+    const c = await h.startCall(INTERNAL);
+    await h.connect(c);
+    await h.ctx.calls.stop();
+    h.ctx.calls.start();
+    await h.ctx.calls.waitConnected();
+    expect(h.ctx.calls.channelsSnapshot().total).toBe(1); // the restored call, counted once (its restart reservation is gone)
+    const a2 = h.stub.inbound({ ...INTERNAL, id: 'after-restart-a2' });
+    const refused = await until(async () => {
+      const x = await h.db.col<CallSessionDoc>('call_sessions').findOne({ a_channel_id: a2 });
+      return x?.end_reason ? x : null;
+    });
+    expect(refused.end_reason).toBe('capacity');
+    h.stub.hangup(c.a);
+    await until(async () => (await h.session(c.sid))?.state === 'completed');
+    await h.ctx.calls.idle();
+    expect(h.ctx.calls.channelsSnapshot().total).toBe(0);
+    const c3 = await h.startCall(INTERNAL); // admitted: nothing was left reserved
+    expect((await h.session(c3.sid))!.end_reason).toBeNull();
+  });
+
+  it('a call that became final without its final event (the process died in between) gets the event at the next start, once', async () => {
+    h = await makeHarness({ start: false });
+    const row = (id: string) => ({ _id: id, state: 'completed', controlled: true, direction: 'internal', from: '1001', to: '1002', a_channel_id: `gone-${id.slice(0, 4)}`, bridge_id: null, hold_bridge_id: null, legs: [], created_at: new Date(Date.now() - 120_000), ringing_at: null, answered_at: new Date(Date.now() - 100_000), ended_at: new Date(Date.now() - 60_000), talk_seconds: 40, end_reason: 'hangup', hangup_cause: 16, hangup_text: null, version: 3 });
+    const lost = '66666666-6666-4666-8666-666666666666';
+    const complete = '77777777-7777-4777-8777-777777777777';
+    const old = '88888888-8888-4888-8888-888888888888';
+    await h.db.col('call_sessions').insertMany([row(lost), row(complete), { ...row(old), ended_at: new Date(Date.now() - 7 * 3_600_000) }] as never);
+    await h.db.col('call_events').insertOne({ _id: 'evt-complete-1', session_id: complete, seq: 1, type: 'ended', leg_id: null, at: new Date(), data: { reason: 'hangup', cause: 16 } } as never);
+    h.ctx.calls.start();
+    await h.ctx.calls.waitConnected();
+    const events = (sid: string) => h.db.col('call_events').find({ session_id: sid, type: 'ended' } as never).toArray();
+    const written = await until(async () => ((await events(lost)).length ? events(lost) : null));
+    expect(written).toHaveLength(1);
+    expect(written[0]!.data).toMatchObject({ reason: 'hangup', cause: 16 });
+    expect(await events(complete)).toHaveLength(1); // it had its event: untouched
+    expect(await events(old)).toHaveLength(0); // outside the window: left alone
+    // A reconnect in the same process does not write it again.
+    h.stub.dropSocket();
+    await until(() => !h.ctx.calls.isConnected());
+    await h.ctx.calls.waitConnected();
+    expect(await events(lost)).toHaveLength(1);
+  });
+
   it('ApplicationReplaced: disconnects and backs off', async () => {
     h = await makeHarness();
     h.stub.replaceApp();
@@ -411,8 +459,8 @@ describe('call runtime: connection loss and reconciliation', () => {
 
 describe('originate', () => {
   let h: Harness;
-  beforeEach(async () => (h = await makeHarness()));
-  afterEach(async () => h.close());
+  beforeEach(async () => (h = await makeHarness()), HOOK_MS);
+  afterEach(async () => h?.close());
   it('goes through the endpoint dialplan context, never a trunk directly', async () => {
     const r = await h.ctx.calls.originate(h.ids.alice, '1002', OWNER);
     const req = h.stub.requests.find((x) => x.method === 'POST' && x.path === '/channels')!;

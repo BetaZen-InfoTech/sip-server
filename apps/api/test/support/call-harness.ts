@@ -7,6 +7,7 @@ import { loadConfig } from '../../src/config';
 import { generateKeyringJson, parseKeyring } from '../../src/security/secret-vault';
 import type { CallSessionDoc } from '../../src/telephony/call-model';
 import { AriStub } from './ari-stub';
+import { liveHarnesses as live, sweepGeneration } from './harness-registry';
 import { createTestStore, type TestStore } from './mongo-db';
 
 export const OWNER = 'owner-1';
@@ -37,8 +38,31 @@ export interface Harness {
 }
 
 export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<string, unknown>; recordings?: Record<string, unknown>; /** Phase 11: extra createAppContext options (e.g. { meta: { transport } }). */ appOpts?: Record<string, unknown> } = {}): Promise<Harness> {
+  const generation = sweepGeneration();
+  const cleanups: Array<() => Promise<void>> = [];
+  const teardown = async (): Promise<void> => {
+    live.delete(teardown);
+    for (const c of cleanups.splice(0).reverse()) await c().catch(() => undefined);
+  };
+  live.add(teardown);
+  try {
+    return await buildHarness(opts, cleanups, generation, teardown);
+  } catch (e) {
+    await teardown();
+    throw e;
+  }
+}
+
+async function buildHarness(opts: Parameters<typeof makeHarness>[0] = {}, cleanups: Array<() => Promise<void>>, generation: number, teardown: () => Promise<void>): Promise<Harness> {
+  const aborted = (): void => {
+    if (generation !== sweepGeneration()) throw new Error('harness build finished after its test file was torn down');
+  };
   const db = await createTestStore();
+  cleanups.push(() => db.close());
+  aborted();
   const stub = await AriStub.start();
+  cleanups.push(() => stub.close());
+  aborted();
   const dir = mkdtempSync(join(tmpdir(), 'bz-rt-'));
   const envFile = join(dir, 'runtime.env');
   writeFileSync(envFile, stub.envText());
@@ -51,6 +75,8 @@ export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<
     recordings: { statfs: async () => ({ bavail: 100_000_000, bsize: 4096, blocks: 200_000_000 }), ...opts.recordings },
     ...opts.appOpts,
   });
+  cleanups.push(() => ctx.calls.stop());
+  aborted();
   const sip = ctx.sip;
   const trunk = (await sip.createTrunk({ name: 'jio-main', operator: 'jio', authMode: 'ip', host: '203.0.113.10', matchCidrs: ['203.0.113.0/28'], maxChannels: 10 }, OWNER)).trunk;
   const alice = (await sip.createEndpoint({ username: 'alice', extension: '1001', displayName: 'Alice' }, OWNER)).endpoint;
@@ -61,6 +87,7 @@ export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<
   if (opts.start !== false) {
     ctx.calls.start();
     await ctx.calls.waitConnected();
+    aborted();
   }
   const h: Harness = {
     db,
@@ -69,9 +96,7 @@ export async function makeHarness(opts: { start?: boolean; callRuntime?: Record<
     envFile,
     ids: { alice: alice.id, bob: bob.id, carol: carol.id, trunk: trunk.id },
     async close() {
-      await ctx.calls.stop();
-      await stub.close();
-      await db.close();
+      await teardown();
     },
     session: (sid) => db.col<CallSessionDoc>('call_sessions').findOne({ _id: sid }),
     async startCall(o) {

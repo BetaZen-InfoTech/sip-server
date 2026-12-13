@@ -23,6 +23,9 @@
     ],
     "globalSetup": "<rootDir>/test/support/mongo-global-setup.cjs",
     "globalTeardown": "<rootDir>/test/support/mongo-global-teardown.cjs",
+    "setupFilesAfterEnv": [
+      "<rootDir>/test/support/leak-guard.ts"
+    ],
     "testTimeout": 60000
   },
   "dependencies": {
