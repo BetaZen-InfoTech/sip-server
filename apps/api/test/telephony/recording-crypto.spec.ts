@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import type { MasterKeyring } from '../../src/security/secret-vault';
 import { CHUNK_SIZE, EncryptedRecording, HEADER_SIZE, RecordingKeys, encryptRecording, inspectRecordingFile, rewrapRecording } from '../../src/telephony/recording-crypto';
 
@@ -53,17 +55,27 @@ describe('encrypted recording file', () => {
       for (let i = 0; i < total; i++) yield part;
     }
     const path = fresh();
-    global.gc?.();
+    // Measured after a collection: otherwise the number is garbage that was not collected yet, not memory the code holds.
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    gc();
     const before = process.memoryUsage().arrayBuffers;
     let peak = 0;
-    const watch = async () => {
+    let seen = 0;
+    const watch = async (bytes: number) => {
+      const step = Math.floor(seen / (16 * part.length));
+      seen += bytes;
+      if (Math.floor(seen / (16 * part.length)) === step) return;
+      gc();
+      await new Promise((r) => setImmediate(r)); // buffers freed by a collection are only counted off after a turn of the event loop
+      gc();
       peak = Math.max(peak, process.memoryUsage().arrayBuffers - before);
     };
     const r = await encryptRecording(path, id, big(), keys, watch);
     expect(r.size).toBe(total * part.length);
     const f = await EncryptedRecording.open(path, id, keys);
     expect(await f.verify(watch)).toBe(r.sha256);
-    expect(peak).toBeLessThan(total * part.length * 0.75);
+    expect(peak).toBeLessThan(16 * part.length);
     expect((await readAll(path, { start: 100 * part.length - 3, end: 100 * part.length + 4 })).equals(Buffer.concat([part.subarray(-3), part.subarray(0, 5)]))).toBe(true);
     rmSync(path);
   });

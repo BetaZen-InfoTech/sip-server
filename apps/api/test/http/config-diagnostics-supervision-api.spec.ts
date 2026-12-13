@@ -19,7 +19,7 @@ describe('Configuration Center, Diagnostics, security (Phase 15) and supervision
     admin = await createAdminApp(h.ctx, { logger: false, authRatePerMinute: 1000 });
     const { token } = await h.ctx.auth.issueConsoleToken('enrollment');
     const begun = await a().post(`${P}/enrollment/begin`).send({ token }).expect(200);
-    const now = new Date(Date.now() + 31_000);
+    const now = new Date(); // not a later time: near the end of a 30 s step it would be two steps ahead and refused
     const done = await a().post(`${P}/enrollment/complete`).send({ token, email: 'owner@example.com', password: 'Correct-Horse-Battery-Staple-42', totpCode: totpAt(begun.body.totpSecret, now) }).expect(200);
     for (const raw of done.headers['set-cookie'] as unknown as string[]) {
       const [pair] = raw.split(';');
