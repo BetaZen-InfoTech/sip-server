@@ -39,9 +39,9 @@ describe('FraudGuardService', () => {
     clock = Date.parse('2030-06-01T10:00:00Z');
     simulate = jest.fn(async () => ({ rated: { currency: 'INR', amountMicros: 2_000_000 } }));
     guard = new FraudGuardService({ store: h.db, audit: h.ctx.audit, now: () => new Date(clock), hmacKey: Buffer.alloc(32, 7), simulate, currency: async () => 'INR', log: () => undefined });
-  });
+  }, 120_000); // the harness build runs every migration on a fresh database; slow under CPU load
   afterEach(async () => {
-    await h.close();
+    await h?.close();
   });
 
   it('refuses blocked and international destinations and records a refusal without the full number', async () => {
