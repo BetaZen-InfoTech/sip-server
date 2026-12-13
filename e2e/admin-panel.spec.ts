@@ -1965,8 +1965,9 @@ test.describe.serial('owner admin panel', () => {
       await page.locator('main').evaluate((e) => e.scrollTo(0, e.scrollHeight));
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-      // A page opens at its top, wherever the previous one was scrolled to.
-      expect(await page.locator('main').evaluate((e) => e.scrollTop), `scroll position of ${name}`).toBe(0);
+      // A page opens at its top, wherever the previous one was scrolled to. Polled: the old page is still shown for a moment
+      // after the click. Overview is open already, so its own link changes nothing.
+      if (name !== 'Overview') await expect.poll(() => page.locator('main').evaluate((e) => e.scrollTop), { message: `scroll position of ${name}` }).toBe(0);
       await page.waitForLoadState('networkidle');
       await page.reload();
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
