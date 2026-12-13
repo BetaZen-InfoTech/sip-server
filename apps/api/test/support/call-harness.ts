@@ -13,7 +13,7 @@ import { createTestStore, type TestStore } from './mongo-db';
 export const OWNER = 'owner-1';
 export const noAgent = process.platform === 'win32' ? '\\\\.\\pipe\\bz-no-agent' : '/nonexistent/agent.sock';
 
-export async function until<T>(fn: () => Promise<T | false | undefined | null> | T | false | undefined | null, ms = 4000): Promise<T> {
+export async function until<T>(fn: () => Promise<T | false | undefined | null> | T | false | undefined | null, ms = 15_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();

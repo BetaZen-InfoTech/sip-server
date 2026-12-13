@@ -73,9 +73,9 @@ describe('devices', () => {
 
   it('rate limits registrations per voice account', async () => {
     e = await makeRingEnv({ ring: { maxDevicesPerVoiceAccount: 20 } });
-    let limited = 0;
-    for (let i = 0; i < 14; i++) if ((await reg(e, e.callee.id, `install-r${String(i).padStart(3, '0')}`).then((r) => r.status)) === 429) limited++;
-    expect(limited).toBeGreaterThan(0);
+    // Together, not one by one: on a slow machine 14 requests in a row outlast the limiter's one-minute window.
+    const codes = await Promise.all(Array.from({ length: 14 }, (_, i) => reg(e, e.callee.id, `install-r${String(i).padStart(3, '0')}`).then((r) => r.status)));
+    expect(codes.filter((s) => s === 429).length).toBeGreaterThan(0);
   });
 
   it('rotates the token, revokes (secret deleted at once, replays are fine) and refuses a token update on a revoked device', async () => {
