@@ -44,6 +44,10 @@ describe('privileged agent (ADR-12)', () => {
     it('asterisk.apply maps to the firewall step, then the apply step (files on stdin)', () => {
       const steps = helperSteps('asterisk.apply', params(), files);
       expect(steps).toEqual([
+        {
+          argv: ['asterisk-validate', String(Buffer.byteLength(files.pjsip)), sha(files.pjsip), String(Buffer.byteLength(files.dialplan)), sha(files.dialplan)],
+          stdin: files.pjsip + files.dialplan,
+        },
         { argv: ['firewall-sip', '203.0.113.0/28', '198.51.100.7'] },
         {
           argv: ['asterisk-apply', '4', String(Buffer.byteLength(files.pjsip)), sha(files.pjsip), String(Buffer.byteLength(files.dialplan)), sha(files.dialplan)],
@@ -55,8 +59,8 @@ describe('privileged agent (ADR-12)', () => {
     });
 
     it('asterisk.apply with no networks clears the firewall list with "-" and deduplicates', () => {
-      expect(helperSteps('asterisk.apply', params({ firewallCidrs: [] }), files)[0]).toEqual({ argv: ['firewall-sip', '-'] });
-      expect(helperSteps('asterisk.apply', params({ firewallCidrs: ['10.0.0.0/8', '10.0.0.0/8'] }), files)[0]).toEqual({ argv: ['firewall-sip', '10.0.0.0/8'] });
+      expect(helperSteps('asterisk.apply', params({ firewallCidrs: [] }), files)[1]).toEqual({ argv: ['firewall-sip', '-'] });
+      expect(helperSteps('asterisk.apply', params({ firewallCidrs: ['10.0.0.0/8', '10.0.0.0/8'] }), files)[1]).toEqual({ argv: ['firewall-sip', '10.0.0.0/8'] });
     });
 
     it('asterisk.apply rejects a payload that does not match its hashes, or no payload', () => {
@@ -116,7 +120,7 @@ describe('privileged agent (ADR-12)', () => {
       it('pipes the payload to the helper on stdin, byte for byte, then runs the firewall step', async () => {
         const req = { v: 1, id: randomUUID(), op: 'asterisk.apply', params: params(), payload: files };
         const events = await raw(path, `${JSON.stringify(req)}\n`);
-        expect(events[0]).toEqual({ type: 'accepted', steps: 2 });
+        expect(events[0]).toEqual({ type: 'accepted', steps: 3 });
         const out = events.filter((e) => e.type === 'output').map((e) => (e as { line: string }).line);
         const all = Buffer.from(files.pjsip + files.dialplan, 'utf8');
         expect(out).toContain(`stdin bytes=${all.length} sha256=${createHash('sha256').update(all).digest('hex')}`);

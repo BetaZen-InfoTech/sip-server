@@ -84,7 +84,9 @@ const manifest = {
   os: ['ubuntu-24.04'],
   arch: ['x86_64'],
   artifact: { file: `${name}.tar.gz`, bytes: fs.statSync(tar).size, sha256: sha(tar) },
-  installerSha256: sha('install.sh'),
+  installerSha256: sha(`dist-release/${name}/install.sh`),
+  // INS-11: install.sh checks release/MANIFEST against this value when the signed manifest sits next to it.
+  bundleManifestSha256: sha(`dist-release/${name}/release/MANIFEST`),
   migrations: MIGRATIONS.map((m) => m.id),
   irreversibleMigrations: list(process.env.IRREVERSIBLE_MIGRATIONS),
   disruptive: process.env.DISRUPTIVE === 'true',
@@ -92,6 +94,10 @@ const manifest = {
   changelog,
   rollbackNotes: process.env.ROLLBACK_NOTES || '',
 };
-fs.writeFileSync('dist-release/release-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
-console.log('dist-release/release-manifest.json (UNSIGNED: sign with scripts/sign-release.sh)');
+// One manifest per version, next to the build tree (not inside the tarball, which is already made).
+// scripts/sign-release.sh signs it; scripts/publish-release.sh publishes it.
+const body = JSON.stringify(manifest, null, 2) + '\n';
+fs.writeFileSync(`dist-release/${name}/release-manifest.json`, body);
+fs.writeFileSync('dist-release/release-manifest.json', body); // same bytes, the path older docs name
+console.log(`dist-release/${name}/release-manifest.json (UNSIGNED: sign with scripts/sign-release.sh)`);
 NODE

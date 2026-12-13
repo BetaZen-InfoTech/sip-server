@@ -49,6 +49,15 @@ export class CallEventRouter implements CallEventSink {
         }
         return [{ type: 'call.ringing', dedupeKey: `${sid}:ringing` }];
       }
+      case 'ring_offered': {
+        // A handover or IVR transfer offers a call that is already running to a voice account (AI-07): each offer is its own event.
+        const ring = { mode: 'claim', expiresAt: str(event.data.ringExpiresAt), targetVoiceAccountId: str(event.data.targetVoiceAccountId), answerPath: `/v1/calls/${sid}/answer`, handover: true };
+        return [{ type: 'call.ringing', dedupeKey: `${sid}:ringing:${event.seq}`, extra: { ring } }];
+      }
+      case 'voicemail_ready':
+        return [{ type: 'voicemail.ready', dedupeKey: seqKey, extra: { voicemail: { recordingId: str(event.data.recordingId), durationSeconds: typeof event.data.durationSec === 'number' ? event.data.durationSec : 0, flowId: str(event.data.flowId), node: str(event.data.node) } } }];
+      case 'callback_requested':
+        return [{ type: 'callback.requested', dedupeKey: seqKey, extra: { callback: { id: str(event.data.callbackId), flowId: str(event.data.flowId), node: str(event.data.node), number: str(event.data.number), dueAt: str(event.data.dueAt) } } }];
       case 'ring_claimed':
         return [{ type: 'call.claimed', dedupeKey: `${sid}:claimed:${event.seq}`, extra: { claim: { voiceAccountId: str(event.data.voiceAccountId), deviceId: str(event.data.deviceId), joinExpiresAt: str(event.data.joinExpiresAt) } } }];
       case 'ring_cancelled': {
@@ -57,7 +66,7 @@ export class CallEventRouter implements CallEventSink {
         return [
           {
             type: 'call.ring_cancelled',
-            dedupeKey: `${sid}:ring_cancelled`,
+            dedupeKey: event.data.handover === true ? `${sid}:ring_cancelled:${event.seq}` : `${sid}:ring_cancelled`,
             extra: { ring: { reason, answeredBy: by ? { voiceAccountId: by, deviceId: str(event.data.deviceId) } : null, fallback: str(event.data.fallback) } },
           },
         ];

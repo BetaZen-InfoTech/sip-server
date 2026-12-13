@@ -76,7 +76,9 @@ export const SshStatusFile = z.object({
     failedCount: z.number().int().min(0),
     topFailedIps: z.array(z.object({ ip: z.string().max(60), count: z.number().int() })).max(20),
     fail2ban: z.object({ active: z.boolean(), banned: z.number().int().nullable() }),
-  }),
+  })
+    // The access summary is built from log text an attacker can shape: one bad row must not disable the whole SSH feature.
+    .catch({ since: new Date(0).toISOString(), accepted: [], acceptedCount: {}, failedCount: 0, topFailedIps: [], fail2ban: { active: false, banned: null } }),
 });
 export type SshStatusFile = z.infer<typeof SshStatusFile>;
 

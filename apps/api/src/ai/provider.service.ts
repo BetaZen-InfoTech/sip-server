@@ -26,6 +26,8 @@ export interface AiProviderDoc {
   status: ProviderStatus;
   allowed_app_ids: string[];
   default_voice?: string | null;
+  /** Azure OpenAI only: the resource host (name.openai.azure.com), checked against the catalog pattern (ADR-115). */
+  endpoint_host?: string | null;
   rates?: Rates | null;
   last_test?: StoredTest | null;
   key_updated_at?: Date | null;
@@ -50,12 +52,24 @@ const RatesInput = z
 const model = z.string().regex(MODEL_RE, 'letters, digits and . _ : - only');
 const Models = z.object({ realtime: model.optional(), stt: model.optional(), tts: model.optional(), llm: model.optional(), translate: model.optional() }).strict();
 const voice = z.string().trim().max(80).regex(/^[A-Za-z0-9._:-]+$/);
+const endpointHost = z.string().trim().toLowerCase().max(120).regex(/^[a-z0-9.-]+$/, 'a host name only (no scheme, path or port)');
+
+/** The owner-entered host exists for the kinds that declare a host pattern, and must match it. */
+function checkHost(kind: ProviderKind, host: string | null | undefined): string | null {
+  const e = PROVIDER_CATALOG[kind];
+  if (!e.hostPattern) {
+    if (host) throw new AiError('validation_failed', 'this provider kind has a fixed host; endpointHost is not accepted');
+    return null;
+  }
+  if (!host || !e.hostPattern.test(host)) throw new AiError('validation_failed', `endpointHost must look like ${e.hostExample}`);
+  return host;
+}
 
 export const CreateProviderInput = z
-  .object({ name: z.string().trim().min(2).max(60), kind: z.enum(PROVIDER_KINDS as [ProviderKind, ...ProviderKind[]]), models: Models.default({}), defaultVoice: voice.optional(), rates: RatesInput.optional(), allowedAppIds: z.array(z.string().max(64)).max(100).default([]) })
+  .object({ name: z.string().trim().min(2).max(60), kind: z.enum(PROVIDER_KINDS as [ProviderKind, ...ProviderKind[]]), models: Models.default({}), defaultVoice: voice.optional(), endpointHost: endpointHost.optional(), rates: RatesInput.optional(), allowedAppIds: z.array(z.string().max(64)).max(100).default([]) })
   .strict();
 export const UpdateProviderInput = z
-  .object({ name: z.string().trim().min(2).max(60), enabled: z.boolean(), models: Models, defaultVoice: voice.nullable(), rates: RatesInput.nullable(), allowedAppIds: z.array(z.string().max(64)).max(100) })
+  .object({ name: z.string().trim().min(2).max(60), enabled: z.boolean(), models: Models, defaultVoice: voice.nullable(), endpointHost: endpointHost.nullable(), rates: RatesInput.nullable(), allowedAppIds: z.array(z.string().max(64)).max(100) })
   .partial()
   .strict();
 export const ApiKeyInput = z.object({ apiKey: z.string().min(8).max(400).regex(/^\S+$/, 'must not contain whitespace') }).strict();
@@ -104,6 +118,7 @@ export class ProviderService {
       capabilities: d.capabilities,
       models: d.models ?? {},
       defaultVoice: d.default_voice ?? null,
+      endpointHost: d.endpoint_host ?? null,
       keySet: d.secret_id !== null,
       keyUpdatedAt: d.key_updated_at ? d.key_updated_at.toISOString() : null,
       status: d.enabled ? d.status : ('disabled' as const),
@@ -143,10 +158,11 @@ export class ProviderService {
     const p = CreateProviderInput.safeParse(raw);
     if (!p.success) throw zerr(p.error);
     const i = p.data;
+    const host = checkHost(i.kind, i.endpointHost);
     const now = this.now();
     const doc: AiProviderDoc = {
       _id: randomUUID(), name: i.name, kind: i.kind, enabled: true, secret_id: null, capabilities: [...PROVIDER_CATALOG[i.kind].capabilities],
-      models: i.models, status: 'blocked_no_key', allowed_app_ids: [...new Set(i.allowedAppIds)], default_voice: i.defaultVoice ?? null, rates: i.rates ?? null, last_test: null, key_updated_at: null, created_at: now, updated_at: now,
+      models: i.models, status: 'blocked_no_key', allowed_app_ids: [...new Set(i.allowedAppIds)], default_voice: i.defaultVoice ?? null, ...(host ? { endpoint_host: host } : {}), rates: i.rates ?? null, last_test: null, key_updated_at: null, created_at: now, updated_at: now,
     };
     try {
       await this.col().insertOne(doc);
@@ -168,6 +184,7 @@ export class ProviderService {
     if (i.enabled !== undefined) set.enabled = i.enabled;
     if (i.models !== undefined) set.models = i.models;
     if (i.defaultVoice !== undefined) set.default_voice = i.defaultVoice;
+    if (i.endpointHost !== undefined) set.endpoint_host = checkHost(cur.kind, i.endpointHost);
     if (i.rates !== undefined) set.rates = i.rates;
     if (i.allowedAppIds !== undefined) set.allowed_app_ids = [...new Set(i.allowedAppIds)];
     try {
@@ -236,7 +253,7 @@ export class ProviderService {
 
   async stages(capability: AiCapability, providerId: string, appId: string | null): Promise<{ doc: AiProviderDoc; stages: ProviderStages }> {
     const doc = await this.resolve(capability, providerId, appId);
-    const http = new ProviderHttp(doc.kind, await this.key(doc), { testOrigin: this.options?.origins?.[doc.kind], ca: this.options?.ca });
+    const http = new ProviderHttp(doc.kind, await this.key(doc), { testOrigin: this.options?.origins?.[doc.kind], ca: this.options?.ca, host: doc.endpoint_host ?? undefined });
     return { doc, stages: buildStages(doc.kind, http) };
   }
 
@@ -244,7 +261,7 @@ export class ProviderService {
   async httpFor(capability: AiCapability, providerId: string, appId: string | null): Promise<{ doc: AiProviderDoc; http: ProviderHttp; key: string }> {
     const doc = await this.resolve(capability, providerId, appId);
     const key = await this.key(doc);
-    return { doc, http: new ProviderHttp(doc.kind, key, { testOrigin: this.options?.origins?.[doc.kind], ca: this.options?.ca }), key };
+    return { doc, http: new ProviderHttp(doc.kind, key, { testOrigin: this.options?.origins?.[doc.kind], ca: this.options?.ca, host: doc.endpoint_host ?? undefined }), key };
   }
 
   rates(doc: AiProviderDoc | null): Rates | null {
@@ -297,8 +314,8 @@ export class ProviderService {
     let result: ProviderTestResult;
     try {
       const key = await this.key(doc);
-      const stages = buildStages(doc.kind, new ProviderHttp(doc.kind, key, { testOrigin: this.options?.origins?.[doc.kind], ca: this.options?.ca }));
-      const warnings = (await stages.test(Object.values(doc.models).filter((m): m is string => typeof m === 'string'))).warnings;
+      const stages = buildStages(doc.kind, new ProviderHttp(doc.kind, key, { testOrigin: this.options?.origins?.[doc.kind], ca: this.options?.ca, host: doc.endpoint_host ?? undefined }));
+      const warnings = (await stages.test([doc.models.llm, ...Object.values(doc.models)].filter((m): m is string => typeof m === 'string'))).warnings;
       if (deep) await this.deepTest(doc, stages);
       result = { ok: true, latencyMs: Math.round(performance.now() - started), errorCode: null, message: null, warnings, deep };
     } catch (e) {
@@ -331,7 +348,7 @@ export class ProviderService {
       await s.sttBatch.transcribe(encodeWav(all, 16000), { model: doc.models.stt });
     }
     if (s.llm) {
-      for await (const c of s.llm.chat([{ role: 'user', content: 'Reply with one word.' }], { model: doc.models.llm ?? (doc.kind === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash'), maxTokens: 8 })) void c;
+      for await (const c of s.llm.chat([{ role: 'user', content: 'Reply with one word.' }], { model: doc.models.llm ?? (doc.kind === 'openai' ? 'gpt-4o-mini' : doc.kind === 'azure_openai' ? '' : 'gemini-2.5-flash'), maxTokens: 8 })) void c;
     }
     if (s.translate && !s.llm) await s.translate.translate('hello', { target: 'bn' });
   }

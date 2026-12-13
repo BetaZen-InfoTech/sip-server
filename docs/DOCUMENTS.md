@@ -8,13 +8,13 @@ The 25 documents required by the master instruction, with their honest status. R
 | ARCHITECTURE.md | Architecture and decisions | IMPLEMENTED | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | INSTALLATION.md | Installer | IMPLEMENTED | [INSTALLATION.md](INSTALLATION.md) |
 | SERVER_SETUP.md | Server operations, SSH, logging | IMPLEMENTED | [SERVER_SETUP.md](SERVER_SETUP.md) |
-| HARDWARE_SETUP.md | Hardware connection guide | NOT STARTED (network module) | not written yet |
-| NETWORK_CONFIGURATION.md | Network configuration | NOT STARTED (network module) | not written yet |
-| MIKROTIK_SETUP.md | MikroTik CRS326 and CCR2004 | NOT STARTED (network module) | not written yet |
-| VPN_SETUP.md | WireGuard and VPN | NOT STARTED (network module) | not written yet |
+| HARDWARE_SETUP.md | Hardware connection guide | IMPLEMENTED | [HARDWARE_SETUP.md](HARDWARE_SETUP.md) |
+| NETWORK_CONFIGURATION.md | Network configuration | IMPLEMENTED | [NETWORK_CONFIGURATION.md](NETWORK_CONFIGURATION.md) |
+| MIKROTIK_SETUP.md | MikroTik CRS326 and CCR2004 | IMPLEMENTED (no real device was available to check the files) | [MIKROTIK_SETUP.md](MIKROTIK_SETUP.md) |
+| VPN_SETUP.md | WireGuard and VPN | IMPLEMENTED | [VPN_SETUP.md](VPN_SETUP.md) |
 | DNS_SSL_SETUP.md | DNS and certificates | IMPLEMENTED | [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md) |
 | SIP_TRUNK_SETUP.md | SIP trunks | IMPLEMENTED | [SIP_TRUNK_SETUP.md](SIP_TRUNK_SETUP.md) |
-| META_WHATSAPP_SETUP.md | Meta WhatsApp | IN PROGRESS (blocked on Meta approval) | [META_WHATSAPP_SETUP.md](META_WHATSAPP_SETUP.md) |
+| META_WHATSAPP_SETUP.md | Meta WhatsApp | IMPLEMENTED (live use BLOCKED on an eligible Meta account) | [META_WHATSAPP_SETUP.md](META_WHATSAPP_SETUP.md) |
 | BIZENLY_INTEGRATION.md | Bizenly | IMPLEMENTED (backend contract blocked) | [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) |
 | WAAPI_INTEGRATION.md | WAapi | IMPLEMENTED (backend contract blocked) | [WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md) |
 | AI_INTEGRATION.md | IVR, AI, translation | IMPLEMENTED | [AI_INTEGRATION.md](AI_INTEGRATION.md) |
@@ -30,4 +30,4 @@ The 25 documents required by the master instruction, with their honest status. R
 | IMPLEMENTATION_STATUS.md | Requirement tracker | IMPLEMENTED | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) |
 | CHANGELOG.md | Release history | IMPLEMENTED | [CHANGELOG.md](../CHANGELOG.md) |
 
-"NOT STARTED (network module)" means the document is written together with the network, VPN and hardware module, which is a separate phase; it is not claimed anywhere as available.
+Other documents in `docs/`: [TRACEABILITY.md](TRACEABILITY.md), [MONITORING.md](MONITORING.md), the 34 runbooks in [runbooks/](runbooks/README.md) and this list. "IMPLEMENTED" for a document means it is written from the code and checked against it; it does not mean the described live step has been run on a real server or provider (see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)).

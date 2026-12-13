@@ -31,12 +31,12 @@ function AddDevice({ models, onDone }: { models: CatalogModel[]; onDone: () => v
   }
   return (
     <form onSubmit={submit} aria-label="Add device" className="max-w-xl">
-      <Field label="Model" hint={m?.note ?? 'Ports are pre-filled from the catalogue. Confirm the real names with "Paste interface list" on the Ports tab.'}>
+      <Field label="Model" hint={m?.notes ?? 'Ports are pre-filled from the catalogue. Confirm the real names with "Paste interface list" on the Ports tab.'}>
         <select className="input" value={model} onChange={(e) => { setModel(e.target.value); setOs('unknown'); }}>{models.map((x) => <option key={x.id} value={x.id}>{x.vendor} {x.name}</option>)}</select>
       </Field>
       <Field label="Your label for it"><input className="input" value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} placeholder="CRS326-A" /></Field>
       <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
-        <Field label="Operating system"><select className="input" value={os} onChange={(e) => setOs(e.target.value)}><option value="unknown">I do not know yet</option>{(m?.osOptions ?? ['routeros', 'swos']).map((o) => <option key={o} value={o}>{o}</option>)}</select></Field>
+        <Field label="Operating system"><select className="input" value={os} onChange={(e) => setOs(e.target.value)}><option value="unknown">I do not know yet</option>{(m?.os?.filter((o) => o !== 'none') ?? ['routeros', 'swos']).map((o) => <option key={o} value={o}>{o}</option>)}</select></Field>
         <Field label="RouterOS version" hint="7.12 or newer."><input className="input font-mono" value={ros} onChange={(e) => setRos(e.target.value)} placeholder="7.15.2" /></Field>
         <Field label="Bridge name"><input className="input font-mono" value={bridge} onChange={(e) => setBridge(e.target.value)} /></Field>
       </div>

@@ -343,7 +343,11 @@ export class BindingService {
 
   /** WebSocket: null = deliver everything of the application; else the predicate (a token whose binding broke gets nothing). */
   async streamFilter(auth: StreamAuth): Promise<StreamFilter | null> {
-    if (!auth.binding) return null;
+    if (!auth.binding) {
+      // Same rule as the REST routes: an unbound token of an application that requires binding gets no application-wide stream.
+      if (auth.app.kind === 'bizenly' && (await this.profiles.bizenly(auth.app._id)).requireBinding === 'workstation') throw new ApiError(403, 'binding_required', 'this application requires a token bound to an agency, workstation or voice account for the event stream');
+      return null;
+    }
     let scope: BindingScope;
     try {
       scope = await this.scopeOf(auth.app, auth.binding);

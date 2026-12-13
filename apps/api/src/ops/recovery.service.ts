@@ -254,7 +254,7 @@ export class RecoveryService {
       maintenance: { active: maintenance.active, kind: maintenance.kind, since: maintenance.since },
       lastRestore: lastRun ? await this.restores.get(lastRun._id) : null,
       firewall: fw ? { active: fw.active ?? null, defaultIncoming: fw.defaultIncoming ?? null, sipRules: fw.sipRules ?? null, at: fw.at ?? null } : null,
-      networkRollback: { available: false as const, reason: 'Not available until the Network Planner (Phase 5) exists. Use the provider console runbook to restore network settings.' },
+      networkRollback: { available: false as const, reason: 'Network and VPN changes are rolled back per change in the Network Planner (open the change and choose Roll back). Use the provider console runbook if the server is no longer reachable.' },
     };
   }
 

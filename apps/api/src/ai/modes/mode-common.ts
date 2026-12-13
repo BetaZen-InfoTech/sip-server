@@ -21,6 +21,12 @@ export interface RuntimeEvents {
   appendEvent(sessionId: string, type: VoiceCallEventType, data?: Record<string, string | number | boolean | null>): Promise<void>;
 }
 
+/** The part of RecordingService the translation mode uses (consent gating lives in the service). */
+export interface TrackRecorder {
+  startTrack(sessionId: string, t: { channelId: string; role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null }): Promise<unknown | null>;
+  stopTracks(sessionId: string): Promise<void>;
+}
+
 export interface ModeDeps {
   store: Store;
   audit: AuditLog;
@@ -36,6 +42,8 @@ export interface ModeDeps {
   voiceHost: VoiceHost;
   prompts: PromptStore;
   runtime: RuntimeEvents;
+  /** AI-06: separate original and translated audio tracks of a translated call. Absent: no tracks are recorded. */
+  recordings?: TrackRecorder;
   testing?: { origins?: Partial<Record<string, string>>; ca?: string };
   log: (level: 'warn' | 'error', msg: string) => void;
 }
@@ -83,10 +91,11 @@ export class NullSegmentSink implements SegmentSinkLike {
 export async function decideLiveTranscript(d: ModeDeps, sessionId: string, policy: AppAiPolicy | null): Promise<LiveTranscriptDecision> {
   const s = await d.settings.get();
   const rec = await aiCol<RecordingDoc>(d.store, 'recordings').findOne({ session_id: sessionId }, { sort: { started_at: -1 } }).catch(() => null);
+  const legacy = s.transcription.legacyLiveTranscripts === true && s.transcription.mode === 'off';
   return liveTranscriptPolicy({
-    mode: s.transcription.mode,
+    mode: legacy ? 'auto' : s.transcription.mode,
     recordingConsent: rec?.consent ? { required: rec.consent.required === true, announced: rec.consent.announced === true } : null,
-    appTranscriptsAllowed: policy ? policy.transcriptsAccess : null,
+    appTranscriptsAllowed: policy && !legacy ? policy.transcriptsAccess : null,
   });
 }
 
@@ -109,7 +118,7 @@ export async function assertDisclosureApproved(d: ModeDeps, loaded: LoadedAgent)
 /** Decrypts a provider's key into a ProviderRef after the typed checks of ProviderService.resolve. */
 export async function buildRef(d: ModeDeps, cap: AiCapability, providerId: string, appId: string | null, o: { model?: string; voice?: string } = {}): Promise<ProviderRef> {
   const doc = await d.providers.resolve(cap, providerId, appId);
-  return { providerId, kind: doc.kind, apiKey: await d.providers.keyFor(providerId), model: o.model ?? doc.models[cap === 'realtime' ? 'realtime' : cap], voice: o.voice ?? doc.default_voice ?? undefined };
+  return { providerId, kind: doc.kind, apiKey: await d.providers.keyFor(providerId), model: o.model ?? doc.models[cap === 'realtime' ? 'realtime' : cap], voice: o.voice ?? doc.default_voice ?? undefined, ...(doc.endpoint_host ? { host: doc.endpoint_host } : {}) };
 }
 
 /** Application rules shared by agents and translators. Owner calls (no app) skip them. */

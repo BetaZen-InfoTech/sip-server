@@ -12,6 +12,11 @@ import { createTestStore, type TestStore } from '../support/mongo-db';
 import { localCert } from '../support/local-cert';
 
 export const cert = localCert();
+if (!cert) {
+  if (process.env.BZ_REQUIRE_OPENSSL === '1') throw new Error('openssl is required (BZ_REQUIRE_OPENSSL=1): webhook, signing and delivery suites would be skipped');
+  // eslint-disable-next-line no-console
+  console.warn('openssl not found: the webhook delivery, signing and replay suites are SKIPPED in this run');
+}
 
 export class FakeUsage implements UsageRecorder {
   finals: { own: CallOwnership; id: string; end_reason: string | null }[] = [];

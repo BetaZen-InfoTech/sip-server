@@ -77,6 +77,7 @@ export type VoiceCallEventType =
   | 'ivr_started' | 'ivr_node' | 'ivr_ended' | 'mode_changed' | 'managed_dial'
   | 'ai_started' | 'ai_ended' | 'ai_handover' | 'ai_disclosure_played'
   | 'translation_started' | 'translation_ended'
+  | 'voicemail_started' | 'voicemail_ready' | 'callback_requested'
   | 'aux_started' | 'aux_ended' | 'transcript_ready' | 'summary_ready';
 
 /**
@@ -104,6 +105,9 @@ export interface ManagedCall {
   logEvent(type: VoiceCallEventType, data?: Record<string, string | number | boolean | null>): Promise<void>;
   setTimer(token: string, ms: number): void; // same token replaces; fires VoiceEvent 'timer' on the chain
   clearTimer(token: string): void;
+  /** AI-01 voicemail: records the caller into a recording marked as voicemail (the greeting is the caller's notice). Absent in runtimes without recording. */
+  voicemailStart?(o: { maxSec: number; flowId: string; node: string }): Promise<{ recordingId: string }>;
+  voicemailStop?(): Promise<void>;
   pauseRecording(reason: 'translation'): Promise<boolean>;
   resumeRecording(reason: 'translation'): Promise<void>;
 }

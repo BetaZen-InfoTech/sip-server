@@ -238,11 +238,12 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const ring = new RingService({ store, audit, now, tenancy, policies, devices, rtc, push, runtime: () => runtime, log: warn });
   tenancy.useRtc({ rtc, devices, push });
   // Phase 10: voice control and the AI module (the orchestrator is built first because the AI modes call back into it).
-  const voice = createVoiceModule({ store, audit, now, promptsDir: opts.voice?.promptsDir ?? config.BETAZEN_PROMPTS_DIR, sip, runtime, log: warn });
-  const ai = createAiModule({ store, vault, audit, now, runtime, voiceHost: voice.host, prompts: voice.prompts, orchestrator: voice.orchestrator, bus: events.bus, options: opts.ai });
+  const voice = createVoiceModule({ store, audit, now, promptsDir: opts.voice?.promptsDir ?? config.BETAZEN_PROMPTS_DIR, sip, runtime, vault, toolTesting: opts.webhookTesting, log: warn });
+  const ai = createAiModule({ store, vault, audit, now, runtime, voiceHost: voice.host, prompts: voice.prompts, orchestrator: voice.orchestrator, bus: events.bus, options: opts.ai, transcriptKey: deriveKey(keyring, 'ai-transcripts'), recordings });
   voice.useAi(ai);
   callRequests.useAiOutbound(ai.outboundHook);
   runtime.attach({ sink: events.router, ownership: tenancy, ring, voice: voice.orchestrator });
+  runtime.attachDidPolicy(voice.didRoutes); // WP2 (ADR-95): DID business hours and fallback
   // Also runs when a successful apply is only discovered later (reconciliation), so voice accounts become active either way.
   sip.addApplyListener((job) => tenancy.onApplySucceeded(job));
   // Phase 12: billing first (no dependencies on the others), then monitoring, which reads everything through the database.
@@ -270,6 +271,8 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
     log: warn,
     ...(opts.meta ?? {}),
   });
+  sip.useTlsHost(() => meta.sipProfile.tlsHost()); // WP2 (ADR-96)
+  sip.useMeta(meta.sipProfile);
   runtime.attach({ meta: meta.calls });
   meta.calls.follow();
   sip.addApplyListener(() => meta.connections.onApplied());

@@ -203,7 +203,8 @@ export interface RingCoordinator {
   /** The policy to ring with, or null when this call is dialled to SIP contacts as before. Never throws. */
   planIncoming(doc: CallSessionDoc, calleeUsername: string): Promise<RingPolicySnapshot | null>;
   /** Inserts the ring row (idempotent per call id) before the ringing event is published. */
-  open(doc: CallSessionDoc, policy: RingPolicySnapshot): Promise<{ expiresAt: Date; targetVoiceAccountId: string }>;
+  /** `targetUsername`: ring this voice account's endpoint instead of the call's first callee (an IVR or AI handover, AI-07). */
+  open(doc: CallSessionDoc, policy: RingPolicySnapshot, targetUsername?: string): Promise<{ expiresAt: Date; targetVoiceAccountId: string }>;
   expire(sid: string): Promise<RingOutcome>;
   joinExpired(sid: string): Promise<RingOutcome>;
   /** Validates a join attempt without using the token. */

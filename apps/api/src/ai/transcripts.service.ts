@@ -5,6 +5,7 @@ import type { RequestMeta } from '../jobs/job.service';
 import { aiCol } from './db';
 import { AiError } from './errors';
 import type { SegmentMsg } from './media/protocol';
+import { TranscriptCrypto, type EncBlob } from './transcript-crypto';
 
 export const SUMMARY_LABEL = 'AI-generated summary. It may contain errors.';
 export const MAX_SEGMENTS = 2000;
@@ -43,6 +44,8 @@ export interface SegmentDoc {
   expires_at: Date;
   lang?: string;
   translation?: { lang: string; text: string };
+  /** Encrypted text (AI-08): when present `text` is '' and the text and translation live only in here. */
+  enc?: EncBlob;
   confidence?: number;
   interrupted?: boolean;
   latency_ms?: number;
@@ -59,6 +62,7 @@ export interface SummaryDoc {
   model: string;
   created_at: Date;
   expires_at: Date;
+  enc?: EncBlob;
 }
 
 export interface SegmentView {
@@ -103,7 +107,69 @@ export class TranscriptService {
     private readonly store: Store,
     private readonly audit: AuditLog,
     private readonly now: () => Date,
+    private readonly crypto: TranscriptCrypto,
   ) {}
+
+  private sealSegment(d: SegmentDoc): SegmentDoc {
+    const enc = this.crypto.seal({ text: d.text, ...(d.translation ? { translation: d.translation } : {}) }, TranscriptCrypto.segmentAad(d.transcript_id, d.seq));
+    const { translation: _t, ...rest } = d;
+    return { ...rest, text: '', enc };
+  }
+  /** Plaintext rows (written before 0015 and not yet migrated) are returned as they are. */
+  private openSegment(d: SegmentDoc): SegmentDoc {
+    if (!d.enc) return d;
+    let p: { text: string; translation?: { lang: string; text: string } };
+    try {
+      p = this.crypto.open(d.enc, TranscriptCrypto.segmentAad(d.transcript_id, d.seq));
+    } catch {
+      // One altered or unreadable row must not hide the rest of the transcript; the row stays in the database untouched.
+      const { enc: _x, translation: _y, ...bad } = d;
+      return { ...bad, text: '[unavailable]' };
+    }
+    const { enc: _e, ...rest } = d;
+    return { ...rest, text: p.text, ...(p.translation ? { translation: p.translation } : {}) };
+  }
+  private sealSummary(d: SummaryDoc): SummaryDoc {
+    return { ...d, text: '', enc: this.crypto.seal({ text: d.text }, TranscriptCrypto.summaryAad(d.transcript_id)) };
+  }
+  private openSummary(d: SummaryDoc): SummaryDoc {
+    if (!d.enc) return d;
+    try {
+      const { enc, ...rest } = d;
+      return { ...rest, text: this.crypto.open<{ text: string }>(enc, TranscriptCrypto.summaryAad(d.transcript_id)).text };
+    } catch {
+      throw new AiError('transcript_not_available', 'a transcript summary cannot be decrypted (wrong key or altered data)');
+    }
+  }
+
+  /**
+   * Encrypts the rows written before 0015_transcript_crypto (ADR-113). Each row is replaced by one atomic
+   * single-document update guarded on "not yet encrypted", so a row is readable (plaintext or encrypted) at every
+   * moment, a crash loses nothing, and a second run continues where the first stopped. Returns the rows converted.
+   */
+  async encryptExisting(batch = 200): Promise<{ segments: number; summaries: number }> {
+    let segments = 0;
+    let summaries = 0;
+    for (;;) {
+      const rows = await this.s().find({ enc: { $exists: false } }, { limit: batch }).toArray();
+      if (!rows.length) break;
+      for (const r of rows) {
+        const sealed = this.sealSegment(r);
+        const res = await this.s().updateOne({ _id: r._id, enc: { $exists: false } }, { $set: { text: '', enc: sealed.enc }, $unset: { translation: '' } });
+        if (res.modifiedCount) segments++;
+      }
+    }
+    for (;;) {
+      const rows = await this.sm().find({ enc: { $exists: false } }, { limit: batch }).toArray();
+      if (!rows.length) break;
+      for (const r of rows) {
+        const sealed = this.sealSummary(r);
+        const res = await this.sm().updateOne({ _id: r._id, enc: { $exists: false } }, { $set: { text: '', enc: sealed.enc } });
+        if (res.modifiedCount) summaries++;
+      }
+    }
+    return { segments, summaries };
+  }
 
   private t() {
     return aiCol<TranscriptDoc>(this.store, 'transcripts');
@@ -145,7 +211,7 @@ export class TranscriptService {
       ...(m.lang ? { lang: m.lang } : {}), ...(m.translation ? { translation: { lang: m.translation.lang, text: m.translation.text.slice(0, 4000) } } : {}),
       ...(m.confidence !== undefined ? { confidence: m.confidence } : {}), ...(m.interrupted ? { interrupted: true } : {}), ...(m.latencyMs !== undefined ? { latency_ms: m.latencyMs } : {}),
     };
-    await this.s().insertOne(doc);
+    await this.s().insertOne(this.sealSegment(doc));
     return true;
   }
 
@@ -157,9 +223,10 @@ export class TranscriptService {
     const d = await this.t().findOne({ _id: id });
     if (!d || (o.appId !== undefined && d.app_id !== o.appId)) throw new AiError('not_found', 'transcript not found');
     const v = await this.withNames(d);
-    if (o.segments !== false) v.segments = (await this.s().find({ transcript_id: id }, { sort: { seq: 1 }, limit: MAX_SEGMENTS }).toArray()).map(segmentView);
-    const sum = await this.sm().findOne({ transcript_id: id });
-    if (sum) {
+    if (o.segments !== false) v.segments = (await this.s().find({ transcript_id: id }, { sort: { seq: 1 }, limit: MAX_SEGMENTS }).toArray()).map((x) => segmentView(this.openSegment(x)));
+    const sumRaw = await this.sm().findOne({ transcript_id: id });
+    if (sumRaw) {
+      const sum = this.openSummary(sumRaw);
       const pn = await aiCol<{ _id: string; name: string }>(this.store, 'ai_providers').findOne({ _id: sum.provider_id });
       v.summary = { id: sum._id, text: sum.text, language: sum.language, aiGenerated: true, label: SUMMARY_LABEL, providerName: pn?.name ?? '', model: sum.model, createdAt: sum.created_at.toISOString() };
     }
@@ -193,15 +260,15 @@ export class TranscriptService {
 
   async putSummary(i: { transcript: TranscriptDoc; text: string; language: string; providerId: string; model: string }): Promise<SummaryDoc> {
     const doc: SummaryDoc = { _id: randomUUID(), call_session_id: i.transcript.call_session_id, transcript_id: i.transcript._id, text: i.text.slice(0, 8000), language: i.language, ai_generated: true, label: SUMMARY_LABEL, provider_id: i.providerId, model: i.model, created_at: this.now(), expires_at: i.transcript.expires_at };
-    const { _id, ...rest } = doc;
+    const { _id, ...rest } = this.sealSummary(doc);
     await this.sm().updateOne({ transcript_id: i.transcript._id }, { $set: rest, $setOnInsert: { _id } }, { upsert: true });
-    return (await this.sm().findOne({ transcript_id: i.transcript._id }))!;
+    return this.openSummary((await this.sm().findOne({ transcript_id: i.transcript._id }))!);
   }
 
   async doc(id: string): Promise<TranscriptDoc | null> {
     return this.t().findOne({ _id: id });
   }
   async segmentsOf(id: string): Promise<SegmentDoc[]> {
-    return this.s().find({ transcript_id: id }, { sort: { seq: 1 }, limit: MAX_SEGMENTS }).toArray();
+    return (await this.s().find({ transcript_id: id }, { sort: { seq: 1 }, limit: MAX_SEGMENTS }).toArray()).map((x) => this.openSegment(x));
   }
 }

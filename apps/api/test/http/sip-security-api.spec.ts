@@ -109,6 +109,9 @@ describe('SIP security admin API', () => {
     const g = await auth(a().get(`${P}/security/ban-settings`)).expect(200);
     expect(g.body).toMatchObject({ maxRetry: 5, findTimeMin: 10, banTimeMin: 60 });
     expect(g.body.effectiveIgnore).toEqual(expect.arrayContaining(['203.0.113.10']));
+    await h.db.col('server_settings').updateOne({ _id: 'sip.client_networks' } as never, { $set: { value: ['198.51.100.0/24'], updated_at: new Date(), updated_by: 'test' } } as never, { upsert: true });
+    const g2 = await auth(a().get(`${P}/security/ban-settings`)).expect(200);
+    expect(g2.body.effectiveIgnore).toEqual(expect.arrayContaining(['203.0.113.10', '198.51.100.0/24']));
     await auth(a().put(`${P}/security/ban-settings`)).send({ maxRetry: 1, findTimeMin: 10, banTimeMin: 60, ignoreCidrs: [] }).expect(422);
     await auth(a().put(`${P}/security/ban-settings`)).send({ maxRetry: 5, findTimeMin: 10, banTimeMin: 60, ignoreCidrs: ['127.0.0.1'] }).expect(422);
     await auth(a().put(`${P}/security/ban-settings`)).send({ maxRetry: 5, findTimeMin: 10, banTimeMin: 60, ignoreCidrs: ['not-an-ip'] }).expect(422);

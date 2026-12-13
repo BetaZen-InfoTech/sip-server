@@ -17,6 +17,9 @@ if (args[0] === 'asterisk-apply') {
     console.log(`stdin bytes=${all.length} sha256=${createHash('sha256').update(all).digest('hex')}`);
     process.exit(0);
   });
+} else if (args[0] === 'asterisk-validate') {
+  process.stdin.resume();
+  process.stdin.on('end', () => process.exit(0));
 } else if (args.some((a) => a.startsWith('slow-'))) {
   // "slow-" hostnames keep the helper running (busy and timeout tests).
   setTimeout(() => process.exit(0), 3000);

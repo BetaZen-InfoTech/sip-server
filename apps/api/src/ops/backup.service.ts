@@ -59,6 +59,8 @@ export const PassphraseInput = z.object({ passphrase: z.string().min(1).max(256)
 export const RecipientInput = z.object({ recipient: z.string().max(100) }).strict();
 export const DeleteBackupInput = z.object({ confirm: z.string().max(100), force: z.boolean().optional() }).strict();
 export const SETTING_IMPORT_PREFIX = 'backup.import.';
+/** server_settings ids must match ^[a-z][a-z0-9_.]{1,99}$, a backup id (bk-...T...Z-...) does not. */
+export const importSettingKey = (id: string): string => SETTING_IMPORT_PREFIX + id.toLowerCase().replace(/[^a-z0-9_.]/g, '_');
 
 export interface BackupView {
   id: string;
@@ -494,17 +496,20 @@ export class BackupService {
 
   /** Authenticity of a sidecar that has just become a local backup: an import records its verdict first, everything else was made here. */
   private async authFor(m: BackupMeta): Promise<{ authenticity: 'local' | 'verified' | 'unverified'; mac: BackupMeta['mac'] | null }> {
-    const marker = await getSetting<{ authenticity?: string } | null>(this.d.store, SETTING_IMPORT_PREFIX + m.id, null);
+    const marker = await getSetting<{ authenticity?: string } | null>(this.d.store, importSettingKey(m.id), null);
     if (marker) {
       if (marker.authenticity === 'verified' && verifyBackupMac(this.macKey(), m)) return { authenticity: 'verified', mac: m.mac ?? null };
       return { authenticity: 'unverified', mac: null };
     }
+    // No marker (it is lost when the database is restored from an older backup): a sidecar whose MAC does not verify here came from
+    // another server or was altered, so it is never re-labelled as made locally.
+    if (m.mac && !verifyBackupMac(this.macKey(), m)) return { authenticity: 'unverified', mac: null };
     return { authenticity: 'local', mac: backupMac(this.macKey(), m) };
   }
 
   /** The importer records its verdict before the archive lands on disk. */
   async recordImport(id: string, authenticity: 'verified' | 'unverified', actorId: string): Promise<void> {
-    await putSetting(this.d.store, SETTING_IMPORT_PREFIX + id, { authenticity }, actorId, this.d.now());
+    await putSetting(this.d.store, importSettingKey(id), { authenticity }, actorId, this.d.now());
   }
 
   /** Refuses a restore when the archive is unauthenticated (unless accepted) or its sidecar no longer matches the stored MAC. */

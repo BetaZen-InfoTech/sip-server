@@ -10,6 +10,8 @@ Check, apply and roll back signed releases.
 
 - A pinned release key and a release location (console-only setup).
 
+Publishing a release (your computer, not the panel): `scripts/build-release.sh`, `scripts/sign-release.sh`, `scripts/publish-release.sh`; the layout it writes is the one the Update Center and the helper read. See [DEPLOYMENT.md](../DEPLOYMENT.md) sections 1 to 3.
+
 ## Where it runs
 
 Panel page: Update Center.
@@ -41,3 +43,9 @@ Update Center rollback, or `sudo bash install.sh --rollback` (Where: VPS SSH (ro
 ## Evidence to export
 
 The update history.
+
+## Notes from the release pipeline work
+
+- The signed manifest may carry `bundleManifestSha256` (the SHA-256 of `release/MANIFEST`). It is optional so that 0.7.0 manifests stay valid; when present the helper checks it against the staged release before applying.
+- Publishing an older version does not move the channel pointer back unless `publish-release.sh --allow-downgrade` is used, so "Check" never offers a downgrade by accident.
+- Details and the first-install bootstrap: [DEPLOYMENT.md](../DEPLOYMENT.md) sections 3 and 10.

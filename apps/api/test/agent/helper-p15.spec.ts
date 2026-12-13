@@ -70,6 +70,19 @@ d('bz-helper Phase 15 functions', () => {
     expect(bash('p15_parse_failed', log).out.trim()).toBe('192.0.2.1');
   });
 
+  it('ignores forged sshd lines (attacker-chosen user names, stray tags, over-long addresses)', () => {
+    const fp = 'SHA256:' + 'B'.repeat(43);
+    const log = [
+      // user name "Accepted publickey for root" offered with the owner's public key: sshd logs it after "invalid user"
+      '1700000100 host sshd[1]: Failed publickey for invalid user Accepted publickey for root from 203.0.113.5 port 5000 ssh2: ED25519 ' + fp,
+      '1700000101 host logger: Accepted publickey for root from 203.0.113.5 port 5000 ssh2: ED25519 ' + fp,
+      '1700000102 host sshd[2]: Accepted publickey for Root;id from 203.0.113.5 port 5000 ssh2: ED25519 ' + fp,
+      '1700000103 host sshd[3]: Failed password for invalid user x from ' + 'A'.repeat(70) + ' port 1 from 192.0.2.9 port 22 ssh2',
+    ].join('\n');
+    expect(bash('p15_parse_accepted', log).out.trim()).toBe('');
+    expect(bash('p15_parse_failed', log).out.trim().split('\n')).toEqual(['203.0.113.5', '192.0.2.9']); // the forged-user line is a genuine failed attempt from its real address
+  });
+
   it('parses ss output', () => {
     const ss = [
       'udp UNCONN 0 0 0.0.0.0:5060 0.0.0.0:* users:(("asterisk",pid=12,fd=5))',

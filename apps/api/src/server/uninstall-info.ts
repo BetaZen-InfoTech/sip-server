@@ -12,20 +12,19 @@ export interface UninstallPlan {
   latestBackup: { id: string; finishedAt: string; offsite: boolean } | null;
 }
 
+// Must list exactly what do_uninstall in install.sh removes (units, the default nginx site, the logrotate and journald drop-ins, the helper, /opt/betazen-sip).
 export const UNINSTALL_REMOVED = [
   'betazen-api, betazen-agent, betazen-backup and betazen-drift systemd units (stopped, disabled, deleted)',
-  'The privileged helper, the sudoers entry of the agent and the betazen-sip console command',
-  'BetaZen nginx sites, snippets and rate-limit files (only files carrying the BetaZen marker; nginx -t must pass, otherwise they are restored)',
-  'Firewall rules tagged betazen-sip and betazen-turn (the SSH, 80 and 443 rules are never touched)',
-  'coturn configuration written by BetaZen (coturn is stopped and disabled)',
-  'fail2ban jail betazen, logrotate and journald drop-ins, the application files in /opt/betazen-sip',
-  'Asterisk configuration in /etc/asterisk/betazen (Asterisk itself is stopped and disabled; the packages stay installed)',
+  'The privileged helper and the BetaZen default nginx site (only files carrying the BetaZen marker; nginx is reloaded only when nginx -t passes)',
+  'The logrotate and journald drop-ins written by BetaZen',
+  'The application files in /opt/betazen-sip',
 ];
 export const UNINSTALL_KEPT = [
   'MongoDB data (a local mongod is stopped and disabled, the data stays; a remote database is never touched)',
   '/etc/betazen-sip (master key and env files: needed to read data and backups)',
   '/var/lib/betazen-sip, /var/lib/betazen-backups, /var/lib/betazen-ops, recordings, CDR files, prompts and logs',
   'The SSH hardening drop-in (removing it could silently re-enable password login)',
+  'Firewall rules (ufw), the fail2ban jail, coturn and Asterisk configuration, other nginx snippets, the agent sudoers entry and the betazen-sip console command: remove these by hand if you want them gone (Asterisk, coturn and nginx services are not stopped)',
   'WireGuard configuration and system packages',
 ];
 

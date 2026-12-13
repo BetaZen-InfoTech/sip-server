@@ -13,7 +13,13 @@ export const PROMPT_KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 export const VAR_RE = /^[a-z][a-z0-9_]{0,31}$/;
 export const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '#'] as const;
 export type Digit = (typeof DIGITS)[number];
-export const UNSUPPORTED_NODE_TYPES = ['speech_input', 'api_tool', 'queue', 'conference', 'voicemail', 'callback', 'whatsapp', 'sms'] as const;
+/** Node types that need external input (an STT provider key, the WAapi contract): reported as `node_type_not_supported` with the reason below. */
+export const UNSUPPORTED_NODE_TYPES = ['speech_input', 'whatsapp', 'sms'] as const;
+export const UNSUPPORTED_NODE_REASON: Record<(typeof UNSUPPORTED_NODE_TYPES)[number], string> = {
+  speech_input: 'speech input needs a speech-to-text provider key; add one under AI providers first (blocked until then)',
+  whatsapp: 'the WhatsApp message node needs the WAapi message contract, which is not available yet (blocked)',
+  sms: 'the SMS node needs a carrier SMS contract, which is not available yet (blocked)',
+};
 
 const nodeId = z.string().regex(NODE_ID_RE, 'a node id starts with a letter and has at most 32 lowercase letters, digits, - or _');
 const promptKey = z.string().regex(PROMPT_KEY_RE, 'a prompt key starts with a letter and has at most 40 lowercase letters, digits or _');
@@ -43,6 +49,9 @@ const IvrCondition = z.union([
 export type IvrCondition = z.infer<typeof IvrCondition>;
 
 const timeout = z.number().int().min(1).max(60);
+const dialTargets = (max: number) => z.array(DialTargetSchema).min(1).max(max);
+const toolName = z.string().regex(/^[a-z][a-z0-9_.-]{0,39}$/, 'a tool name starts with a letter and has at most 40 lowercase letters, digits, . - or _');
+const paramName = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/);
 const retries = z.number().int().min(0).max(5);
 
 export const IvrNodeSchema = z.discriminatedUnion('type', [
@@ -109,6 +118,61 @@ export const IvrNodeSchema = z.discriminatedUnion('type', [
       label,
     })
     .strict(),
+  // Dial nodes (AI-01): the same ring, announce and failure behaviour as `transfer`.
+  z
+    .object({
+      type: z.literal('translation'),
+      target: DialTargetSchema,
+      translatorId: z.string().min(1).max(64),
+      ringTimeoutSec: z.number().int().min(5).max(120).optional(),
+      ringback: z.enum(['tone', 'moh']).optional(),
+      announcePrompt: promptKey.optional(),
+      onFailure: nodeId,
+      label,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('conference'),
+      targets: dialTargets(8),
+      ringTimeoutSec: z.number().int().min(5).max(120).optional(),
+      ringback: z.enum(['tone', 'moh']).optional(),
+      announcePrompt: promptKey.optional(),
+      onFailure: nodeId,
+      label,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('queue'),
+      targets: dialTargets(10),
+      ringTimeoutSec: z.number().int().min(5).max(120).optional(),
+      ringback: z.enum(['tone', 'moh']).optional(),
+      announcePrompt: promptKey.optional(),
+      onFailure: nodeId,
+      label,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('api_tool'),
+      /** A webhook endpoint registered by the flow's application (its signing secret signs the request). */
+      endpointId: z.string().min(1).max(64),
+      tool: toolName,
+      /** Request parameter name -> flow variable whose value is sent. Variables collected as `sensitive` are refused. */
+      params: z.record(paramName, z.string().regex(VAR_RE)).refine((o) => Object.keys(o).length <= 8, 'at most 8 parameters').optional(),
+      /** Variables the response must return (all of them, as short plain strings). */
+      outputs: z.array(z.string().regex(VAR_RE)).max(8).optional(),
+      timeoutSec: z.number().int().min(1).max(10).optional(),
+      next: nodeId,
+      onFailure: nodeId,
+      label,
+    })
+    .strict(),
+  z
+    .object({ type: z.literal('voicemail'), greetingPrompt: promptKey.optional(), maxSeconds: z.number().int().min(5).max(300).optional(), next: nodeId, onFailure: nodeId, label })
+    .strict(),
+  z.object({ type: z.literal('callback'), delayMinutes: z.number().int().min(0).max(1440).optional(), next: nodeId, onFailure: nodeId, label }).strict(),
   z.object({ type: z.literal('ai_agent'), agentId: z.string().min(1).max(64), onHandover: nodeId.optional(), onFailure: nodeId, label }).strict(),
   z.object({ type: z.literal('hangup'), prompt: promptKey.optional(), cause: z.enum(['normal', 'busy', 'rejected']).optional(), label }).strict(),
 ]);
@@ -165,7 +229,14 @@ export function successors(node: IvrNode): { to: string; path: string }[] {
     case 'hours':
       return [{ to: node.open, path: 'open' }, { to: node.closed, path: 'closed' }];
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       return [{ to: node.onFailure, path: 'onFailure' }];
+    case 'api_tool':
+    case 'voicemail':
+    case 'callback':
+      return [{ to: node.next, path: 'next' }, { to: node.onFailure, path: 'onFailure' }];
     case 'ai_agent':
       return [...(node.onHandover ? [{ to: node.onHandover, path: 'onHandover' }] : []), { to: node.onFailure, path: 'onFailure' }];
     case 'hangup':
@@ -173,9 +244,15 @@ export function successors(node: IvrNode): { to: string; path: string }[] {
   }
 }
 
-export const isTerminal = (n: IvrNode): boolean => n.type === 'transfer' || n.type === 'ai_agent' || n.type === 'hangup';
+export const DIAL_NODE_TYPES = ['transfer', 'translation', 'conference', 'queue'] as const;
+export type DialNode = Extract<IvrNode, { type: (typeof DIAL_NODE_TYPES)[number] }>;
+export const isDialNode = (n: IvrNode): n is DialNode => (DIAL_NODE_TYPES as readonly string[]).includes(n.type);
+/** Every dial target of a dial node. */
+export const dialTargetsOf = (n: DialNode): DialTarget[] => (n.type === 'conference' || n.type === 'queue' ? n.targets : [n.target]);
+
+export const isTerminal = (n: IvrNode): boolean => isDialNode(n) || n.type === 'ai_agent' || n.type === 'hangup';
 /** `transfer` and `ai_agent` hand the call on; they still have an `onFailure`. A cycle needs one waiting node to be safe. */
-export const isWaiting = (n: IvrNode): boolean => n.type === 'menu' || n.type === 'collect' || n.type === 'language';
+export const isWaiting = (n: IvrNode): boolean => n.type === 'menu' || n.type === 'collect' || n.type === 'language' || n.type === 'voicemail';
 
 /** Prompt keys a node references. */
 export function promptKeys(node: IvrNode): string[] {
@@ -196,7 +273,13 @@ export function promptKeys(node: IvrNode): string[] {
       add(node.invalidPrompt);
       break;
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       add(node.announcePrompt);
+      break;
+    case 'voicemail':
+      add(node.greetingPrompt);
       break;
     case 'hangup':
       add(node.prompt);
@@ -212,5 +295,5 @@ export function graphPromptKeys(g: IvrGraph): string[] {
 }
 
 export function hasExternalTransfer(g: IvrGraph): boolean {
-  return Object.values(g.nodes).some((n) => n.type === 'transfer' && n.target.kind === 'external');
+  return Object.values(g.nodes).some((n) => isDialNode(n) && dialTargetsOf(n).some((t) => t.kind === 'external'));
 }

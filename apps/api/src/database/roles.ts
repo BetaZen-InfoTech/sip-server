@@ -31,7 +31,7 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   ivr_versions: ['find', 'insert'],
   ai_agent_versions: ['find', 'insert'],
   // Transcript segments are append-only; `remove` is only used by the owner's explicit transcript deletion.
-  transcript_segments: ['find', 'insert', 'remove'],
+  transcript_segments: ['find', 'insert', 'update', 'remove'],
   // The billing ledger is append-only like the audit log: corrections are reversal entries (ADR-45).
   usage_ledger: ['find', 'insert'],
   // Retention run history is kept (TTL index removes old rows); the service never deletes them.

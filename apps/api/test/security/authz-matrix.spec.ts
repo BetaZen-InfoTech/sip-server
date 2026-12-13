@@ -20,6 +20,8 @@ const PUBLIC_ADMIN: ReadonlySet<string> = new Set([
   'POST /admin/v1/auth/possession',
   'POST /admin/v1/auth/second-factor',
   'POST /admin/v1/auth/resend',
+  // Phase 15: assertion options for a pending login challenge (challenge-token bound, rate limited, like the other challenge steps).
+  'POST /admin/v1/auth/webauthn/options',
 ]);
 
 /** /v1 operations that do not need a bearer token. */
@@ -110,6 +112,13 @@ describe('admin API: every route is guarded', () => {
       'DELETE /did-routes/:did',
       'DELETE /sip/endpoints/:id',
       'DELETE /voice-prompts/:id',
+      // Phase 5 drafts and inventory: they change only stored records; applying a firewall or network change is a separate step-up route.
+      'DELETE /firewall/rules/:id',
+      'DELETE /hardware/cables/:id',
+      'DELETE /hardware/devices/:id',
+      'DELETE /hardware/handoffs/:id',
+      'DELETE /network/allocations/:id',
+      'DELETE /artifacts/:id',
     ]);
     const unexplained = secretBearing.filter((p) => !REVIEWED.has(p));
     expect(unexplained).toEqual([]);
@@ -225,6 +234,8 @@ describe('/v1: tokens, scopes and application isolation', () => {
     const implemented = new Set<string>();
     const stray: string[] = [];
     for (const r of real) {
+      // The Meta webhook is called by Meta, not by applications, so it is deliberately not in the /v1 registry (ADR-52).
+      if (!r.routeId && r.path.startsWith('/v1/integrations/meta/webhook/')) continue;
       if (!r.routeId) {
         stray.push(`${r.method} ${r.path} has no @Route(operationId)`);
         continue;

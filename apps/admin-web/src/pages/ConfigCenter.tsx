@@ -5,8 +5,9 @@ import { Badge, PageHeader, Tabs } from '../ui';
 import { Gate, StatusBadge, useLoad } from './ops-common';
 import { Drift } from './config/Drift';
 import { SetDetail } from './config/SetDetail';
+import { Secrets } from './config/Secrets';
 
-type Tab = 'sets' | 'drift';
+type Tab = 'sets' | 'drift' | 'secrets';
 
 function worst(s: ConfigSetView): string {
   const order = ['unreadable', 'missing', 'drifted', 'unmanaged_extra', 'unknown_baseline', 'in_sync'];
@@ -20,9 +21,10 @@ export function ConfigCenter() {
   return (
     <>
       <PageHeader title="Configuration Center" description="Generated and installed configuration files, their history and whether anyone changed them outside the controller." />
-      <Tabs label="Configuration" value={tab} onChange={(t) => { setTab(t); setOpen(null); }} tabs={[{ id: 'sets', label: 'Configuration sets' }, { id: 'drift', label: 'Drift' }]} />
+      <Tabs label="Configuration" value={tab} onChange={(t) => { setTab(t); setOpen(null); }} tabs={[{ id: 'sets', label: 'Configuration sets' }, { id: 'drift', label: 'Drift' }, { id: 'secrets', label: 'Secrets and keys' }]} />
       {tab === 'sets' && (open ? <SetDetail id={open} onBack={() => setOpen(null)} /> : <Sets onOpen={setOpen} />)}
       {tab === 'drift' && <Drift />}
+      {tab === 'secrets' && <Secrets />}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { e164, ipv4Cidr } from '../../telephony/sip-model';
 
@@ -167,6 +168,8 @@ export interface MetaConnectionDoc {
     signature_failures: { day: string; count: number };
     tls_ok_at: Date | null;
     applied_revision: number | null;
+    /** trunkSig() of the connection when the latest Asterisk apply ran; null/absent = unknown (older records). */
+    applied_sig?: string | null;
     last_inbound_answered_at: Date | null;
     last_outbound_answered_at: Date | null;
   };
@@ -286,7 +289,9 @@ export type MetaErrorCode =
   | 'runtime_unavailable'
   | 'voice_account_not_ready'
   | 'endpoint_offline'
-  | 'outbound_blocked';
+  | 'outbound_blocked'
+  | 'fraud_blocked'
+  | 'spend_cap_reached';
 
 /** Domain error of the Meta module; controllers map it to their own envelope. */
 export class MetaError extends Error {
@@ -440,6 +445,11 @@ export interface BlockerContext {
   trunkApplied: boolean | null;
   hasToken: boolean;
   hasAppSecret: boolean;
+}
+
+/** Hash of everything that is rendered into the Asterisk trunk of a connection; a change after an apply means the running configuration is stale. */
+export function trunkSig(c: Pick<MetaConnectionDoc, 'sip' | 'sip_password_sha256' | 'secrets'>): string {
+  return createHash('sha256').update(JSON.stringify([c.sip_password_sha256 ?? c.secrets.sip_password_id, c.sip.hostname, c.sip.max_channels, [...(c.sip.additional_codecs ?? [])].sort(), c.sip.srtp, c.sip.username_form, c.sip.identify])).digest('hex');
 }
 
 /** Blockers computed from stored facts only (no network): design 4.2 last paragraph. */

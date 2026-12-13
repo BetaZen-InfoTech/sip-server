@@ -1,10 +1,12 @@
-import { E164_STRICT } from './contracts';
+import { E164_STRICT, type DialTarget } from './contracts';
 import { isValidTimezone } from './hours';
 import {
   IvrGraphSchema,
   MAX_GRAPH_BYTES,
   MAX_NODES,
+  UNSUPPORTED_NODE_REASON,
   UNSUPPORTED_NODE_TYPES,
+  dialTargetsOf,
   hasExternalTransfer,
   isTerminal,
   isWaiting,
@@ -29,15 +31,19 @@ export interface ValidationIssue {
 export interface ValidationContext {
   /** Flow scope: null = owner flow. */
   appId: string | null;
+  /** Tenant of a tenant-bound flow; voice accounts of another tenant are refused. */
+  tenantId?: string | null;
   limits: { externalPrefixes: string[] };
   /** Endpoint ids that exist and are enabled; `appId` is the owning application of the endpoint. */
   endpoints: Map<string, { enabled: boolean; appId: string | null }>;
-  voiceAccounts: Map<string, { active: boolean; appId: string }>;
+  voiceAccounts: Map<string, { active: boolean; appId: string; tenantId?: string | null }>;
   trunks: Map<string, { enabled: boolean }>;
   /** enabled DIDs per trunk id. */
   dids: Map<string, Set<string>>;
   /** Agents and translators visible to the flow. `allowed` false = the application may not use it. */
   agents: Map<string, { kind: 'voice_agent' | 'translator'; published: boolean; archived: boolean; ownerAppId: string | null; allowed: boolean }>;
+  /** Webhook endpoints of the flow's application that `api_tool` nodes may call. */
+  webhookEndpoints: Map<string, { enabled: boolean; appId: string }>;
   /** Languages that have audio for a prompt key: key -> set of languages (null = not checked). */
   promptCoverage: Map<string, Set<string>> | null;
 }
@@ -51,6 +57,7 @@ export function emptyContext(over: Partial<ValidationContext> = {}): ValidationC
     trunks: new Map(),
     dids: new Map(),
     agents: new Map(),
+    webhookEndpoints: new Map(),
     promptCoverage: null,
     ...over,
   };
@@ -142,7 +149,7 @@ export function validateGraph(raw: unknown, ctx: ValidationContext): ValidationI
     for (const [id, n] of Object.entries(rawNodes)) {
       const t = (n as { type?: unknown } | null)?.type;
       if (typeof t === 'string' && (UNSUPPORTED_NODE_TYPES as readonly string[]).includes(t)) {
-        issues.push(err('node_type_not_supported', id, `nodes.${id}.type`, `the node type "${t}" is not available in this release`));
+        issues.push(err('node_type_not_supported', id, `nodes.${id}.type`, `the node type "${t}" is not available: ${UNSUPPORTED_NODE_REASON[t as keyof typeof UNSUPPORTED_NODE_REASON]}`));
         copy[id] = { type: 'hangup' };
       } else copy[id] = n;
     }
@@ -180,10 +187,18 @@ export function validateGraph(raw: unknown, ctx: ValidationContext): ValidationI
     edges.set(id, list);
   }
 
+  // Variables a node may send: assigned by a collect node (not sensitive) or returned by an api_tool node.
+  const assigned = new Set<string>();
+  const sensitive = new Set<string>();
+  for (const n of Object.values(nodes)) {
+    if (n.type === 'collect') (n.sensitive ? sensitive : assigned).add(n.variable);
+    if (n.type === 'api_tool') for (const o of n.outputs ?? []) assigned.add(o);
+  }
+
   // Per-node rules
   for (const id of ids) {
     const n = nodes[id]!;
-    nodeRules(id, n, graph, langs, ctx, issues);
+    nodeRules(id, n, graph, langs, ctx, issues, { assigned, sensitive });
   }
 
   // Reachability, cycles, exits
@@ -211,7 +226,7 @@ export function validateGraph(raw: unknown, ctx: ValidationContext): ValidationI
   return issues;
 }
 
-function nodeRules(id: string, n: IvrNode, graph: IvrGraph, langs: Set<string>, ctx: ValidationContext, issues: ValidationIssue[]): void {
+function nodeRules(id: string, n: IvrNode, graph: IvrGraph, langs: Set<string>, ctx: ValidationContext, issues: ValidationIssue[], vars: { assigned: Set<string>; sensitive: Set<string> }): void {
   const p = (s: string) => `nodes.${id}.${s}`;
   // Prompts
   if (ctx.promptCoverage) {
@@ -252,8 +267,32 @@ function nodeRules(id: string, n: IvrNode, graph: IvrGraph, langs: Set<string>, 
       break;
     }
     case 'transfer':
-      transferRules(id, n, ctx, issues);
+      for (const t of dialTargetsOf(n)) targetRules(id, t, 'target', ctx, issues);
+      if (n.translation) translatorRules(id, n.translation.translatorId, 'translation', ctx, issues);
       break;
+    case 'translation':
+      targetRules(id, n.target, 'target', ctx, issues);
+      translatorRules(id, n.translatorId, 'translatorId', ctx, issues);
+      break;
+    case 'conference':
+    case 'queue':
+      for (const [i, t] of n.targets.entries()) targetRules(id, t, `targets.${i}`, ctx, issues);
+      break;
+    case 'api_tool': {
+      if (ctx.appId === null) {
+        issues.push(err('target_not_allowed', id, p('endpointId'), 'an API tool calls a webhook endpoint of an application: use it in an application flow'));
+      } else {
+        const e = ctx.webhookEndpoints.get(n.endpointId);
+        if (!e || !e.enabled) issues.push(err('target_not_found', id, p('endpointId'), 'this webhook endpoint does not exist or is disabled'));
+        else if (e.appId !== ctx.appId) issues.push(err('target_not_allowed', id, p('endpointId'), 'this webhook endpoint belongs to another application'));
+      }
+      for (const [k, v] of Object.entries(n.params ?? {})) {
+        if (vars.sensitive.has(v)) issues.push(err('sensitive_variable', id, p(`params.${k}`), `"${v}" is collected as sensitive and is never sent to an application`));
+        else if (!vars.assigned.has(v)) issues.push(err('variable_unknown', id, p(`params.${k}`), `no collect node or API tool sets the variable "${v}"`));
+      }
+      if (new Set(n.outputs ?? []).size !== (n.outputs ?? []).length) issues.push(err('duplicate_option', id, p('outputs'), 'an output variable is listed twice'));
+      break;
+    }
     case 'ai_agent': {
       const a = ctx.agents.get(n.agentId);
       if (!a || a.archived || a.kind !== 'voice_agent') issues.push(err('target_not_found', id, p('agentId'), 'this AI agent does not exist or is archived'));
@@ -267,35 +306,37 @@ function nodeRules(id: string, n: IvrNode, graph: IvrGraph, langs: Set<string>, 
   if (n.type === 'menu' || n.type === 'collect') void 0;
 }
 
-function transferRules(id: string, n: Extract<IvrNode, { type: 'transfer' }>, ctx: ValidationContext, issues: ValidationIssue[]): void {
-  const p = (s: string) => `nodes.${id}.${s}`;
-  const t = n.target;
+function targetRules(id: string, t: DialTarget, base: string, ctx: ValidationContext, issues: ValidationIssue[]): void {
+  const p = (s: string) => `nodes.${id}.${base}${s}`;
   if (t.kind === 'endpoint') {
     const e = ctx.endpoints.get(t.endpointId);
-    if (!e || !e.enabled) issues.push(err('target_not_found', id, p('target'), 'this endpoint does not exist or is disabled'));
-    else if (ctx.appId === null ? e.appId !== null : e.appId !== ctx.appId) issues.push(err('target_not_allowed', id, p('target'), ctx.appId === null ? 'an owner flow cannot transfer to an application endpoint' : 'this endpoint belongs to another owner'));
+    if (!e || !e.enabled) issues.push(err('target_not_found', id, p(''), 'this endpoint does not exist or is disabled'));
+    else if (ctx.appId === null ? e.appId !== null : e.appId !== ctx.appId) issues.push(err('target_not_allowed', id, p(''), ctx.appId === null ? 'an owner flow cannot transfer to an application endpoint' : 'this endpoint belongs to another owner'));
   } else if (t.kind === 'voice_account') {
     const v = ctx.voiceAccounts.get(t.voiceAccountId);
-    if (!v || !v.active) issues.push(err('target_not_found', id, p('target'), 'this voice account does not exist or is not active'));
-    else if (ctx.appId === null || v.appId !== ctx.appId) issues.push(err('target_not_allowed', id, p('target'), 'a flow may only transfer to voice accounts of its own application'));
+    if (!v || !v.active) issues.push(err('target_not_found', id, p(''), 'this voice account does not exist or is not active'));
+    else if (ctx.appId === null || v.appId !== ctx.appId) issues.push(err('target_not_allowed', id, p(''), 'a flow may only transfer to voice accounts of its own application'));
+    else if (ctx.tenantId && v.tenantId !== ctx.tenantId) issues.push(err('target_not_allowed', id, p(''), 'this voice account belongs to another tenant'));
   } else {
     if (ctx.appId !== null) {
-      issues.push(err('target_not_allowed', id, p('target'), 'application flows cannot transfer to external numbers'));
+      issues.push(err('target_not_allowed', id, p(''), 'application flows cannot transfer to external numbers'));
       return;
     }
     const trunk = ctx.trunks.get(t.trunkId);
-    if (!trunk || !trunk.enabled) issues.push(err('target_not_found', id, p('target.trunkId'), 'this trunk does not exist or is disabled'));
+    if (!trunk || !trunk.enabled) issues.push(err('target_not_found', id, p('.trunkId'), 'this trunk does not exist or is disabled'));
     if (!E164_STRICT.test(t.number) || !ctx.limits.externalPrefixes.some((x) => t.number.startsWith(x))) {
-      issues.push(err('external_not_allowed', id, p('target.number'), `the number must be E.164 and start with one of: ${ctx.limits.externalPrefixes.join(', ') || '(none allowed)'}`));
+      issues.push(err('external_not_allowed', id, p('.number'), `the number must be E.164 and start with one of: ${ctx.limits.externalPrefixes.join(', ') || '(none allowed)'}`));
     }
-    if (!ctx.dids.get(t.trunkId)?.has(t.callerDid)) issues.push(err('external_not_allowed', id, p('target.callerDid'), 'the caller ID must be an enabled number of this trunk'));
+    if (!ctx.dids.get(t.trunkId)?.has(t.callerDid)) issues.push(err('external_not_allowed', id, p('.callerDid'), 'the caller ID must be an enabled number of this trunk'));
   }
-  if (n.translation) {
-    const a = ctx.agents.get(n.translation.translatorId);
-    if (!a || a.archived || a.kind !== 'translator') issues.push(err('target_not_found', id, p('translation'), 'this translator does not exist or is archived'));
-    else if (!a.allowed || (ctx.appId !== null && a.ownerAppId !== null && a.ownerAppId !== ctx.appId)) issues.push(err('target_not_allowed', id, p('translation'), 'this application may not use this translator'));
-    else if (!a.published) issues.push(err('agent_not_published', id, p('translation'), 'the translator has no published version'));
-  }
+}
+
+function translatorRules(id: string, translatorId: string, path: string, ctx: ValidationContext, issues: ValidationIssue[]): void {
+  const p = (s: string) => `nodes.${id}.${s}`;
+  const a = ctx.agents.get(translatorId);
+  if (!a || a.archived || a.kind !== 'translator') issues.push(err('target_not_found', id, p(path), 'this translator does not exist or is archived'));
+  else if (!a.allowed || (ctx.appId !== null && a.ownerAppId !== null && a.ownerAppId !== ctx.appId)) issues.push(err('target_not_allowed', id, p(path), 'this application may not use this translator'));
+  else if (!a.published) issues.push(err('agent_not_published', id, p(path), 'the translator has no published version'));
 }
 
 /** Menu and language nodes: duplicate digits cannot occur in a JSON object, so `duplicate_option` is about values (see nodeRules). */

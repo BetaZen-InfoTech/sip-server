@@ -112,7 +112,8 @@ export const TrunkInput = z
       .toLowerCase()
       .refine((v) => isIPv4(v) || HOST_RE.test(v), 'IPv4 address or hostname of the carrier SIP peer'),
     port: z.number().int().min(1).max(65535).default(5060),
-    transport: z.enum(['udp', 'tcp']).default('udp'),
+    /** tls: SIP over TLS 1.2 on port 5061, using the server certificate (ADR-96). */
+    transport: z.enum(['udp', 'tcp', 'tls']).default('udp'),
     /** Source addresses the carrier signals from (ip mode: required; also used for the firewall). */
     matchCidrs: z.array(ipv4Cidr).max(16).default([]),
     codecs: z.array(z.enum(CODECS)).min(1).max(4).default(['alaw', 'ulaw']),
@@ -120,6 +121,10 @@ export const TrunkInput = z
     numberFormat: z.enum(Object.keys(NUMBER_FORMATS) as [NumberFormat, ...NumberFormat[]]).default('e164'),
     /** Concurrent call limit agreed with the carrier (enforced in the dialplan). */
     maxChannels: z.number().int().min(1).max(10_000).default(10),
+    /** Calls per second agreed with the carrier; null = the global limit (calls.limits.cpsPerTrunk). */
+    maxCps: z.number().int().min(1).max(1000).nullable().default(null),
+    /** The carrier handoff (Network > Hardware) this trunk was created from; informational, never used to authorise anything. */
+    handoffId: z.string().uuid().nullable().default(null),
     /** register mode only. */
     username: z.string().trim().regex(/^[A-Za-z0-9_.+-]{1,64}$/, 'carrier username: letters, digits, . _ + -').nullable().default(null),
     fromDomain: z
@@ -139,6 +144,7 @@ export const TrunkInput = z
     if (t.authMode === 'register' && !t.username) ctx.addIssue({ code: 'custom', path: ['username'], message: 'registration needs the carrier username' });
     // Phase 13 (ADR-60): nginx reaches Asterisk from 127.0.0.2; a trunk identified by a loopback address would let WebSocket clients pose as the carrier.
     if (isIPv4(t.host) && t.host.startsWith('127.')) ctx.addIssue({ code: 'custom', path: ['host'], message: 'a loopback address cannot be a carrier address' });
+    if (t.transport === 'tls' && t.port === 5060) ctx.addIssue({ code: 'custom', path: ['port'], message: 'SIP over TLS normally uses port 5061; enter the port the carrier gave you' });
     if (t.matchCidrs.some((c) => c.startsWith('127.'))) ctx.addIssue({ code: 'custom', path: ['matchCidrs'], message: 'a loopback network cannot be a carrier network' });
   });
 export type TrunkInput = z.infer<typeof TrunkInput>;

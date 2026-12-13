@@ -55,11 +55,12 @@ const SimBody = z
     caller: z.string().max(32).optional(),
     did: z.string().max(32).nullish(),
     at: z.string().max(40).optional(),
-    inputs: z.array(z.union([z.object({ digit: z.string().regex(/^[0-9*#]$/) }).strict(), z.object({ timeout: z.literal(true) }).strict(), z.object({ dial: z.enum(['answered', 'failed']) }).strict(), z.object({ mode: z.enum(['handover', 'failed', 'completed']) }).strict()])).max(100),
+    inputs: z.array(z.union([z.object({ digit: z.string().regex(/^[0-9*#]$/) }).strict(), z.object({ timeout: z.literal(true) }).strict(), z.object({ dial: z.enum(['answered', 'failed']) }).strict(), z.object({ mode: z.enum(['handover', 'failed', 'completed']) }).strict(), z.object({ task: z.enum(['ok', 'failed']) }).strict()])).max(100),
   })
   .strict();
 const TestCallBody = z.object({ endpointId: z.string().regex(UUID), source: z.enum(['draft', 'published']) }).strict();
 const ListQuery = z.object({ q: z.string().max(80).optional(), archived: z.enum(['true', 'false']).optional(), appId: z.string().max(40).optional(), cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
+const CallbacksQuery = z.object({ flowId: z.string().regex(UUID).optional(), state: z.enum(['pending', 'done', 'cancelled']).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) });
 const RunsQuery = z.object({ flowId: z.string().regex(UUID).optional(), outcome: z.string().max(20).optional(), cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 @Controller('ivr')
@@ -169,6 +170,14 @@ export class IvrController {
     if (b.source === 'published' && !(await this.ivr.isRunnable(flowId))) throw new ApiError(409, 'flow_not_published', 'publish the flow first');
     const r = await voiceGuard(this.ctx.calls.originateManaged({ target: { kind: 'endpoint', endpointId: b.endpointId }, controller: { kind: 'ivr', flowId, useDraft: b.source === 'draft' }, actor: owner(req), meta: metaOf(req) }));
     return { sessionId: r.sessionId };
+  }
+  /** Call-back requests stored by `callback` nodes (AI-01). */
+  @Get('callbacks')
+  async callbacks(@Query() query: unknown) {
+    const q = parseBody(CallbacksQuery, query);
+    const tasks = this.ctx.voice.tasks;
+    if (!tasks) throw new ApiError(503, 'unavailable', 'the call-back service is not running');
+    return { callbacks: await tasks.view({ ...(q.flowId ? { flowId: q.flowId } : {}), ...(q.state ? { state: q.state } : {}), limit: q.limit }) };
   }
   @Get('runs')
   runs(@Query() query: unknown) {

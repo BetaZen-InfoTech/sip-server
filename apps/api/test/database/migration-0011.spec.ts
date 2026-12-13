@@ -60,6 +60,20 @@ describe('0011_hardening', () => {
     expect(fp.internationalAllow).toEqual(['+44']);
   });
 
+  it('on an upgrade with endpoints, the WebSocket ticket starts in monitor mode for 7 days; ivr.limits prefixes are kept in the fraud allow list', async () => {
+    const ids = MIGRATIONS.map((m) => m.id);
+    for (const m of MIGRATIONS.slice(0, ids.indexOf('0011_hardening'))) await m.up(store.db);
+    await store.col('sip_endpoints').insertOne({ _id: 'e2', username: 'old', extension: '1011', display_name: 'Old', codecs: ['ulaw'], max_contacts: 1, enabled: true, secret_id: 's', allowed_prefixes: ['+91'], created_at: new Date(), updated_at: new Date() } as never);
+    await store.col('server_settings').updateOne({ _id: 'ivr.limits' as never }, { $set: { 'value.externalPrefixes': ['+91', '+971'] } }, { upsert: true });
+    await MIGRATIONS[ids.indexOf('0011_hardening')]!.up(store.db);
+    const t = (await setting('rtc.ws_ticket'))!.value as { mode: string; monitorUntil: string };
+    expect(t.mode).toBe('monitor');
+    expect(Date.parse(t.monitorUntil)).toBeGreaterThan(Date.now() + 6 * 86_400_000);
+    const fp = (await setting('fraud.policy'))!.value as { international: string; internationalAllow: string[] };
+    expect(fp.internationalAllow).toEqual(['+971']);
+    expect(fp.international).toBe('allow_listed');
+  });
+
   it('the validators reject bad documents', async () => {
     await migrate(store);
     await expect(store.col('security_bans').insertOne({ _id: 'x', ip: '1.2.3.4', source: 'nope', state: 'active', banned_at: new Date() } as never)).rejects.toThrow();
@@ -72,6 +86,28 @@ describe('0011_hardening', () => {
     const en = info.options?.validator?.$jsonSchema?.properties?.components?.items?.properties?.name?.enum ?? [];
     expect(en).toEqual(expect.arrayContaining(['database', 'config', 'asterisk', 'recordings', 'prompts']));
   });
+  it('on an upgrade with endpoints the per-endpoint limits do not drop to 1 cps / 4 calls; a fresh install keeps the strict defaults', async () => {
+    const ids = MIGRATIONS.map((m) => m.id);
+    for (const m of MIGRATIONS.slice(0, ids.indexOf('0011_hardening'))) await m.up(store.db);
+    await store.col('sip_endpoints').insertOne({ _id: 'e3', username: 'pbx', extension: '1012', display_name: 'PBX', codecs: ['ulaw'], max_contacts: 1, enabled: true, secret_id: 's', allowed_prefixes: ['+91'], created_at: new Date(), updated_at: new Date() } as never);
+    await MIGRATIONS[ids.indexOf('0011_hardening')]!.up(store.db);
+    expect(((await setting('fraud.policy'))!.value as { endpointDefaults: unknown }).endpointDefaults).toEqual({ cps: 100, maxConcurrent: 1000 });
+  });
+
+  it('on an upgrade with AI agents, live transcripts keep being stored until the owner saves the transcription settings', async () => {
+    const ids = MIGRATIONS.map((m) => m.id);
+    for (const m of MIGRATIONS.slice(0, ids.indexOf('0011_hardening'))) await m.up(store.db);
+    await store.col('ai_agents').insertOne({ _id: 'a2', app_id: null, kind: 'agent', name: 'Owner' } as never, { bypassDocumentValidation: true });
+    await MIGRATIONS[ids.indexOf('0011_hardening')]!.up(store.db);
+    expect((await setting('ai.transcription'))!.value).toMatchObject({ mode: 'off', legacyLiveTranscripts: true });
+  });
+
+  it('a fresh install has no legacy transcript flag and keeps the strict endpoint defaults', async () => {
+    await migrate(store);
+    expect((await setting('ai.transcription'))?.value.legacyLiveTranscripts).toBeUndefined();
+    expect(((await setting('fraud.policy'))!.value as { endpointDefaults: unknown }).endpointDefaults).toEqual({ cps: 1, maxConcurrent: 4 });
+  });
+
   it('on an upgrade with published application agents, the disclosure rule starts off so their calls keep working', async () => {
     const ids = MIGRATIONS.map((m) => m.id);
     for (const m of MIGRATIONS.slice(0, ids.indexOf('0011_hardening'))) await m.up(store.db);

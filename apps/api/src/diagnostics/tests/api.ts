@@ -62,8 +62,8 @@ export const apiTests: DiagTestDef[] = [
     async run(c) {
       const col = c.store.col<{ state: string; created_at?: Date }>('webhook_dispatches');
       const [dead, pending] = await Promise.all([col.countDocuments({ state: 'dead' } as never), col.countDocuments({ state: { $in: ['pending', 'retrying'] } } as never)]);
-      if (dead > 0) return warn(`${dead} webhook deliveries are dead-lettered.`, fixOf('Check the receiving application and replay the dead letters.', '#/events'));
-      return pending > 500 ? warn(`${pending} deliveries are waiting.`, fixOf('Check the receiving application.', '#/events')) : pass(`no dead letters, ${pending} deliveries waiting`);
+      if (dead > 0) return warn(`${dead} webhook deliveries are dead-lettered.`, fixOf('Check the receiving application and replay the dead letters.', '#/applications'));
+      return pending > 500 ? warn(`${pending} deliveries are waiting.`, fixOf('Check the receiving application.', '#/applications')) : pass(`no dead letters, ${pending} deliveries waiting`);
     },
   },
 ];

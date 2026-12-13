@@ -213,7 +213,12 @@ describe('call runtime: controlled calls', () => {
 
 describe('call runtime: outbound safety', () => {
   let h: Harness;
-  beforeEach(async () => (h = await makeHarness()));
+  beforeEach(async () => {
+    h = await makeHarness();
+    // Phase 13: the fraud policy's per-endpoint rate (1 call/s) would refuse the second call first; these tests are about the trunk and global limits.
+    const p = await h.ctx.fraud.policy();
+    await h.ctx.fraud.updatePolicy({ ...p, endpointDefaults: { cps: 100, maxConcurrent: 1000 } }, 'owner-1');
+  });
   afterEach(async () => h.close());
   const out = (o: { dest?: string; caller?: string; name?: string; trunk?: string } = {}) =>
     h.startCall({ context: 'bz-out-jio-main', exten: 's', caller: o.caller ?? '+911140000001', name: o.name ?? 'PJSIP/alice-0000abcd', args: ['out', o.trunk ?? 'jio-main', o.dest ?? '+919876543210'] });

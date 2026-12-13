@@ -59,3 +59,25 @@ describe('backup sidecar MAC', () => {
     expect(backupMacInput(m).startsWith('bzmac1\n')).toBe(true);
   });
 });
+
+describe('BackupService.authFor: a sidecar without an import marker', () => {
+  // Imported archives lose their marker when the database is restored from an older backup.
+  const { BackupService } = require('../../src/ops/backup.service') as typeof import('../../src/ops/backup.service');
+  const ring = parseKeyring(generateKeyringJson());
+  const key = backupMacKey(ring);
+  const svc = new BackupService({ store: { col: () => ({ findOne: async () => null }) }, keyring: ring, log: () => undefined, opsStatusDir: '/nonexistent' } as never);
+  const authFor = (m: BackupMeta) => (svc as unknown as { authFor(m: BackupMeta): Promise<{ authenticity: string }> }).authFor(m);
+
+  it('adopts a sidecar with no MAC as local', async () => {
+    expect((await authFor(meta())).authenticity).toBe('local');
+  });
+  it('adopts a sidecar whose MAC verifies here as local', async () => {
+    const m = meta();
+    expect((await authFor({ ...m, mac: backupMac(key, m) })).authenticity).toBe('local');
+  });
+  it('does not re-label a sidecar carrying a foreign MAC as local', async () => {
+    const m = meta();
+    const foreign = backupMac(backupMacKey(parseKeyring(generateKeyringJson())), m);
+    expect((await authFor({ ...m, mac: foreign })).authenticity).toBe('unverified');
+  });
+});

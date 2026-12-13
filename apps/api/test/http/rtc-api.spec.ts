@@ -106,7 +106,7 @@ describe('WebRTC over the admin API and /v1/webrtc/session', () => {
       const denied = await auth(a().post(`${P}/rtc/apply`)).send({ enabled: true, relayMin: 49152, relayMax: 49999 }).expect(403);
       expect(denied.body.error.code).toBe('step_up_required');
       const sess = await auth(a().post(`${P}/auth/step-up/start`)).expect(200);
-      expect(sess.body).toBeDefined();
+      expect(sess.body).toMatchObject({ challengeToken: expect.any(String), expiresAt: expect.any(String) });
     });
 
     it('apply with a fresh step-up starts job rtc.apply and refuses invalid ranges', async () => {
@@ -137,7 +137,7 @@ describe('WebRTC over the admin API and /v1/webrtc/session', () => {
     it('push credentials: status, validation, step-up and removal', async () => {
       const app = await auth(a().post(`${P}/applications`)).send({ name: 'Push app', kind: 'custom', mapping: {} }).expect(201);
       const id = app.body.id as string;
-      expect((await auth(a().get(`${P}/applications/${id}/push`)).expect(200)).body).toEqual({ fcm: null, apns: null });
+      expect((await auth(a().get(`${P}/applications/${id}/push`)).expect(200)).body).toEqual({ fcm: null, apns: null, apnsTopicMismatch: 0 });
       const bad = await auth(a().put(`${P}/applications/${id}/push/fcm`)).send({ serviceAccountJson: '{"type":"service_account"}' }).expect(422);
       expect(bad.body.error.code).toBe('validation_failed');
       await auth(a().put(`${P}/applications/${id}/push/apns`)).send({ keyId: 'x', teamId: 'y', bundleId: 'z', privateKeyPem: 'p', environment: 'sandbox' }).expect(422);

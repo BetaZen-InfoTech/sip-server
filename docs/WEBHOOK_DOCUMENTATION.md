@@ -102,8 +102,10 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `recording.started`, `recording.completed` | emitted | A recording starts, or finishes (`recordingId`, `durationSeconds`) |
 | `channel.limit.reached` | emitted | A call is refused for capacity or call rate, or your concurrency policy is hit |
 | `webhook.test` | emitted | **Send test** in the panel (marked `synthetic`, shown as "test") |
-| `transcript.ready`, `summary.ready` | Phase 10 (IN PROGRESS) | A transcript or an AI summary is ready (see below) |
-| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | Phase 10 (IN PROGRESS) | An AI agent or a translation session starts or ends (see below) |
+| `transcript.ready`, `summary.ready` | emitted (Phase 10) | A transcript or an AI summary is ready (see below) |
+| `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | emitted (Phase 10) | An AI agent or a translation session starts or ends (see below) |
+| `voicemail.ready` | emitted | A caller left a voicemail in an IVR flow (`voicemail`: `recordingId, durationSeconds, flowId, node`) |
+| `callback.requested` | emitted | A caller asked for a callback in an IVR flow (`callback`: `id, flowId, node, number, dueAt`). The number is the one the carrier presented and is not verified; the server dials nothing, the application places the call |
 | `trunk.status.changed` | not emitted yet | Later phase |
 
 `data` for call events is the app-safe call view: `id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata`. It never contains trunk names, SIP Call-IDs, channel or bridge ids, or another application's data. Events go only to the application that owns the call (inbound calls through a number allocated to it, calls from or to its voice accounts, and calls it originated). Each runtime event is published at most once (a deduplication key per call and event).
@@ -145,7 +147,7 @@ The same envelopes are available over a WebSocket, `GET /v1/events` (scope `even
 
 ## Phase 10 events (IVR, AI, translation)
 
-These events are mapped from the call runtime by the AI builder and are IN PROGRESS until the integration run. `data` is the app-safe call view plus the fields below. The deduplication key is `<callId>:<sequence>`. **Transcript text is never sent in a webhook**: fetch it with the `transcripts:read` scope (and the application's AI policy).
+These events are mapped from the call runtime (`events/call-event-router.ts`). `data` is the app-safe call view plus the fields below. The deduplication key is `<callId>:<sequence>`. **Transcript text is never sent in a webhook**: fetch it with the `transcripts:read` scope (and the application's AI policy).
 
 | Event | Extra `data` fields |
 |---|---|

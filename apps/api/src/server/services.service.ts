@@ -25,7 +25,7 @@ const ControlBody = z.object({ force: z.boolean().optional(), confirm: z.string(
 const RebootBody = z.object({ delaySeconds: z.number().int().min(60).max(600).default(120), confirm: z.string().max(120), force: z.boolean().optional() }).strict();
 
 /** Fixed phrases for the service actions that interrupt live calls. */
-const CALL_PHRASE: Partial<Record<`${AllowedUnit}:${ServiceAction}`, string>> = { 'asterisk:restart': 'RESTART ASTERISK', 'asterisk:stop': 'STOP ASTERISK' };
+const CALL_PHRASE: Partial<Record<`${AllowedUnit}:${ServiceAction}`, string>> = { 'asterisk:restart': 'RESTART ASTERISK', 'asterisk:stop': 'STOP ASTERISK', 'betazen-api:restart': 'RESTART API' };
 
 export class ServerServicesService {
   constructor(private readonly d: ServicesDeps) {}

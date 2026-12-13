@@ -142,7 +142,7 @@ export interface SimulationResult {
   steps: { node: string; type: string; action: string; lang: string; prompt: string | null; detail: string | null }[];
   end: { reason: 'transfer' | 'ai_agent' | 'hangup' | 'awaiting_input' | 'limit' | 'error'; detail: string | null };
 }
-export type SimInput = { digit: string } | { timeout: true } | { dial: 'answered' | 'failed' } | { mode: 'handover' | 'failed' | 'completed' };
+export type SimInput = { digit: string } | { timeout: true } | { dial: 'answered' | 'failed' } | { mode: 'handover' | 'failed' | 'completed' } | { task: 'ok' | 'failed' };
 
 /** What a running call needs from a flow: pinned for its whole life. */
 export interface PinnedFlow {
@@ -218,40 +218,47 @@ export class IvrService {
 
   // ------------------------------------------------------------------------ validation context
 
-  private collectRefs(g: unknown): { endpoints: Set<string>; accounts: Set<string>; trunks: Set<string>; agents: Set<string> } {
-    const r = { endpoints: new Set<string>(), accounts: new Set<string>(), trunks: new Set<string>(), agents: new Set<string>() };
+  private collectRefs(g: unknown): { endpoints: Set<string>; accounts: Set<string>; trunks: Set<string>; agents: Set<string>; hooks: Set<string> } {
+    const r = { endpoints: new Set<string>(), accounts: new Set<string>(), trunks: new Set<string>(), agents: new Set<string>(), hooks: new Set<string>() };
     const nodes = (g as { nodes?: Record<string, unknown> } | null)?.nodes;
     if (!nodes || typeof nodes !== 'object') return r;
     for (const n of Object.values(nodes)) {
-      const x = n as { type?: string; target?: { kind?: string; endpointId?: string; voiceAccountId?: string; trunkId?: string }; agentId?: string; translation?: { translatorId?: string } | null };
-      if (x?.type === 'transfer' && x.target) {
-        if (x.target.kind === 'endpoint' && typeof x.target.endpointId === 'string') r.endpoints.add(x.target.endpointId);
-        if (x.target.kind === 'voice_account' && typeof x.target.voiceAccountId === 'string') r.accounts.add(x.target.voiceAccountId);
-        if (x.target.kind === 'external' && typeof x.target.trunkId === 'string') r.trunks.add(x.target.trunkId);
+      const x = n as { type?: string; target?: unknown; targets?: unknown; agentId?: string; translatorId?: string; endpointId?: string; translation?: { translatorId?: string } | null };
+      if (x?.type === 'transfer' || x?.type === 'translation' || x?.type === 'conference' || x?.type === 'queue') {
+        const list = Array.isArray(x.targets) ? x.targets : x.target ? [x.target] : [];
+        for (const t of list.slice(0, 20) as { kind?: string; endpointId?: string; voiceAccountId?: string; trunkId?: string }[]) {
+          if (t?.kind === 'endpoint' && typeof t.endpointId === 'string') r.endpoints.add(t.endpointId);
+          if (t?.kind === 'voice_account' && typeof t.voiceAccountId === 'string') r.accounts.add(t.voiceAccountId);
+          if (t?.kind === 'external' && typeof t.trunkId === 'string') r.trunks.add(t.trunkId);
+        }
         if (x.translation && typeof x.translation.translatorId === 'string') r.agents.add(x.translation.translatorId);
+        if (typeof x.translatorId === 'string') r.agents.add(x.translatorId);
       }
+      if (x?.type === 'api_tool' && typeof x.endpointId === 'string') r.hooks.add(x.endpointId);
       if (x?.type === 'ai_agent' && typeof x.agentId === 'string') r.agents.add(x.agentId);
     }
     return r;
   }
 
-  async buildContext(flow: Pick<IvrFlowDoc, '_id' | 'app_id'>, graph: unknown): Promise<ValidationContext> {
+  async buildContext(flow: Pick<IvrFlowDoc, '_id' | 'app_id'> & { tenant_id?: string | null }, graph: unknown): Promise<ValidationContext> {
     const refs = this.collectRefs(graph);
-    const ctx = emptyContext({ appId: flow.app_id });
+    const ctx = emptyContext({ appId: flow.app_id, tenantId: flow.tenant_id ?? null });
     const settings = await this.settings();
     ctx.limits = { externalPrefixes: settings.externalPrefixes };
     const ids = (s: Set<string>) => [...s].slice(0, 400);
-    const [eps, accts, trunks, agents, prompts] = await Promise.all([
+    const [eps, accts, trunks, agents, prompts, hooks] = await Promise.all([
       refs.endpoints.size ? this.store.col<{ _id: string; enabled: boolean; app_id?: string | null }>('sip_endpoints').find({ _id: { $in: ids(refs.endpoints) } }).toArray() : [],
-      refs.accounts.size ? this.store.col<{ _id: string; state: string; app_id: string }>('voice_accounts').find({ _id: { $in: ids(refs.accounts) } }).toArray() : [],
+      refs.accounts.size ? this.store.col<{ _id: string; state: string; app_id: string; tenant_id?: string | null }>('voice_accounts').find({ _id: { $in: ids(refs.accounts) } }).toArray() : [],
       refs.trunks.size ? this.store.col<{ _id: string; enabled: boolean }>('sip_trunks').find({ _id: { $in: ids(refs.trunks) } }).toArray() : [],
       refs.agents.size
         ? this.store.col<{ _id: string; kind: 'voice_agent' | 'translator'; app_id: string | null; published_version: number | null; archived_at: Date | null }>('ai_agents').find({ _id: { $in: ids(refs.agents) } }).toArray()
         : [],
       this.store.col<{ key: string; lang: string; sha256: string | null }>('voice_prompts').find({ owner_kind: 'ivr_flow', owner_id: flow._id, sha256: { $ne: null } }).toArray(),
+      refs.hooks.size && flow.app_id ? this.store.col<{ _id: string; enabled: boolean; app_id: string }>('webhook_endpoints').find({ _id: { $in: ids(refs.hooks) }, app_id: flow.app_id }).toArray() : [],
     ]);
+    for (const h of hooks) ctx.webhookEndpoints.set(h._id, { enabled: h.enabled, appId: h.app_id });
     for (const e of eps) ctx.endpoints.set(e._id, { enabled: e.enabled, appId: e.app_id ?? null });
-    for (const a of accts) ctx.voiceAccounts.set(a._id, { active: a.state === 'active', appId: a.app_id });
+    for (const a of accts) ctx.voiceAccounts.set(a._id, { active: a.state === 'active', appId: a.app_id, tenantId: a.tenant_id ?? null });
     for (const t of trunks) ctx.trunks.set(t._id, { enabled: t.enabled });
     if (refs.trunks.size) {
       for (const d of await this.store.col<{ _id: string; trunk_id: string; enabled: boolean }>('did_numbers').find({ trunk_id: { $in: ids(refs.trunks) }, enabled: true }).toArray()) {
@@ -710,6 +717,12 @@ export function engineLimits(graph: IvrGraph, settings: IvrSettings): EngineEnv[
   };
 }
 
+/** The values an API tool node declares as outputs, filled with a fixed text so conditions after it can be tried. */
+function simVars(graph: IvrGraph, node: string | null): Record<string, string> {
+  const n = node ? graph.nodes[node] : undefined;
+  return n?.type === 'api_tool' ? Object.fromEntries((n.outputs ?? []).map((o) => [o, 'simulated'])) : {};
+}
+
 /** Runs the pure engine against scripted inputs. No Asterisk, no files, no database; digit values are never echoed. */
 export function simulateGraph(graph: IvrGraph, settings: IvrSettings, o: { caller: string; did: string | null; at: Date; inputs: SimInput[] }): SimulationResult {
   const env: EngineEnv = { graph, caller: o.caller, did: o.did, nowMs: o.at.getTime(), limits: engineLimits(graph, settings), media: (key, lang) => `sim:${key}:${lang}` };
@@ -720,6 +733,12 @@ export function simulateGraph(graph: IvrGraph, settings: IvrSettings, o: { calle
   let typeCur = '';
   let end: SimulationResult['end'] | null = null;
   const pending: EngineInput[] = [{ t: 'start' }];
+  /** A task node continues with the scripted result, or succeeds when none is scripted. */
+  const scripted = (id: number): void => {
+    const nx = queue[0];
+    const ok = nx && 'task' in nx ? (queue.shift() as { task: 'ok' | 'failed' }).task === 'ok' : true;
+    pending.push({ t: 'task', id, ok, ...(ok ? { vars: simVars(graph, state.node) } : {}) });
+  };
   let guard = 0;
   const push = (action: string, prompt: string | null = null, detail: string | null = null) => steps.push({ node: nodeCur, type: typeCur, action, lang: state.lang, prompt, detail });
 
@@ -737,6 +756,7 @@ export function simulateGraph(graph: IvrGraph, settings: IvrSettings, o: { calle
         if (state.timer) pending.push({ t: 'timer', token: state.timer });
         else push('ignored', null, 'timeout: no timer was running');
       } else if ('dial' in next) pending.push({ t: 'dial', result: next.dial });
+      else if ('task' in next) pending.push({ t: 'task', id: state.task ?? 0, ok: next.task === 'ok', ...(next.task === 'ok' ? { vars: simVars(graph, state.node) } : {}) });
       else pending.push({ t: 'mode', outcome: next.mode });
       continue;
     }
@@ -768,6 +788,24 @@ export function simulateGraph(graph: IvrGraph, settings: IvrSettings, o: { calle
           break;
         case 'dial':
           push('dial', null, `${a.target.kind}, ring ${a.timeoutSec} s`);
+          break;
+        case 'dialGroup':
+          push('dial_group', null, `${a.mode === 'all' ? 'conference' : 'queue'} of ${a.targets.length}, ring ${a.timeoutSec} s`);
+          break;
+        case 'apiTool':
+          push('api_tool', null, `${a.tool} (${Object.keys(a.params).length} parameters, no call is made)`);
+          scripted(a.id);
+          break;
+        case 'callback':
+          push('callback', null, `in ${a.delayMinutes} min (no request is stored)`);
+          scripted(a.id);
+          break;
+        case 'voicemailStart':
+          push('voicemail_record', null, `up to ${a.maxSec} s (nothing is recorded)`);
+          break;
+        case 'voicemailStop':
+          push('voicemail_stop');
+          scripted(a.id);
           break;
         case 'startAi':
           push('start_ai', null, a.agentId);

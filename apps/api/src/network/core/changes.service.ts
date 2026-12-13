@@ -225,6 +225,9 @@ export class ChangeService implements NetChangeApi {
       await this.col().updateOne({ _id: id }, { $set: { 'job_ids.rollback': job._id, updated_at: this.d.now() } });
     } catch (err) {
       if (err instanceof JobError) throw new NetError(err.code === 'busy' ? 'busy' : 'validation_failed', err.message);
+      await this.reconcileOne((await this.col().findOne({ _id: id })) ?? doc);
+      const after = await this.col().findOne({ _id: id });
+      if (after && after.state !== 'awaiting_confirmation') throw new NetError('change_not_pending', `this change is already ${after.state}`);
       throw err;
     }
     await this.reconcileOne((await this.col().findOne({ _id: id })) ?? doc);

@@ -143,7 +143,7 @@ export class MetaWebhookService {
                 });
               });
             } else {
-              await this.tally(c, 'messages', source, out, `msg:${str(m.id)}`, 'message', async () => undefined);
+              out.accepted++; // not a permission reply: counted, never stored (ADR-52)
             }
           }
         } else {

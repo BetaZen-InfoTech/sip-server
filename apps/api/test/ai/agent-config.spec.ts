@@ -24,11 +24,13 @@ function config(pid: string, over: Record<string, unknown> = {}) {
 
 describe('agent config model', () => {
   const pid = '11111111-1111-4111-8111-111111111111';
-  it('requires a disclosure and rejects unknown keys', () => {
+  it('rejects unknown keys; a missing disclosure parses as empty (the requirement is enforced in validation, ADR-65)', () => {
     expect(VoiceAgentConfigSchema.safeParse(config(pid)).success).toBe(true);
     const { disclosure: _d, ...noDisc } = config(pid);
     void _d;
-    expect(VoiceAgentConfigSchema.safeParse(noDisc).success).toBe(false);
+    const parsed = VoiceAgentConfigSchema.safeParse(noDisc);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.disclosure).toEqual({});
     expect(VoiceAgentConfigSchema.safeParse(config(pid, { extra: 1 })).success).toBe(false);
   });
   it('keeps notes fenced as untrusted data after the fixed preamble', () => {
@@ -84,6 +86,13 @@ describe('AgentService', () => {
     const r = await agents.saveDraft(agentId, config(pid), 1, actor);
     expect(r.draftRev).toBe(2);
     await expect(agents.saveDraft(agentId, config(pid), 1, actor)).rejects.toMatchObject({ code: 'draft_conflict' });
+  });
+
+  it('validation refuses an agent without a disclosure text for the default language', async () => {
+    const { disclosure: _d, ...noDisc } = config(pid);
+    void _d;
+    const issues = await agents.validate(noDisc, { appId: null, kind: 'voice_agent', forPublish: true });
+    expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({ severity: 'error', code: 'disclosure_missing', path: 'disclosure' })]));
   });
 
   it('publish without a provider key is BLOCKED with provider_key_missing and publishes nothing', async () => {

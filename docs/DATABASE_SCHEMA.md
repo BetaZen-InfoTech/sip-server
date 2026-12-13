@@ -2,7 +2,7 @@
 
 MongoDB 8 (replica set, ADR-16). Every collection has a `$jsonSchema` validator created by a migration (`apps/api/src/database/migrations.ts`), and the list of collections lives in `COLLECTIONS` (`src/database/mongo.ts`). The service role (`roles.ts`) gets read/write on every collection except those listed under "Role limits" below.
 
-This page documents the schema as of migration `0006_app_integration` (release 0.6.0). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
+This page documents the schema up to migration `0016_ivr_nodes` (migrations 0001 to 0008 in numbered sections, 0009 to 0016 in the sections after the retention summary and in the order 0009, 0010, 0011, 0013, 0012, 0014, 0015, 0016; the section titles name the migration). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
 
 Conventions: ids are strings (UUID) unless stated; times are BSON dates in UTC; secrets are never stored in plaintext: they are HMAC hashes (`*_hash`) or encrypted vault entries referenced by `secret_id`.
 
@@ -181,7 +181,7 @@ Idempotent; seeds use `$setOnInsert`; backfills only set missing fields. All `_i
 
 Changes to existing collections: `sip_trunks` validator now allows `operator: 'meta'`, `auth_mode: 'meta'`, `transport: 'tls'` and an optional `meta` sub-document; `tenants` and `voice_accounts` gain `agency_id` and `workstation_id` (backfilled from the tenant's external reference for Bizenly; index `{app_id, workstation_id}` and `{app_id, agency_id}`); `app_access_tokens` gain an optional `binding`; `call_sessions` gain optional `channel` and `wa`. Settings: `meta.ip_ranges` (confirmed list) and `meta.ip_ranges.proposal` (last RADB fetch, not used until confirmed).
 
-## Migration 0011_hardening (Phase 13, Builder A: telephony and WebRTC)
+## Migration 0011_hardening (Phase 13: telephony and WebRTC)
 
 Idempotent: validators are re-applied, indexes re-created with the same definition, seeds use `$setOnInsert` only.
 
@@ -218,7 +218,7 @@ Migration `0013_setup_ops`: idempotent; every collection has a `$jsonSchema` val
 
 New settings rows: `setup.wizard`, `security.alerts`, `security.alerts.cursor` (starts at the newest audit entry so history is never mailed), `calls.supervision`. Runtime-only rows: `security.email_otp_activation`, `security.email_otp_meta`, `server.reboot`.
 
-Not created, by design: `job_events` (job output is embedded in `privileged_jobs`, ADR-17), `generated_artifacts` (the Downloads Center of the network phase), `runbook_versions` (runbooks are versioned with the release, ADR-75), `configuration_versions` (these are the existing `config_versions`), `release_manifests` and `recovery_checks` (migration 0009).
+Not created, by design (blueprint §40 names, mapping in ADR-119; `generated_artifacts` is created by migration 0012): `job_events` (job output is embedded in `privileged_jobs`, ADR-17), `runbook_versions` (runbooks are versioned with the release, ADR-75), `configuration_versions` (these are the existing `config_versions`), `release_manifests` and `recovery_checks` (migration 0009).
 
 ## Migration 0012_network_hw (Phase 5)
 
@@ -238,3 +238,25 @@ Ten collections, all strict validators, created and altered idempotently (`apps/
 | `generated_artifacts` | generated files (content or secret template, sha256, expiry) | TTL `expires_at` |
 
 Seeds: `network.settings`, `network.admin_access` in `server_settings`; the two `vpn_interfaces` documents; the counter `network.alloc` is created on first allocation. Private keys are never stored in MongoDB.
+
+## Migration 0014_did_routing (SIP-06, ADR-95)
+
+One new collection, strict validator, idempotent (the validator is re-applied and the index is re-created with the same definition). Nothing existing is rewritten, so an upgrade from 0.7.0 needs no data change.
+
+| Collection | Holds | Important indexes |
+|---|---|---|
+| `did_routing` | one document per E.164 number (`_id` = the number): `schedule {tz, weekly, holidays, closed_target}` and `fallback {after_sec 5-120, on_busy, on_no_answer, on_offline}`, `updated_at`, `updated_by`; targets have the kind `endpoint`, `voice_account`, `ivr` or `reject` | sparse `schedule.closed_target.kind` |
+
+`did_routes` (IVR and AI binding) is untouched. The row is deleted with the number. Optional new fields on `sip_trunks`: `handoff_id`, `max_cps` (absent means the old behaviour; trunk transport may now be `tls`). Channel pools (DB-05) have no collection: ADR-98.
+
+## Migration 0015_transcript_crypto (AI-08, ADR-113)
+
+Re-applies the validators of `transcript_segments` and `summaries` with an optional `enc` member (`v`, nonce, ciphertext, tag; the text field is an empty string while `enc` exists) and widens the `ai_providers` validator with the provider kinds `azure_openai` and `google_cloud_speech` and the optional `endpoint_host`. It does not touch rows: the service converts existing rows at start, one atomic update per row guarded on "`enc` not present", so a row is readable at every moment. The service role may now update `transcript_segments` (the conversion and the transcript jobs need it).
+
+## Migration 0016_ivr_nodes (AI-01, ADR-109)
+
+| Collection | Holds | Important indexes |
+|---|---|---|
+| `ivr_callbacks` | call-back requests of the IVR `callback` node (`_id` = `<session>:<node>`, so a replayed step never stores a second request): session, flow, node, application and tenant ids, the caller's E.164 number, DID, language, `state` (`pending`, `done`, `cancelled`), `due_at`, `created_at` | `{state, due_at}`, `{app_id, due_at}`, TTL 30 days after `due_at` |
+
+The caller number is the one the carrier presented and is not verified (open item for AI-01). Recording rows may have `kind: 'track'` with a `track {role, party, lang}` member (AI-06, ADR-114); no migration is needed because the recordings validator already allows the extra fields. The admin idempotency keys of the Command Center reuse `idempotency_keys` under the namespace `admin:<ownerId>` (ADR-102); no migration was created for them.

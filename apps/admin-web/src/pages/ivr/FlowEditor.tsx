@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { api, ApiFailure, listOf, type VoiceAccount } from '../../api';
+import { api, ApiFailure, listOf, type ApplicationDetail, type VoiceAccount } from '../../api';
 import type { IvrFlowDetail, IvrFlowView, IvrGraph, IvrNode, IvrNodeType, ValidationIssue } from '../../api-voice';
 import { useStepUp } from '../../StepUp';
 import { Badge, Field, Loading, LoadFailed, Tabs } from '../../ui';
@@ -7,15 +7,16 @@ import { useAction } from '../applications/hooks';
 import { ConfirmDialog, IssueList, LANG_RE, Modal, NODE_RE, useAiLookups, useDebounced, useSipLookups, VoiceError } from '../voice/common';
 import { BindingsTab } from './BindingsTab';
 import { FlowPreview } from './FlowPreview';
-import { allPromptKeys, defaultNode, NODE_TYPES, removeNodeIn, renameNodeIn } from './graph';
+import { allPromptKeys, BLOCKED_NODE_TYPES, defaultNode, NODE_TYPES, removeNodeIn, renameNodeIn } from './graph';
 import { NodeForm, type NodeCtx } from './NodeForm';
 import { PromptsTab } from './PromptsTab';
+import { CallbacksTab } from './CallbacksTab';
 import { RunsTab } from './RunsTab';
 import { SimulatorTab } from './SimulatorTab';
 import { VersionsTab } from './VersionsTab';
 import { useResource } from '../applications/hooks';
 
-type Tab = 'design' | 'prompts' | 'versions' | 'simulator' | 'bindings' | 'runs';
+type Tab = 'design' | 'prompts' | 'versions' | 'simulator' | 'bindings' | 'runs' | 'callbacks';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'design', label: 'Design' },
   { id: 'prompts', label: 'Prompts' },
@@ -23,6 +24,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'simulator', label: 'Simulator' },
   { id: 'bindings', label: 'Numbers' },
   { id: 'runs', label: 'Runs' },
+  { id: 'callbacks', label: 'Call-backs' },
 ];
 
 export function FlowEditor({ id, onBack, onOpenOther }: { id: string; onBack: () => void; onOpenOther: (id: string) => void }) {
@@ -68,6 +70,7 @@ export function FlowEditor({ id, onBack, onOpenOther }: { id: string; onBack: ()
       {tab === 'simulator' && <SimulatorTab flow={flow} dirty={dirty} />}
       {tab === 'bindings' && <BindingsTab flow={flow} />}
       {tab === 'runs' && <RunsTab flowId={flow.id} />}
+      {tab === 'callbacks' && <CallbacksTab flowId={flow.id} />}
     </div>
   );
 }
@@ -222,6 +225,7 @@ function Design({ flow, graph, setGraph, dirty, onSaved }: { flow: IvrFlowDetail
   const sip = useSipLookups();
   const ai = useAiLookups();
   const accounts = useResource(async () => (flow.appId ? listOf<VoiceAccount>(await api('GET', `/applications/${flow.appId}/voice-accounts`), 'voiceAccounts') : []), [flow.appId]);
+  const hooks = useResource(async () => (flow.appId ? (await api<ApplicationDetail>('GET', `/applications/${flow.appId}`)).webhooks.map((w) => ({ id: w.id, url: w.url, enabled: w.enabled })) : []), [flow.appId]);
   const [selected, setSelected] = useState<string>(graph.entry);
   const [issues, setIssues] = useState<ValidationIssue[]>(flow.issues);
   const [newId, setNewId] = useState('');
@@ -257,8 +261,9 @@ function Design({ flow, graph, setGraph, dirty, onSaved }: { flow: IvrFlowDetail
       translators: ai.translators.data ?? [],
       promptKeys: allPromptKeys(graph),
       appFlow: !!flow.appId,
+      webhooks: hooks.data ?? [],
     }),
-    [graph, sip.data, accounts.data, ai.agents.data, ai.translators.data, flow.appId],
+    [graph, sip.data, accounts.data, ai.agents.data, ai.translators.data, flow.appId, hooks.data],
   );
 
   const patch = (nid: string, n: IvrNode) => setGraph({ ...graph, nodes: { ...graph.nodes, [nid]: n } });
@@ -387,10 +392,21 @@ function Design({ flow, graph, setGraph, dirty, onSaved }: { flow: IvrFlowDetail
             <Field label="New node name" hint={newId && !idOk ? <span className="text-rose-700">Lowercase letters, digits, - and _; must be new.</span> : 'Example: main_menu'}>
               <input className="input font-mono" value={newId} maxLength={32} onChange={(e) => setNewId(e.target.value)} />
             </Field>
-            <Field label="Type">
+            <Field label="Type" hint={<ul className="space-y-1" data-testid="blocked-node-types">
+                {BLOCKED_NODE_TYPES.map((t) => (
+                  <li key={t.type}>
+                    <strong>{t.label}:</strong> {t.reason}
+                  </li>
+                ))}
+              </ul>}>
               <select className="input" value={newType} onChange={(e) => setNewType(e.target.value as IvrNodeType)}>
                 {NODE_TYPES.map((t) => (
                   <option key={t.type} value={t.type}>
+                    {t.label}
+                  </option>
+                ))}
+                {BLOCKED_NODE_TYPES.map((t) => (
+                  <option key={t.type} value={t.type} disabled>
                     {t.label}
                   </option>
                 ))}

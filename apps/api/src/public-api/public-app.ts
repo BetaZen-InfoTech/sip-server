@@ -143,7 +143,7 @@ export class PublicController {
     const { app, scopes, binding } = req.application!;
     const p = await this.ctx.policies.get(app._id);
     return {
-      application: { id: app._id, name: app.name, kind: app.kind, status: app.status, mapping: app.mapping },
+      application: { id: app._id, name: app.name, kind: app.kind, status: app.status, mapping: binding ? null : app.mapping }, // a bound token never sees the other agencies, workstations or storefronts
       scopes,
       // Phase 11
       binding: binding ? { agencyId: binding.agencyId, workstationId: binding.workstationId, tenantId: binding.tenantId, voiceAccountId: binding.voiceAccountId } : null,

@@ -95,8 +95,37 @@ Renewal is automatic (`certbot.timer`). A deploy hook reloads nginx after each r
 stay open, because HTTP-01 validation uses it. The admin panel stays reachable on the server IP with
 the self-signed certificate as a fallback. **Stop serving hostnames** removes the hostname sites.
 
+**Renew now** (visible while hostnames are served) re-issues the certificate immediately, even when it is not due. It asks for a confirmation and a step-up, uses the hostnames and the staging/production choice that are active (nothing is taken from the request), and runs as the same privileged job as the activation: the helper's `tls-issue` operation receives the literal first argument `--force-renewal` (validated there) and passes `--force-renewal` to certbot instead of `--keep-until-expiring`, then nginx is reloaded as usual. The request is audited (`domains.tls_renew_requested`, plus `job.requested`). Let's Encrypt allows 5 identical certificates per week, so use it after fixing a DNS or hostname problem, not routinely; the automatic renewal needs no action.
+
 From the console, `sudo -u betazen-agent sudo -n /usr/lib/betazen-sip/helpers/bz-helper tls-status`
 lists the certificates, their expiry dates and the renewal timer.
+
+## 5. Optional: DNS provider (Cloudflare, PowerDNS)
+
+**Status: IMPLEMENTED and covered by specs against fake provider APIs. Live use is BLOCKED until the owner enters a scoped token; it has not been run against a real provider.** Manual mode is the default and works exactly as in steps 1-4: nothing is sent to any provider until you choose one and store a token.
+
+Domains & SSL → **Optional: let this panel create the records**. The token is optional.
+
+| Provider | What you enter | What it can do |
+|---|---|---|
+| Cloudflare | API token | Talks only to `api.cloudflare.com` over HTTPS. Token scope: **Zone / DNS / Edit on the one zone only** (Include → Specific zone). Zone is found by name. |
+| PowerDNS | Base URL + API key (+ server id, default `localhost`) | Authoritative HTTP API: reads one name and type at a time, writes `PATCH` with `REPLACE` of the A record set of a role hostname. |
+
+What is touched: **only A (and, to switch off a proxy, AAAA) records of the eight hostnames of this product** (sip-admin, sip-api, sip, sip-meta, rtc, turn, sip-events, sip-media, enabled ones). MX, TXT, NS, CNAME, the zone apex and every other name are never requested, changed or deleted. Every write is `proxied: false` (DNS only); a proxied role record is shown as a problem and repaired on apply. A hostname with several wrong A records is shown as "Needs attention" and left alone.
+
+Flow: **Test connection**, **Plan DNS changes** (per hostname: current records, wanted records, create / update / none), review the exact list, **Apply** (second factor required). The apply recomputes the plan and refuses it ("stale plan") if the provider or the wanted records changed since you looked. Each change is written to the audit log (without the token) and to the configuration history on the page. Afterwards run **Check DNS now**.
+
+The token is stored encrypted in the secret vault, write-only (never returned, never in logs or audit entries). Saving, replacing or removing it, and applying, require a fresh second factor.
+
+**Accepted PowerDNS base URL:** `https://<DNS name or IPv4>[:port]`, or `http://<private IPv4>[:port]` for a management address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, for example over the WireGuard VPN). No credentials, path, query or IPv6 literal. Port 80, 443 or 1024-65535. Refused: loopback, link-local (including cloud metadata 169.254.x.x), unspecified, multicast and reserved addresses, and this server's own addresses. **One exception, for a PowerDNS installed on this same server:** exactly `http://127.0.0.1:8081` (PowerDNS's own default API address; set `webserver-address=127.0.0.1` and `webserver-port=8081` in `pdns.conf`). Nothing else on loopback is accepted: not `localhost`, `[::1]`, `127.0.0.2`, another port, `https://`, or a path. The connection for it is pinned to that one socket address and only the API calls of the adapter (`/api/v1/servers/<id>/zones/...`, GET and the A-record PATCH) are ever sent; the API key stays write-only and is sent only there. The address must also never be published: the PowerDNS web server has to listen on loopback only. DNS names are resolved at connect time and the connection is pinned to a checked address. Redirects are not followed, a call times out after 10 s and a response is cut at 1 MiB.
+
+## 6. Test TLS and certificate monitoring
+
+Next to every saved hostname the **Test TLS** button performs a real TLS handshake on the host's service port (443 for sip-admin, sip-api, rtc, sip-events, sip-media; 5061 for sip and sip-meta; 5349 for turn) and shows issuer, names, expiry, whether the name matches and whether a public CA chain validates. Only the hostnames saved in step 1 can be tested; the target is what the name resolves to in DNS, and loopback, link-local and reserved answers are refused.
+
+The monitoring collector checks certificate expiry of every enabled hostname on its own port. A host is reported only when the listener presents a certificate that covers its name, so a service that is not installed or not yet set up raises no alert (TURN is probed only when it is enabled). The admin and API hostnames are probed on every sample (15 s); the other role hostnames open a TLS connection to Asterisk, nginx or coturn, so they are probed at most once every 10 minutes and the value in between is the cached expiry counted down. Expiry alerts use the existing `tls.expiry` rule (warning 14 days, critical 3 days).
+
+Diagnostics (Diagnostics page, certificate category): `cert.sip_tls` checks, for every enabled `sip` and `sip-meta` hostname, the certificate on port 5061 with the saved hostname as server name (trusted chain and name match; fails on a bad certificate, warns when nothing answers TLS there), and `cert.hosts_expiry` reads the expiry of every enabled role hostname on its own port (fails under 14 days, warns under 30; hostnames whose service does not serve TLS yet are listed, not alarmed). Both contact only this server (127.0.0.1) and use only saved hostnames.
 
 ## Troubleshooting
 
@@ -109,3 +138,6 @@ lists the certificates, their expiry dates and the renewal timer.
 | `nginx does not serve the ACME challenge directory` | Re-run the installer (0.4.0+), which writes the port-80 challenge location |
 | certbot `Connection refused` / `Timeout during connect` | Port 80 is blocked upstream (provider firewall) or DNS points elsewhere |
 | `too many certificates already issued` | Production rate limit: wait, and use staging for tests |
+| Provider: `stale plan` | Records changed between plan and apply (or someone edited them): plan again |
+| Provider: HTTP 401/403 | Token wrong or without Zone / DNS / Edit on this zone (PowerDNS: API key) |
+| Provider: `unsafe_url` | The PowerDNS URL is loopback, link-local, own address, has a path, or is plain http to a non-private address |

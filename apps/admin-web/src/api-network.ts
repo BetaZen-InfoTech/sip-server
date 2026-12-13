@@ -325,9 +325,10 @@ export interface CatalogModel {
   kind: DeviceKind;
   vendor: string;
   name: string;
-  osOptions: string[];
+  /** Operating systems the model can run (server field `os`). */
+  os: ('routeros' | 'swos' | 'none')[];
   ports: HwPort[];
-  note?: string;
+  notes?: string;
 }
 export interface OperatorPreset {
   id: Operator;
@@ -337,11 +338,33 @@ export interface OperatorPreset {
 export interface FieldMeta {
   field: string;
   label: string;
-  type: 'int' | 'ipv4' | 'text' | 'enum' | 'list' | 'cidr_list';
-  options?: string[];
-  help?: string;
-  requiredForActivation: boolean;
+  hint: string;
+  suppliedBy: 'carrier' | 'owner';
+  required: boolean;
 }
+/** Input widget per carrier field (the server sends field names and hints only; types follow its zod schema). */
+export const CARRIER_INPUT: Record<string, { type: 'int' | 'ipv4' | 'text' | 'enum' | 'list'; options?: string[] }> = {
+  vlanTag: { type: 'int' },
+  customerIp: { type: 'ipv4' },
+  prefix: { type: 'int' },
+  gateway: { type: 'ipv4' },
+  sipProxy: { type: 'text' },
+  registrar: { type: 'text' },
+  authType: { type: 'enum', options: ['ip', 'digest', 'ip_and_digest'] },
+  signallingCidrs: { type: 'list' },
+  mediaCidrs: { type: 'list' },
+  dns: { type: 'list' },
+  codecs: { type: 'list' },
+  dtmf: { type: 'enum', options: ['rfc4733', 'inband', 'info'] },
+  didRange: { type: 'text' },
+  cliRules: { type: 'text' },
+  channels: { type: 'int' },
+  cps: { type: 'int' },
+  natPolicy: { type: 'enum', options: ['none', 'customer_nat_allowed', 'carrier_requires_public', 'unknown'] },
+  vpnPermission: { type: 'enum', options: ['approved', 'forbidden', 'unknown'] },
+  contact: { type: 'text' },
+  reference: { type: 'text' },
+};
 export interface CableView {
   id: string;
   code: string;
@@ -357,18 +380,21 @@ export interface TopoNode {
   label: string;
   kind: DeviceKind;
   model: string;
+  column: number;
   x: number;
   y: number;
-  width: number;
-  height: number;
-  ports: { name: string; y: number; role: string; used: boolean }[];
+  w: number;
+  h: number;
+  /** Only ports that carry a role or a cable are listed by the server. */
+  ports: { name: string; y: number; role: string; vlan: string | null }[];
 }
 export interface TopoEdge {
   id: string;
   code: string;
-  from: { deviceId: string; port: string; x: number; y: number };
-  to: { deviceId: string; port: string; x: number; y: number };
+  from: { nodeId: string; port: string; x: number; y: number };
+  to: { nodeId: string; port: string; x: number; y: number };
   label: string;
+  path: string;
   cable: string;
 }
 export interface Topology {

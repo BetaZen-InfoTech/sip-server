@@ -10,6 +10,7 @@ import { VoiceError } from './errors';
 import { aiHandoverNode, type IvrOutcome } from './ivr-engine';
 import { IvrRunner } from './ivr-runner';
 import type { IvrService } from './ivr.service';
+import type { IvrTasksService } from './ivr-tasks.service';
 
 /**
  * The voice orchestrator (design §5.7): decides how a call is controlled (IVR, AI agent, translation or
@@ -43,6 +44,7 @@ interface AgentRow {
 export class VoiceOrchestrator implements VoiceController, VoiceOrchestratorApi {
   private readonly sessions = new Map<string, SessionState>();
   private ai: AiModule | null = null;
+  private tasks: IvrTasksService | null = null;
   private runtime: CallRuntime | null = null;
 
   readonly host: VoiceHost = {
@@ -65,6 +67,10 @@ export class VoiceOrchestrator implements VoiceController, VoiceOrchestratorApi 
   }
   useAi(ai: AiModule): void {
     this.ai = ai;
+  }
+  /** The API tool and call-back work of the IVR nodes. */
+  useTasks(t: IvrTasksService): void {
+    this.tasks = t;
   }
   private rt(): CallRuntime {
     if (!this.runtime) throw new CallError('runtime_unavailable', 'the call runtime is not available');
@@ -130,6 +136,18 @@ export class VoiceOrchestrator implements VoiceController, VoiceOrchestratorApi 
     const runner = new IvrRunner(this.store, this.prompts, pinned, info.sessionId, info.from, st.did, settings, this.now, {
       startAi: (c, agentId, lang) => this.startAiMode(c, st, agentId, lang, 'ivr', 'leave', false),
       startTranslation: (c, translatorId, agentLegId) => this.startTranslationMode(c, st, translatorId, agentLegId, 'ivr'),
+      apiTool: async (c, req) => (this.tasks ? this.tasks.callTool(c.info(), req).catch(() => ({ ok: false })) : { ok: false }),
+      callback: async (c, req) => {
+        try {
+          const row = await this.tasks?.requestCallback(c.info(), { ...req, lang: st.runner?.engine.lang ?? '' });
+          if (!row) return false;
+          await c.logEvent('callback_requested', { callbackId: row._id, flowId: req.flowId, node: req.node, number: row.number, dueAt: row.due_at.toISOString() }).catch(() => undefined);
+          return true;
+        } catch (err) {
+          this.log('warn', `ivr callback request failed on ${c.info().sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+          return false;
+        }
+      },
       ended: (outcome) => this.onRunnerEnded(call.info().sessionId, outcome),
       log: this.log,
     });

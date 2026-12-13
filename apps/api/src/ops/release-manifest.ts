@@ -26,6 +26,8 @@ export const ReleaseManifest = z
       })
       .strict(),
     installerSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    /** SHA-256 of release/MANIFEST inside the artifact (INS-11); optional so 0.7.0 manifests stay valid. */
+    bundleManifestSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     migrations: z.array(z.string().regex(/^[0-9]{4}_[a-z0-9_]{1,60}$/)).max(200),
     irreversibleMigrations: z.array(z.string()).max(200),
     disruptive: z.boolean(),

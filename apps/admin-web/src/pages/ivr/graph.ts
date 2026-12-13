@@ -9,12 +9,25 @@ export const NODE_TYPES: { type: IvrNodeType; label: string; help: string }[] = 
   { type: 'condition', label: 'Condition', help: 'Branches on caller number, dialed number, language or a collected value.' },
   { type: 'hours', label: 'Opening hours', help: 'Goes to "open" or "closed" by day, time and holidays in a time zone.' },
   { type: 'transfer', label: 'Transfer to a person', help: 'Rings an extension, voice account or fixed external number and joins the caller.' },
+  { type: 'translation', label: 'Translated call', help: 'Rings a person and starts live voice translation between caller and person when they answer.' },
+  { type: 'conference', label: 'Conference', help: 'Rings several people at once; everyone who answers joins the caller in one conference.' },
+  { type: 'queue', label: 'Ring group (queue)', help: 'Rings several people at once; the first to answer takes the caller and the others stop ringing.' },
+  { type: 'api_tool', label: 'API tool', help: 'Sends a signed request to your application, waits for the answer and keeps the returned values as variables. Application flows only.' },
+  { type: 'voicemail', label: 'Voicemail', help: 'Plays a greeting and records the caller. A recording and a voicemail.ready event are produced.' },
+  { type: 'callback', label: 'Call-back request', help: 'Stores a request to call the caller back on the number they are calling from; your application receives a callback.requested event.' },
   { type: 'ai_agent', label: 'AI agent', help: 'Hands the call to a published AI voice agent.' },
   { type: 'hangup', label: 'Hang up', help: 'Ends the call, optionally after a last message.' },
 ];
 
+/** Node types the blueprint lists that cannot be built yet, and what each needs (shown disabled in the builder). */
+export const BLOCKED_NODE_TYPES: { type: string; label: string; reason: string }[] = [
+  { type: 'speech_input', label: 'Speech input (blocked)', reason: 'Needs a speech-to-text provider key. Add one under AI providers; the node is not available until then.' },
+  { type: 'whatsapp', label: 'WhatsApp message (blocked)', reason: 'Needs the WAapi message contract, which is not available yet.' },
+  { type: 'sms', label: 'SMS message (blocked)', reason: 'Needs a carrier SMS contract, which is not available yet.' },
+];
+
 export function isTerminal(n: IvrNode): boolean {
-  return n.type === 'hangup' || n.type === 'transfer' || n.type === 'ai_agent';
+  return n.type === 'hangup' || n.type === 'transfer' || n.type === 'ai_agent' || n.type === 'translation' || n.type === 'conference' || n.type === 'queue';
 }
 
 /** Outgoing edges of a node: label and target node id (empty ids are kept so the form can show them). */
@@ -40,7 +53,17 @@ export function edgesOf(n: IvrNode): { label: string; to: string }[] {
         { label: 'closed', to: n.closed },
       ];
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       return [{ label: 'failure', to: n.onFailure }];
+    case 'api_tool':
+    case 'voicemail':
+    case 'callback':
+      return [
+        { label: 'next', to: n.next },
+        { label: 'failure', to: n.onFailure },
+      ];
     case 'ai_agent':
       return [...(n.onHandover ? [{ label: 'handover', to: n.onHandover }] : []), { label: 'failure', to: n.onFailure }];
     case 'hangup':
@@ -64,7 +87,14 @@ export function mapRefs(n: IvrNode, f: (id: string) => string): IvrNode {
     case 'hours':
       return { ...n, open: f(n.open), closed: f(n.closed) };
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       return { ...n, onFailure: f(n.onFailure) };
+    case 'api_tool':
+    case 'voicemail':
+    case 'callback':
+      return { ...n, next: f(n.next), onFailure: f(n.onFailure) };
     case 'ai_agent':
       return { ...n, ...(n.onHandover ? { onHandover: f(n.onHandover) } : {}), onFailure: f(n.onFailure) };
     case 'hangup':
@@ -86,7 +116,13 @@ export function promptKeysOf(n: IvrNode): string[] {
       keys.push(n.prompt, n.invalidPrompt);
       break;
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       keys.push(n.announcePrompt);
+      break;
+    case 'voicemail':
+      keys.push(n.greetingPrompt);
       break;
     case 'hangup':
       keys.push(n.prompt);
@@ -123,6 +159,17 @@ export function defaultNode(type: IvrNodeType, g: IvrGraph, self: string): IvrNo
       return { type, timezone: 'Asia/Kolkata', weekly: [{ days: [1, 2, 3, 4, 5], from: '09:00', to: '18:00' }], open: other, closed: other };
     case 'transfer':
       return { type, target: { kind: 'endpoint', endpointId: '' }, ringTimeoutSec: 30, ringback: 'tone', onFailure: g.fallback };
+    case 'translation':
+      return { type, target: { kind: 'endpoint', endpointId: '' }, translatorId: '', ringTimeoutSec: 30, ringback: 'tone', onFailure: g.fallback };
+    case 'conference':
+    case 'queue':
+      return { type, targets: [{ kind: 'endpoint', endpointId: '' }], ringTimeoutSec: 30, ringback: 'tone', onFailure: g.fallback };
+    case 'api_tool':
+      return { type, endpointId: '', tool: 'lookup', params: {}, outputs: [], timeoutSec: 5, next: other, onFailure: g.fallback };
+    case 'voicemail':
+      return { type, maxSeconds: 120, next: other, onFailure: g.fallback };
+    case 'callback':
+      return { type, delayMinutes: 15, next: other, onFailure: g.fallback };
     case 'ai_agent':
       return { type, agentId: '', onFailure: g.fallback };
     case 'hangup':

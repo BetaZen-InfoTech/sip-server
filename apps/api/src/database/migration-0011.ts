@@ -174,7 +174,13 @@ export async function up0011(db: MongoDatabase): Promise<void> {
   // ------------------------------------------------------------ seeds
   const seed = (key: string, value: unknown) =>
     col('server_settings').updateOne({ _id: key as never }, { $setOnInsert: { value, updated_at: at, updated_by: 'system' } }, { upsert: true });
-  await seed('rtc.ws_ticket', DEFAULT_WS_TICKET_SETTINGS);
+  // An upgrade with existing endpoints or voice accounts: their 0.7.0 clients connect without a ticket, so start in monitor
+  // mode for 7 days (the owner switches to enforce in the panel). Fresh installs enforce at once.
+  const hadClients = (await col('sip_endpoints').countDocuments({}, { limit: 1 })) + (await col('voice_accounts').countDocuments({}, { limit: 1 })) > 0;
+  await seed(
+    'rtc.ws_ticket',
+    hadClients ? { ...DEFAULT_WS_TICKET_SETTINGS, mode: 'monitor', monitorUntil: new Date(at.getTime() + 7 * 86_400_000).toISOString() } : DEFAULT_WS_TICKET_SETTINGS,
+  );
   await seed('rtc.quotas', DEFAULT_RTC_QUOTAS);
   await seed('security.sipguard', DEFAULT_SIPGUARD_SETTINGS);
   // An upgrade with application agents already published must not stop their calls at once: strict mode starts OFF there
@@ -187,11 +193,28 @@ export async function up0011(db: MongoDatabase): Promise<void> {
   const eps = await col('sip_endpoints').find({}, { projection: { allowed_prefixes: 1 } }).limit(5000).toArray();
   const pols = await col('app_policies').find({}, { projection: { allowed_prefixes: 1 } }).limit(5000).toArray();
   for (const d of [...eps, ...pols]) for (const p of (d.allowed_prefixes as string[] | undefined) ?? []) if (!p.startsWith('+91')) allowed.add(p);
+  // IVR/AI transfers to targets the owner allowed through ivr.limits keep working.
+  const ivrLimits = (await col('server_settings').findOne({ _id: 'ivr.limits' as never })) as { value?: { externalPrefixes?: unknown } } | null;
+  for (const p of Array.isArray(ivrLimits?.value?.externalPrefixes) ? (ivrLimits!.value!.externalPrefixes as unknown[]) : []) {
+    if (typeof p === 'string' && p.startsWith('+') && !p.startsWith('+91')) allowed.add(p);
+  }
   await seed('fraud.policy', {
     ...DEFAULT_FRAUD_POLICY,
     international: allowed.size > 0 ? 'allow_listed' : 'block',
     internationalAllow: [...allowed].sort().slice(0, 200),
+    // Existing endpoints (PBX, call-centre seats, click-to-call) made more than 1 call/s or 4 parallel calls in 0.7.0: do not
+    // start refusing them. The owner tightens the limits in the panel. Fresh installs keep the strict defaults.
+    ...(hadClients && (await col('sip_endpoints').countDocuments({}, { limit: 1 })) > 0 ? { endpointDefaults: { cps: 100, maxConcurrent: 1000 } } : {}),
   });
+
+  // AI agent and translation calls stored their live transcript unconditionally in 0.7.0. An upgrade with AI agents or stored
+  // transcripts keeps doing so until the owner decides (saving the transcription settings in the panel clears this flag).
+  const hadAi = (await col('ai_agents').countDocuments({}, { limit: 1 })) + (await col('transcript_segments').countDocuments({}, { limit: 1 })) > 0;
+  // (the setting row may already exist from an earlier migration: flag it only while the owner has not saved it)
+  if (hadAi) {
+    await seed('ai.transcription', { mode: 'off', providerId: null, model: null, summaries: false, summaryProviderId: null, retentionDays: 90 });
+    await col('server_settings').updateOne({ _id: 'ai.transcription' as never, updated_by: 'system', 'value.mode': 'off', 'value.legacyLiveTranscripts': { $exists: false } }, { $set: { 'value.legacyLiveTranscripts': true } });
+  }
 
   if ((await col('ai_disclosure_templates').countDocuments({}, { limit: 1 })) === 0) {
     await col('ai_disclosure_templates').insertOne({

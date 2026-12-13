@@ -31,7 +31,7 @@ Search the output for a known secret value: it must not appear.
 
 | Error | What to do |
 |---|---|
-| Logs are missing | Check the journald limits in /etc/systemd/journald.conf.d/betazen.conf. |
+| Logs are missing | Check the journald limits in /etc/systemd/journald.conf.d/90-betazen.conf. |
 
 ## Rollback
 

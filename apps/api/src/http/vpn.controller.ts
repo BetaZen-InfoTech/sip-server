@@ -61,8 +61,8 @@ export class VpnController {
 
   @Post('preview')
   @HttpCode(200)
-  async preview() {
-    return { preview: await netGuard(this.vpn.preview()) };
+  async preview(@Req() req: AppRequest) {
+    return { preview: await netGuard(this.vpn.preview(netActor(req))) };
   }
 
   @Post('apply')

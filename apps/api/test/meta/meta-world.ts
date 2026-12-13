@@ -27,7 +27,7 @@ export interface FakeGraph {
     sipStatus: 'ENABLED' | 'DISABLED';
     callingStatus: 'ENABLED' | 'DISABLED';
     password: string;
-    perms: Map<string, { status: 'no_permission' | 'temporary' | 'permanent'; allowed: boolean }>;
+    perms: Map<string, { status: 'no_permission' | 'temporary' | 'permanent'; allowed: boolean; expired?: boolean }>;
     sent: Record<string, unknown>[];
     fail: { status: number; code: number; message: string } | null;
     wabaPhones: string[];
@@ -73,7 +73,7 @@ export function fakeGraph(): FakeGraph {
       if (parts[0] === PNID && parts[1] === 'call_permissions') {
         const wa = u.searchParams.get('user_wa_id') ?? '';
         const p = s.perms.get(wa) ?? { status: 'no_permission' as const, allowed: false };
-        return ok({ messaging_product: 'whatsapp', permission: { status: p.status, ...(p.status === 'temporary' ? { expiration_time: Math.floor(Date.now() / 1000) + 86_400 } : {}) }, actions: [{ action_name: 'start_call', can_perform_action: p.allowed, limits: [{ time_period: 'PT24H', max_allowed: 10, current_usage: 0 }] }] });
+        return ok({ messaging_product: 'whatsapp', permission: { status: p.status, ...(p.status === 'temporary' ? { expiration_time: Math.floor(Date.now() / 1000) + (('expired' in p && p.expired) ? -60 : 86_400) } : {}) }, actions: [{ action_name: 'start_call', can_perform_action: p.allowed, limits: [{ time_period: 'PT24H', max_allowed: 10, current_usage: 0 }] }] });
       }
       if (parts[0] === PNID && parts[1] === 'messages' && req.method === 'POST') {
         s.sent.push(body ?? {});

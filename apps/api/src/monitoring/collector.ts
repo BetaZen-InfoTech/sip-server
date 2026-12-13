@@ -11,6 +11,7 @@ import { hardeningGauges } from './hardening-gauges';
 import { DISK_MOUNT_BY_SLUG } from './prometheus';
 import { MAX_SERIES_POINTS, METRIC_RANGES, sampleId, type MetricRange } from './model';
 import { probeCertExpiry } from './tls-probe';
+import { TLS_PORT_BY_ROLE } from '../domains/domain-roles';
 
 /**
  * Metrics collector (ADR-43). Every 15 s each source is sampled independently with its own 3 s
@@ -33,7 +34,7 @@ export interface CollectorDeps {
   log: (level: 'warn' | 'error', msg: string) => void;
   procRoot?: string;
   /** Tests: certificate probe and service states. */
-  probeTls?: (host: string) => Promise<number | null>;
+  probeTls?: (host: string, port?: number, requireNameMatch?: boolean) => Promise<number | null>;
   services?: () => Promise<Record<string, string>>;
   mounts?: readonly string[];
   /** Phase 13: sources that live in other modules (late bound; see hardening-gauges.ts). */
@@ -62,6 +63,8 @@ function withTimeout<T>(p: Promise<T>, ms = SOURCE_TIMEOUT_MS): Promise<T> {
 
 type Source = [name: string, run: (g: Record<string, number>) => Promise<void>];
 
+const ROLE_TLS_TTL_MS = 10 * 60_000;
+
 export class MetricsCollector {
   private readonly host: HostMetricsReader;
   private snapshot: Snapshot | null = null;
@@ -70,6 +73,8 @@ export class MetricsCollector {
   private lastPersistMinute = -1;
   private readonly errorCounts = new Map<string, number>();
   private collectIntervalS = 15;
+  /** Role-host certificate probes (Asterisk, coturn, nginx) open a TLS connection each: at most one per host and port per ROLE_TLS_TTL_MS. Holds the absolute expiry (ms), or null = no certificate for that name. */
+  private readonly roleTlsCache = new Map<string, { at: number; expiresAtMs: number | null }>();
 
   constructor(private readonly d: CollectorDeps) {
     this.host = new HostMetricsReader(d.procRoot);
@@ -389,7 +394,7 @@ export class MetricsCollector {
       [
         'tls',
         async (g) => {
-          const probe = d.probeTls ?? ((h: string) => probeCertExpiry(h));
+          const probe = d.probeTls ?? ((h: string, port = 443, match = false) => probeCertExpiry(h, port, 3000, match));
           const active = await setting<{ adminHost?: string; apiHost?: string | null }>('domains.active');
           const hosts = [...new Set([active?.adminHost, active?.apiHost].filter((h): h is string => typeof h === 'string' && /^[a-z0-9.-]{3,253}$/.test(h)))];
           await Promise.all(
@@ -398,6 +403,32 @@ export class MetricsCollector {
               if (s !== null) g[`tls.${h}.expiry_s`] = s;
             }),
           );
+          // Every other enabled role host on its own service port (443, 5061, 5349). A host counts only when
+          // the listener serves a certificate that covers its name; a service that is not set up serves
+          // nothing (connection refused) or its default certificate, and then no key is reported.
+          const covered = new Set(hosts);
+          const roleHosts = await d.store.col<{ _id: string; fqdn: string; enabled: boolean }>('domain_hosts').find({ enabled: true }).toArray();
+          const turnInstalled = managedServices(d.config).includes('coturn');
+          await Promise.all(
+            roleHosts
+              .filter((r) => r._id !== 'sip-admin' && r._id !== 'sip-api' && !covered.has(r.fqdn) && /^[a-z0-9.-]{3,253}$/.test(r.fqdn))
+              .filter((r) => TLS_PORT_BY_ROLE[r._id] !== undefined && (r._id !== 'turn' || turnInstalled))
+              .map(async (r) => {
+                covered.add(r.fqdn);
+                const port = TLS_PORT_BY_ROLE[r._id]!;
+                const key = `${r.fqdn}:${port}`;
+                const nowMs = now().getTime();
+                let hit = this.roleTlsCache.get(key);
+                if (!hit || nowMs - hit.at >= ROLE_TLS_TTL_MS || nowMs < hit.at) {
+                  const s = await probe(r.fqdn, port, true);
+                  hit = { at: nowMs, expiresAtMs: s === null ? null : nowMs + s * 1000 };
+                  this.roleTlsCache.set(key, hit);
+                }
+                // The cached value is an absolute expiry, so the reported seconds keep counting down between probes.
+                if (hit.expiresAtMs !== null) g[`tls.${r.fqdn}.expiry_s`] = Math.floor((hit.expiresAtMs - nowMs) / 1000);
+              }),
+          );
+          for (const k of this.roleTlsCache.keys()) if (!roleHosts.some((r) => k.startsWith(`${r.fqdn}:`))) this.roleTlsCache.delete(k);
           const info = tlsCertInfo(d.config.BETAZEN_TLS_CERT_FILE, now());
           if (info.present && info.validTo) {
             const to = Date.parse(info.validTo);

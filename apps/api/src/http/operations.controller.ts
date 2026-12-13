@@ -1,8 +1,14 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
 import { certReady } from '../domains/domain.service';
+import { EventsQuery, JobsQuery, RunsQuery, TlsActivateBody } from '../jobs/job-contract';
 import { JobError, type JobDoc } from '../jobs/job.service';
+import { COMMAND_PLACES, MANUAL_COMMANDS } from '../jobs/manual-commands';
+import { opCatalog, opLabel } from '../jobs/op-labels';
+import { OP_SCHEMAS } from '../agent/ops';
+import { combinedRuns } from '../jobs/runs-view';
 import { tlsCertInfo } from '../system/system-info';
 import { ApiError, metaOf, parseBody, type AppRequest } from './http-support';
 import { OwnerSessionGuard, RequireStepUp } from './owner-session.guard';
@@ -10,12 +16,14 @@ import { APP_CONTEXT } from './tokens';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const Activate = z
-  .object({
-    staging: z.boolean().default(false),
-    email: z.string().trim().max(254).email().nullable().default(null),
-  })
-  .strict();
+const Activate = TlsActivateBody;
+
+/** Open event streams in this process (each polls the job every 400 ms). */
+let openStreams = 0;
+const MAX_STREAMS = 8;
+/** A stream ends after this long; the panel reconnects with Last-Event-ID. */
+const MAX_STREAM_MS = 30 * 60_000;
+const HEARTBEAT_MS = 15_000;
 
 export const SETTING_ACTIVE_DOMAINS = 'domains.active';
 
@@ -31,6 +39,8 @@ function jobView(j: Omit<JobDoc, 'output'> & { output?: JobDoc['output'] }) {
   return {
     id: j._id,
     op: j.op,
+    label: opLabel(j.op).label,
+    category: opLabel(j.op).category,
     params: j.params,
     status: j.status,
     requestedBy: j.requested_by,
@@ -54,10 +64,110 @@ function jobErrorToApi(err: unknown): never {
 export class OperationsController {
   constructor(@Inject(APP_CONTEXT) private readonly ctx: AppContext) {}
 
+  /** Filters (op, status, from, to) and a cursor; `limit` alone behaves as before. */
   @Get('jobs')
-  async jobs(@Query('limit') limit?: string) {
-    const n = z.coerce.number().int().min(1).max(100).default(30).parse(limit ?? undefined);
-    return { jobs: (await this.ctx.jobs.list(n)).map(jobView) };
+  async jobs(@Query() query: Record<string, unknown>) {
+    const q = JobsQuery.parse(query);
+    const page = await this.ctx.jobs.page(q).catch(jobErrorToApi);
+    return { jobs: page.jobs.map(jobView), nextCursor: page.nextCursor };
+  }
+
+  /** The agent's operation registry with human labels (so the panel never shows a raw operation name). */
+  @Get('operations/catalog')
+  catalog() {
+    return { operations: opCatalog(Object.keys(OP_SCHEMAS)) };
+  }
+
+  /** Read-only combined view of upgrade, restore, SSH, network-change and backup runs. */
+  @Get('operations/runs')
+  async runs(@Query() query: Record<string, unknown>) {
+    const q = RunsQuery.parse(query);
+    return { runs: await combinedRuns(this.ctx.store, { limit: q.limit, kinds: q.kind ? [q.kind] : undefined }) };
+  }
+
+  /** Copyable commands for the owner's own shell. They are data: nothing here runs them. */
+  @Get('operations/manual-commands')
+  manualCommands() {
+    return { places: COMMAND_PLACES, commands: MANUAL_COMMANDS };
+  }
+
+  /** The audit entries written for one job (requested, finished). */
+  @Get('jobs/:id/audit')
+  async jobAudit(@Param('id') id: string) {
+    if (!UUID.test(id)) throw new ApiError(404, 'not_found', 'job not found');
+    const rows = await this.ctx.store
+      .col<{ _id: number; occurred_at: Date; actor_type: string; actor_id: string | null; action: string; result: string; ip: string | null; request_id: string | null; details: unknown }>('audit_logs')
+      .find({ target_type: 'privileged_job', target_id: id } as never, { sort: { _id: 1 }, limit: 20, projection: { prev_hash: 0, hash: 0 } })
+      .toArray();
+    return {
+      entries: rows.map((r) => ({
+        id: Number(r._id),
+        occurredAt: new Date(r.occurred_at).toISOString(),
+        actorType: r.actor_type,
+        actorId: r.actor_id,
+        action: r.action,
+        result: r.result,
+        requestId: r.request_id,
+        details: r.details,
+      })),
+    };
+  }
+
+  /**
+   * Server-sent events for one job: `line` (id = absolute line number, so Last-Event-ID resumes),
+   * `status`, then `end`. The panel falls back to polling GET /jobs/:id when a stream cannot be held.
+   */
+  @Get('jobs/:id/events')
+  async events(@Param('id') id: string, @Query() query: Record<string, unknown>, @Req() req: AppRequest, @Res() res: Response) {
+    if (!UUID.test(id)) throw new ApiError(404, 'not_found', 'job not found');
+    const q = EventsQuery.parse(query);
+    const lastEventId = Number(req.get('last-event-id'));
+    let next = Number.isInteger(lastEventId) && lastEventId >= 0 ? Math.max(q.after, lastEventId + 1) : q.after;
+    const first = await this.ctx.jobs.linesAfter(id, next);
+    if (!first) throw new ApiError(404, 'not_found', 'job not found');
+    if (openStreams >= MAX_STREAMS) throw new ApiError(429, 'too_many_streams', 'too many open event streams; use polling', { retryAfter: 5 });
+    openStreams++;
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+    const send = (event: string, data: unknown, eventId?: number) => {
+      res.write(`${eventId !== undefined ? `id: ${eventId}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    let lastStatus = '';
+    let lastBeat = Date.now();
+    const startedAt = Date.now();
+    try {
+      for (let snap: typeof first | null = first; !closed && Date.now() - startedAt < MAX_STREAM_MS; snap = await this.ctx.jobs.linesAfter(id, next)) {
+        if (!snap) break;
+        for (const l of snap.lines) {
+          send('line', { seq: l.seq, t: l.line.t.toISOString(), s: l.line.s, l: l.line.l }, l.seq);
+          next = l.seq + 1;
+        }
+        if (snap.status !== lastStatus) {
+          lastStatus = snap.status;
+          send('status', { status: snap.status, exitCode: snap.exitCode, error: snap.error });
+        }
+        if (snap.status === 'succeeded' || snap.status === 'failed') {
+          // Lines written after the status flipped cannot exist (the final write comes last), so this is the end.
+          send('end', { status: snap.status, exitCode: snap.exitCode, error: snap.error });
+          break;
+        }
+        if (Date.now() - lastBeat >= HEARTBEAT_MS) {
+          res.write(': ping\n\n');
+          lastBeat = Date.now();
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } finally {
+      openStreams--;
+      res.end();
+    }
   }
 
   @Get('jobs/:id')

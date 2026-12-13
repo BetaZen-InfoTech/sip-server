@@ -289,12 +289,16 @@ export class RouterOsService {
     const checks = await this.compare(d, obs);
     if (!checks.length) throw new NetError('validation_failed', 'nothing could be checked: paste at least one of the listed outputs');
     const failing = checks.filter((c) => !c.ok);
+    // VPS-side checks are supporting evidence only: at least one device-observed check must have passed (ADR-72).
+    const observedOk = checks.some((c) => c.ok && !c.name.includes('(VPS side)') && c.name !== 'VPS route to a carrier network');
+    if (!failing.length && !observedOk) throw new NetError('validation_failed', 'only VPS-side checks could be made: paste at least one output taken from the router (addresses, routes, WireGuard peers) before the configuration can be marked verified');
     const status = failing.length ? 'mismatch' : 'verified';
     const now = this.now();
     const set: Record<string, unknown> = { verification: { at: now, status, failing: failing.map((c) => c.name).slice(0, 20) }, updated_at: now };
     for (const profile of new Set(checks.map((c) => c.profile))) {
       if (!d.config.profiles?.[profile]) continue;
       const bad = checks.some((c) => c.profile === profile && !c.ok);
+      if (!bad && !checks.some((c) => c.profile === profile && c.ok && !c.name.includes('(VPS side)') && c.name !== 'VPS route to a carrier network')) continue;
       set[`config.profiles.${profile}.state`] = bad ? 'mismatch' : 'verified';
       set[`config.profiles.${profile}.verified_at`] = bad ? null : now;
     }

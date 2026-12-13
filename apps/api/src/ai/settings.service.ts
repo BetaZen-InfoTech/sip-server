@@ -15,7 +15,7 @@ export const COMPLIANCE_TEXT = [
 
 export interface AiLimits { maxConcurrentSessions: number; maxConcurrentTranslations: number; latencyWarnMs: number }
 export interface AiMediaSettings { portMin: number; portMax: number; byteOrder: 'be' | 'le' | 'auto'; leadMs: number; selfTest: Record<string, unknown> | null }
-export interface AiTranscriptionSettings { mode: 'off' | 'auto' | 'on_demand'; providerId: string | null; model: string | null; summaries: boolean; summaryProviderId: string | null; retentionDays: number }
+export interface AiTranscriptionSettings { mode: 'off' | 'auto' | 'on_demand'; providerId: string | null; model: string | null; summaries: boolean; summaryProviderId: string | null; retentionDays: number; /** Set by the 0.7.0 upgrade: live AI transcripts keep being stored until the owner saves the settings. */ legacyLiveTranscripts?: boolean }
 export interface AiCompliance { acknowledged: boolean; version: string | null; at: string | null; by: string | null }
 
 /** The wire byte order to use: 'auto' follows the last successful self-test and defaults to network order. */

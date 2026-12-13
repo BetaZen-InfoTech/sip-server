@@ -58,7 +58,7 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   // Numbers
   listDids: { query: { tenantId: 'tenant' } },
   listDidRoutes: unboundOnly,
-  setDidRoute: mgmt({ body: { number: 'did' } }),
+  setDidRoute: mgmt({ body: { did: 'did' } }),
   // Calls
   listCalls: { query: { tenantId: 'tenant', voiceAccountId: 'voice_account' } },
   activeCalls: { handlerFilter: true },
@@ -75,6 +75,7 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   // WebRTC, devices and ring sessions
   registerDevice: { body: { voiceAccountId: 'voice_account' } },
   createWebrtcSession: { body: { voiceAccountId: 'voice_account' } },
+  createWebrtcWsTicket: { body: { voiceAccountId: 'voice_account' } }, // Phase 13 route: the ticket names a voice account, so a bound token may only ask for its own
   listDevices: { query: { voiceAccountId: 'voice_account' }, requireQuery: ['voiceAccountId'] },
   getDevice: { params: { id: 'device' } },
   updateDeviceToken: { params: { id: 'device' } },
@@ -85,6 +86,7 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   getCallRing: { ...onCall, callTenantOnly: true },
   // IVR and AI (Phase 10): the lists have no tenant filter, so bound tokens cannot use them
   listAiAgents: { bound: 'deny' },
+  listAiDisclosureTemplates: { bound: 'deny' }, // application-wide management list (ai:manage)
   listIvrFlows: { bound: 'deny' },
   createAiAgent: mgmt({ body: { tenantId: 'tenant' }, requireBody: ['tenantId'] }),
   createIvrFlow: mgmt({ body: { tenantId: 'tenant' }, requireBody: ['tenantId'] }),
@@ -101,8 +103,8 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   stopCallTranslation: onCall,
   getCallTranscript: onCall,
   // Compliance: the application-wide do-not-call list
-  addOptOut: { unbound: 'allow' },
-  getOptOut: { unbound: 'allow' },
+  addOptOut: { unbound: 'allow', bound: 'deny' },
+  getOptOut: { unbound: 'allow', bound: 'deny' },
   // Meta WhatsApp calling
   provisionMeta: mgmt({ body: { tenantId: 'tenant' } }),
   listMetaConnections: { handlerFilter: true },

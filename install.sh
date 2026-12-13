@@ -25,6 +25,19 @@
 #               --confirm-purge=<hostname>). --dry-run lists what would be done.
 #   --release-key=FILE   pin the Ed25519 public key (PEM) that signs releases, then exit.
 #               Only this console command can set it; the panel can not.
+#   --repair    run every stage again, ignoring the completed-stage markers, then the health
+#               checks. Existing secrets, the master key and all data are kept; the Asterisk
+#               build is skipped when the pinned version is installed. Needs an existing install.
+#               It restarts Asterisk, MongoDB, Redis and fail2ban, so it refuses while calls are
+#               active (or the count is unreadable) unless --allow-call-drop is given.
+#   --config=FILE   unattended install: a root-owned, mode 0600 file that is not a symlink, with
+#               KEY=VALUE lines (# comments) and only these keys: MONGODB (local|remote),
+#               MONGODB_URI_FILE (same rules as the config file), DOMAIN, ACME_EMAIL and
+#               RELEASE_KEY (path of the Ed25519 public key to pin). An unknown or repeated
+#               key is an error; options typed on the command line win over the file.
+#   A signed release-manifest.json(.sig) next to this script (scripts/bootstrap.sh puts it there)
+#               is verified against the pinned key: manifest signature, installer hash and
+#               release/MANIFEST hash, before the bundle files are checked.
 #
 # Database (MongoDB) - chosen on the first run, remembered afterwards:
 #   --mongodb=local            install MongoDB 8.0 on this server (default):
@@ -106,6 +119,7 @@ MIN_DISK_GB=20
 MIN_CPUS=2
 
 MODE=install
+PREVIOUSLY_INSTALLED=no
 UPGRADE=0
 RELEASE_KEY_FLAG=""
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -123,6 +137,12 @@ UNINSTALL_CONFIRM=""
 PURGE_CONFIRM=""
 UNINSTALL_DRY=0
 UNINSTALL_REQ=0
+REPAIR=0
+ALLOW_CALL_DROP=0
+CONFIG_FILE=""
+CONFIG_SEEN=0
+RELEASE_KEY_CFG=""
+EFFECTIVE_ARGS=()
 
 # ---------------------------------------------------------------------- output
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_bld=$'\e[1m'; c_off=$'\e[0m'
@@ -138,7 +158,58 @@ usage() {
   awk 'NR>2 && /^#####/ {exit} NR>2 {sub(/^# ?/, ""); print}' "$0"
 }
 
+# --config=FILE (INS-08): an unattended-install file. Root-owned, mode 0600 (or 0400), not a symlink.
+# Documented keys only (KEY=VALUE, one per line, # comments): MONGODB, MONGODB_URI_FILE, DOMAIN,
+# ACME_EMAIL, RELEASE_KEY. An unknown or repeated key is an error. The file is turned into the
+# equivalent command-line options, which are validated by the same code as typed options; options
+# typed on the command line come after them and win. BZ_INSTALL_TEST_PARSE=1 (flag tests only)
+# accepts a file owned by the current user and stops after parsing.
+cfg_fail() { echo "--config: $*" >&2; exit 64; }
+cfg_check_file() { # <path> <what> [pub: a public key file may also be 0644]
+  local p="$1" what="$2" pubmode="${3:-}" want_uid=0 st
+  [ "${BZ_INSTALL_TEST_PARSE:-}" = 1 ] && want_uid="$(id -u)"
+  [ -n "$p" ] || cfg_fail "$what is empty"
+  [ ! -L "$p" ] || cfg_fail "$what must not be a symbolic link"
+  [ -f "$p" ] || cfg_fail "$what not found or not a regular file"
+  st="$(stat -c '%u %a' -- "$p")"
+  [ "${st%% *}" = "$want_uid" ] || cfg_fail "$what must be owned by root"
+  # (test hook only: file systems that ignore chmod, e.g. Git Bash on Windows, name the mode in FILE.testmode)
+  [ "${BZ_INSTALL_TEST_PARSE:-}" = 1 ] && [ -f "$p.testmode" ] && st="${st%% *} $(head -1 "$p.testmode")"
+  case "${st#* }" in 600|400) ;; 644) [ "$pubmode" = pub ] || cfg_fail "$what must have mode 0600 (found 0${st#* })" ;; *) cfg_fail "$what must have mode 0600 (found 0${st#* })" ;; esac
+}
+load_config_file() {
+  local f="$1" line n=0 key val seen=" "
+  cfg_check_file "$f" "the config file"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([^[:space:]\"\'\\\$\`]*)$ ]] || cfg_fail "line $n is not KEY=VALUE (no spaces, quotes, backslashes, \$ or backticks in values)"
+    key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+    case "$seen" in *" $key "*) cfg_fail "line $n: $key is given twice" ;; esac
+    seen="$seen$key "
+    [ -n "$val" ] || cfg_fail "line $n: $key has no value"
+    case "$key" in
+      MONGODB) EFFECTIVE_ARGS+=("--mongodb=$val") ;;
+      MONGODB_URI_FILE) cfg_check_file "$val" "MONGODB_URI_FILE"; EFFECTIVE_ARGS+=("--mongodb-uri-file=$val") ;;
+      DOMAIN) EFFECTIVE_ARGS+=("--domain=$val") ;;
+      ACME_EMAIL) EFFECTIVE_ARGS+=("--acme-email=$val") ;;
+      RELEASE_KEY) [ -f "$val" ] || cfg_fail "RELEASE_KEY: file not found"; cfg_check_file "$val" "RELEASE_KEY" pub; RELEASE_KEY_CFG="$val" ;;
+      *) cfg_fail "line $n: unknown key $key (allowed: MONGODB MONGODB_URI_FILE DOMAIN ACME_EMAIL RELEASE_KEY)" ;;
+    esac
+  done < "$f"
+}
 for arg in "$@"; do
+  case "$arg" in
+    --config=*) [ "$CONFIG_SEEN" = 0 ] || cfg_fail "given twice"; CONFIG_SEEN=1; CONFIG_FILE="${arg#--config=}" ;;
+  esac
+done
+[ "$CONFIG_SEEN" = 0 ] || load_config_file "$CONFIG_FILE"
+for arg in "$@"; do
+  case "$arg" in --config=*) ;; *) EFFECTIVE_ARGS+=("$arg") ;; esac
+done
+
+for arg in "${EFFECTIVE_ARGS[@]}"; do
   case "$arg" in
     --check) MODE=check ;;
     --dry-run) MODE=dry-run; UNINSTALL_DRY=1 ;;
@@ -160,34 +231,49 @@ for arg in "$@"; do
     --purge-data) PURGE_DATA=1 ;;
     --confirm-uninstall=*) UNINSTALL_CONFIRM="${arg#--confirm-uninstall=}" ;;
     --confirm-purge=*) PURGE_CONFIRM="${arg#--confirm-purge=}" ;;
-    --repair)
-      echo "$arg is not available in installer $INSTALLER_VERSION (planned: INS-08/INS-12)."; exit 64 ;;
+    --repair) REPAIR=1 ;;
+    --allow-call-drop) ALLOW_CALL_DROP=1 ;;
     *) echo "unknown option: $arg"; usage; exit 64 ;;
   esac
 done
 
 [ "$UNINSTALL_REQ" != 1 ] || MODE=uninstall
+if [ "$REPAIR" = 1 ]; then
+  [ "$UPGRADE" != 1 ] || { echo "--repair and --upgrade cannot be combined"; exit 64; }
+  case "$MODE" in install|check|dry-run) ;; *) echo "--repair cannot be combined with --rollback, --uninstall or --release-key"; exit 64 ;; esac
+fi
+if [ "${BZ_INSTALL_TEST_PARSE:-}" = 1 ]; then
+  echo "PARSED mode=$MODE repair=$REPAIR upgrade=$UPGRADE db=$DB_MODE_FLAG uri_file=$DB_URI_FILE domain=$DOMAIN_FLAG acme=$ACME_EMAIL_FLAG release_key=${RELEASE_KEY_FLAG:-$RELEASE_KEY_CFG}"
+  exit 0
+fi
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash install.sh)"
 
 # Machine-readable outcome for the Update Center (--upgrade only): the last line on failure.
 trap 'rc=$?; if [ "${UPGRADE:-0}" = 1 ] && [ "$rc" -ne 0 ]; then echo "BZ-INSTALL-RESULT failed stage=${CURRENT_STAGE:-preflight}"; fi' EXIT
 
-# --release-key=FILE: console-only, no installation work.
-if [ "$MODE" = release-key ]; then
-  [ -f "$RELEASE_KEY_FLAG" ] || die "--release-key: file not found"
-  openssl pkey -pubin -in "$RELEASE_KEY_FLAG" -noout -text 2>/dev/null | grep -q ED25519 || die "--release-key: the file must be an Ed25519 public key in PEM format"
-  fpr_new="$(openssl pkey -pubin -in "$RELEASE_KEY_FLAG" -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
+# Pins the Ed25519 public key that signs releases (console only; the panel cannot do this).
+pin_release_key() { # <public key PEM file> [refuse-replace: a different pinned key is an error]
+  local keyfile="$1" refuse="${2:-}" fpr_new fpr_old
+  [ -f "$keyfile" ] || die "--release-key: file not found"
+  openssl pkey -pubin -in "$keyfile" -noout -text 2>/dev/null | grep -q ED25519 || die "--release-key: the file must be an Ed25519 public key in PEM format"
+  fpr_new="$(openssl pkey -pubin -in "$keyfile" -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
   install -d -m 0750 -o root -g root "$STATE"
   if [ -s /etc/betazen-sip/release-signing.pub ]; then
     fpr_old="$(openssl pkey -pubin -in /etc/betazen-sip/release-signing.pub -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1)"
-    [ "$fpr_old" = "$fpr_new" ] && { ok "release signing key already pinned (sha256 $fpr_new)"; exit 0; }
+    [ "$fpr_old" = "$fpr_new" ] && { ok "release signing key already pinned (sha256 $fpr_new)"; return 0; }
+    [ "$refuse" != refuse-replace ] || die "a different release signing key is already pinned (sha256 $fpr_old); RELEASE_KEY from --config never replaces it. Rotate it on the console with --release-key=FILE"
     warn "replacing the pinned release key $fpr_old"
   fi
   install -d -m 0750 -o root -g betazen-api /etc/betazen-sip 2>/dev/null || install -d -m 0755 /etc/betazen-sip
-  install -m 0644 -o root -g root "$RELEASE_KEY_FLAG" /etc/betazen-sip/release-signing.pub.new
+  install -m 0644 -o root -g root "$keyfile" /etc/betazen-sip/release-signing.pub.new
   mv -f /etc/betazen-sip/release-signing.pub.new /etc/betazen-sip/release-signing.pub
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) RELEASE-KEY pinned sha256=$fpr_new" >> "$STATE/install-journal.log"
   ok "release signing key pinned: sha256 $fpr_new"
+}
+
+# --release-key=FILE: console-only, no installation work.
+if [ "$MODE" = release-key ]; then
+  pin_release_key "$RELEASE_KEY_FLAG"
   exit 0
 fi
 
@@ -200,7 +286,11 @@ fi
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || die "another BetaZen installer run is in progress (lock $LOCK_FILE)"
+# RELEASE_KEY in a --config file: pin it only for a real first installation run (not --check, --dry-run,
+# --repair, --upgrade), under the lock, and never replace a different key that is already pinned.
+if [ -n "$RELEASE_KEY_CFG" ] && [ "$MODE" = install ] && [ "$REPAIR" != 1 ] && [ "$UPGRADE" != 1 ]; then pin_release_key "$RELEASE_KEY_CFG" refuse-replace; fi
 if [ "$UPGRADE" = 1 ] && [ ! -d "$STAGES_DIR" ]; then die "--upgrade needs an existing installation (nothing found in $STAGES_DIR)"; fi
+if [ "$REPAIR" = 1 ] && [ ! -d "$STAGES_DIR" ] && [ ! -f "$STATE/install-started" ]; then die "--repair needs an existing installation (nothing found in $STAGES_DIR); run the installer without --repair"; fi
 
 CURRENT_STAGE=preflight
 on_error() {
@@ -326,6 +416,37 @@ resolve_db_mode() {
 PREFLIGHT_FAILS=0
 pf_fail() { fail "$*"; PREFLIGHT_FAILS=$((PREFLIGHT_FAILS + 1)); }
 
+# INS-11: when a signed release manifest sits next to this script (scripts/bootstrap.sh puts it
+# there), the chain is checked against the pinned release key: signature -> installer sha256 ->
+# release/MANIFEST sha256 -> every bundled file (checked by the caller). Without a manifest
+# (upgrades staged by the helper, which verified it already) nothing is checked here.
+verify_signed_chain() {
+  local m="$SCRIPT_DIR/release-manifest.json" sig="$SCRIPT_DIR/release-manifest.json.sig" key=/etc/betazen-sip/release-signing.pub raw want got
+  { [ -f "$m" ] || [ -f "$sig" ]; } || return 0
+  [ -f "$m" ] && [ -f "$sig" ] || { pf_fail "release-manifest.json and release-manifest.json.sig must both sit next to the installer"; return 0; }
+  [ -s "$key" ] || { pf_fail "a signed manifest is present but no release key is pinned: run 'sudo bash install.sh --release-key=FILE' with the public key you trust"; return 0; }
+  raw="$(mktemp)"
+  if tr -d ' \r\n' < "$sig" | base64 -d > "$raw" 2>/dev/null && [ "$(stat -c %s "$raw")" -eq 64 ] \
+    && openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$m" -sigfile "$raw" >/dev/null 2>&1; then
+    ok "Release manifest signature verified against the pinned key"
+  else
+    rm -f "$raw"; pf_fail "the release manifest signature does not match the pinned release key"; return 0
+  fi
+  rm -f "$raw"
+  # The manifest is machine-written with a fixed layout (two-space indent for top-level keys).
+  want="$(sed -n 's/^  "installerSha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$m" | head -1)"
+  got="$(sha256sum "$SCRIPT_DIR/install.sh" | cut -d' ' -f1)"
+  if [ -n "$want" ] && [ "$want" = "$got" ]; then ok "install.sh matches the signed manifest"; else pf_fail "install.sh does not match the signed manifest (installerSha256)"; fi
+  want="$(sed -n 's/^  "bundleManifestSha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$m" | head -1)"
+  if [ -z "$want" ]; then
+    pf_fail "the signed manifest has no bundleManifestSha256: it was built by an older release script"
+  elif [ -f "$BUNDLE_DIR/MANIFEST" ] && [ "$(sha256sum "$BUNDLE_DIR/MANIFEST" | cut -d' ' -f1)" = "$want" ]; then
+    ok "release/MANIFEST matches the signed manifest"
+  else
+    pf_fail "release/MANIFEST does not match the signed manifest (bundleManifestSha256)"
+  fi
+}
+
 preflight() {
   CURRENT_STAGE=preflight
   info "BetaZen SIP Controller installer $INSTALLER_VERSION - preflight ($MODE)"
@@ -333,6 +454,7 @@ preflight() {
   # The marker is written when preflight first passes, so a run that died inside the first
   # stage (before any stage was marked done) is still recognised as ours on the next run.
   { [ -d "$STAGES_DIR" ] || [ -f "$STATE/install-started" ]; } && previously_installed=yes
+  PREVIOUSLY_INSTALLED="$previously_installed"
 
   # shellcheck disable=SC1091
   . /etc/os-release
@@ -406,6 +528,7 @@ preflight() {
     ok "Database: remote MongoDB${REMOTE_URI:+ ($(sed -E 's#^(mongodb(\+srv)?://)([^@/]*@)?([^/?]+).*#\1\4#' <<<"$REMOTE_URI"))}"
   fi
 
+  verify_signed_chain
   if [ -f "$BUNDLE_DIR/MANIFEST" ]; then
     if (cd "$BUNDLE_DIR" && sed -n 's/^file //p' MANIFEST | sha256sum -c --quiet - >/dev/null 2>&1); then
       ok "Release bundle $(sed -n 's/^version //p' "$BUNDLE_DIR/MANIFEST") verified against its manifest"
@@ -435,7 +558,8 @@ s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
   info "Updating package index and applying security updates"
   apt-get update -q
-  apt-get -y -q -o Dpkg::Options::=--force-confold upgrade
+  if [ "$REPAIR" = 1 ]; then info "Repair: security updates are not applied (missing packages are still installed)"
+  else apt-get -y -q -o Dpkg::Options::=--force-confold upgrade; fi
   info "Installing runtime packages"
   apt-get -y -q install --no-install-recommends \
     ca-certificates curl gnupg jq openssl ufw fail2ban python3-systemd \
@@ -964,7 +1088,9 @@ s80_nginx() {
 # Managed by BetaZen SIP Controller
 server_tokens off;
 EOF
-  # Until domains and TLS are configured (DNS/SSL wizard), answer nothing.
+  # Until domains and TLS are configured (DNS/SSL wizard), answer nothing. A working site (the full panel site written by
+  # s130) is kept as it is: --repair and upgrades must not take the panel and API down until s130 runs again.
+  if ! grep -qs 'betazen-admin-app.conf' /etc/nginx/sites-available/betazen-default; then
   write_managed /etc/nginx/sites-available/betazen-default root:root 0644 <<'EOF'
 # Managed by BetaZen SIP Controller
 server {
@@ -974,6 +1100,7 @@ server {
     return 444;
 }
 EOF
+  fi
   ln -sf /etc/nginx/sites-available/betazen-default /etc/nginx/sites-enabled/betazen-default
   nginx -t >/dev/null 2>&1 || die "nginx configuration test failed"
   systemctl enable nginx >/dev/null 2>&1; systemctl reload-or-restart nginx
@@ -1177,7 +1304,10 @@ EOF
 
   # Database checks and migrations run from the NEW release before traffic is switched to it.
   cli_admin "$dest" db-check || die "MongoDB check failed: the database must be reachable, version 7.0+, and a replica set"
-  cli_admin "$dest" migrate
+  local migrate_out; migrate_out="$(cli_admin "$dest" migrate)" || { printf '%s\n' "$migrate_out"; die "database migration failed"; }
+  printf '%s\n' "$migrate_out"
+  local migrated=0
+  case "$migrate_out" in applied:*) migrated=1 ;; esac
   if [ "$DB_MODE" = local ]; then
     local app_pw
     app_pw="$(sed -n 's#^mongodb://betazen_api:\([^@]*\)@.*#\1#p' <<<"$(env_get "$ETC/api.env" MONGODB_URI)")"
@@ -1250,7 +1380,11 @@ EOF
     problem="betazen-api self-test failed inside its sandbox (output above)"
   fi
   if [ -n "$problem" ]; then
-    if [ -n "$previous" ] && [ "$previous" != "$dest" ]; then
+    if [ "$migrated" = 1 ]; then
+      # The schema now holds migrations the previous release does not know: it would refuse to start. Keep the new release.
+      warn "migrations were applied in this run, so the previous release cannot run on this schema; the new release stays in place"
+      warn "fix the problem and run: sudo bash install.sh --repair   (or restore the automatic pre-upgrade backup, which restores data and code together)"
+    elif [ -n "$previous" ] && [ "$previous" != "$dest" ]; then
       warn "new release is not working: rolling back to $previous"
       ln -sfn "$previous" "$PREFIX/current.new" && mv -Tf "$PREFIX/current.new" "$PREFIX/current"
       systemctl restart betazen-api || true
@@ -1325,7 +1459,7 @@ Restart=on-failure
 RestartSec=3
 TimeoutStopSec=90
 UMask=0007
-ProtectHome=yes
+# No ProtectHome: the helper the agent calls manages ~/.ssh/authorized_keys of the server users (Phase 15, SSH key management)
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
@@ -1482,6 +1616,34 @@ EOT
 }
 EOT
   chmod 0644 /etc/logrotate.d/betazen-cdr
+
+  # 4b. Base files the Asterisk build does not create without its sample set (CFG-01, ADR-92).
+  #     Minimal and valid; the runtime drives bridges through ARI, so no queue, voicemail box or
+  #     feature map is defined. Versioned with the installer release; drift-tracked as baseline files.
+  write_managed /etc/asterisk/confbridge.conf root:asterisk 0640 <<EOT
+$MANAGED_MARK
+[general]
+
+[default_user]
+type=user
+
+[default_bridge]
+type=bridge
+EOT
+  write_managed /etc/asterisk/queues.conf root:asterisk 0640 <<EOT
+$MANAGED_MARK
+[general]
+persistentmembers=no
+EOT
+  write_managed /etc/asterisk/features.conf root:asterisk 0640 <<EOT
+$MANAGED_MARK
+[general]
+EOT
+  write_managed /etc/asterisk/voicemail.conf root:asterisk 0640 <<EOT
+$MANAGED_MARK
+[general]
+format=wav
+EOT
 
   # 5. Music on hold for held legs.
   write_managed /etc/asterisk/musiconhold.conf root:asterisk 0640 <<EOT
@@ -1737,10 +1899,14 @@ s152_sip_guard() {
   install -d -m 0755 -o root -g root /etc/fail2ban/jail.d
   if [ ! -f /etc/fail2ban/jail.d/betazen-sip.local ]; then
     # Defaults only; the owner changes them in the panel (SIP security > Bans), which writes this file through bz-helper.
-    cat > /etc/fail2ban/jail.d/betazen-sip.local <<'EOF'
+    # On a server that already runs, the jail is written disabled: the owner's offices and carriers are not known here,
+    # so enabling it silently could ban them. The owner enables it in the panel after checking the ignore list.
+    local jail_enabled=true
+    [ "$PREVIOUSLY_INSTALLED" != yes ] || jail_enabled=false
+    cat > /etc/fail2ban/jail.d/betazen-sip.local <<EOF
 # Managed by BetaZen SIP Controller (bz-helper sipguard-apply)
 [betazen-asterisk]
-enabled   = true
+enabled   = $jail_enabled
 filter    = asterisk
 logpath   = /var/log/asterisk/security.log
 backend   = auto
@@ -1753,6 +1919,7 @@ bantime   = 60m
 ignoreip  = 127.0.0.1/8 ::1
 EOF
     chmod 0644 /etc/fail2ban/jail.d/betazen-sip.local
+    [ "$jail_enabled" = true ] || warn "SIP guard: this is an existing server, so the fail2ban jail betazen-asterisk is written but DISABLED; enable it in the panel (SIP security > Bans) after checking the ignore list"
     info "SIP guard: fail2ban jail betazen-asterisk written (5 failures in 10 min = 60 min ban on SIP ports; trunk addresses are added when you apply the SIP configuration)"
   fi
   if fail2ban-client -t >/dev/null 2>&1; then
@@ -2035,9 +2202,9 @@ location ~ ^/admin/v1/voice-prompts/[0-9a-f-]{36}/audio\$ {
     proxy_read_timeout 60s;
 }
 # Phase 5: network plans, hardware inventory, RouterOS generation and downloads (JSON up to 256 KB).
-location ~ ^/admin/v1/(hardware|mikrotik|artifacts)/ {
+location ~ ^/admin/v1/(hardware/|mikrotik/|artifacts/|sip/dids/import) {
     include snippets/betazen-admin-access.conf;
-    client_max_body_size 256k;
+    client_max_body_size 512k;
     limit_req zone=betazen_api burst=40 nodelay;
     include snippets/betazen-headers.conf;
     proxy_pass http://127.0.0.1:3001;
@@ -2069,6 +2236,8 @@ EOF
     for f in $nginx_files; do
       if [ -f "$snap$f" ]; then cp -a "$snap$f" "$f"; else rm -f "$f"; fi
     done
+    # No previous site file: do not leave the enabled link dangling.
+    [ -e /etc/nginx/sites-available/betazen-default ] || rm -f /etc/nginx/sites-enabled/betazen-default
     rm -rf "$snap"
     die "nginx configuration test failed: previous nginx files restored"
   fi
@@ -2347,6 +2516,25 @@ s155_network() {
   fi
   install -d -m 0700 -o root -g root /etc/wireguard /etc/wireguard/bz-keys "$STATE/network"
   install -d -m 0750 -o root -g betazen-api /var/lib/betazen-ops /var/lib/betazen-ops/network /var/lib/betazen-ops/network/changes
+  # The timed rollback of a staged change is a transient timer that does not survive a reboot. This oneshot unit
+  # finishes it at boot: an expired unconfirmed change is rolled back, an unexpired one gets its timer re-armed.
+  write_managed /etc/systemd/system/betazen-net-recover.service root:root 0644 <<EOF
+# Managed by BetaZen SIP Controller - edits are replaced; use the admin panel
+[Unit]
+Description=BetaZen network change recovery after reboot
+After=network-online.target ufw.service nginx.service
+Wants=network-online.target
+ConditionPathExists=$STATE/network/pending
+
+[Service]
+Type=oneshot
+ExecStart=$HELPER net-recover
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable betazen-net-recover.service >/dev/null 2>&1 || warn "could not enable betazen-net-recover.service: an unconfirmed network change would not be rolled back after a reboot"
   local u
   for u in $(systemctl list-unit-files 'wg-quick@wg-bz*' --no-legend 2>/dev/null | awk '{print $1}' | head -n 4); do
     if systemctl is-active --quiet "$u"; then ok "$u active"; else warn "$u is enabled but not active (see the VPN page)"; fi
@@ -2556,7 +2744,6 @@ EOF
 # Managed by BetaZen SIP Controller - edits are replaced; use the admin panel
 [Journal]
 SystemMaxUse=1G
-MaxRetentionSec=1month
 EOF
     systemctl restart systemd-journald >/dev/null 2>&1 || true
   fi
@@ -2579,6 +2766,7 @@ EOF
 Description=Hourly BetaZen configuration drift check
 
 [Timer]
+OnBootSec=2min
 OnCalendar=hourly
 RandomizedDelaySec=600
 Persistent=true
@@ -2703,15 +2891,21 @@ if [ "$MODE" = check ]; then exit 0; fi
 if [ "$MODE" = dry-run ]; then
   info "Stages that would run:"
   for s in "${STAGES[@]}"; do
-    if stage_done "$s"; then echo "    $s  (already done, skip)"; else echo "    $s"; fi
+    if [ "$REPAIR" != 1 ] && stage_done "$s"; then echo "    $s  (already done, skip)"; elif [ "$REPAIR" = 1 ]; then echo "    $s  (repair: runs again)"; else echo "    $s"; fi
   done
   for s in "${ALWAYS_STAGES[@]}"; do echo "    $s  (every run)"; done
   exit 0
 fi
 
-journal "START installer=$INSTALLER_VERSION mode=$MODE"
+if [ "$REPAIR" = 1 ] && [ "$ALLOW_CALL_DROP" != 1 ] && command -v asterisk >/dev/null 2>&1 && systemctl is-active --quiet asterisk 2>/dev/null; then
+  rp_n="$(asterisk -rx 'core show channels count' 2>/dev/null | awk '/active call/ {print $1}' | head -1)"
+  [[ "$rp_n" =~ ^[0-9]+$ ]] || die "--repair: cannot read the active call count from Asterisk; repair restarts Asterisk, MongoDB, Redis and fail2ban. Retry when Asterisk answers, or pass --allow-call-drop"
+  [ "$rp_n" = 0 ] || die "--repair refused: $rp_n active call(s). Repair restarts Asterisk, MongoDB, Redis and fail2ban and would drop them. Retry when idle, or pass --allow-call-drop"
+fi
+[ "$REPAIR" != 1 ] || info "Repair: every stage runs again (services are restarted); existing secrets, data and the Asterisk build (when the pinned version is installed) are kept"
+journal "START installer=$INSTALLER_VERSION mode=$MODE${REPAIR:+ repair=$REPAIR}"
 for s in "${STAGES[@]}"; do
-  if stage_done "$s"; then info "stage $s already done: skipping"; continue; fi
+  if [ "$REPAIR" != 1 ] && stage_done "$s"; then info "stage $s already done: skipping"; continue; fi
   CURRENT_STAGE="$s"
   info "${c_bld}=== stage $s ===${c_off}"
   journal "BEGIN stage=$s"

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../../api';
-import type { ArtifactView, CarrierFields, DeviceView, FieldMeta, HandoffType, HandoffView, OperatorPreset, Readiness } from '../../api-network';
+import { CARRIER_INPUT, type ArtifactView, CarrierFields, DeviceView, FieldMeta, HandoffType, HandoffView, OperatorPreset, Readiness } from '../../api-network';
 import { useStepUp } from '../../StepUp';
 import { Badge, EmptyState, ErrorNote, Field, Spinner } from '../../ui';
 import { Blocked, ConfirmPanel, Gate, Info, Section, useAction, useLoad } from '../ops-common';
@@ -56,8 +56,10 @@ function CreateForm({ cat, onDone }: { cat: Catalog; onDone: () => void }) {
   );
 }
 
-function CarrierForm({ h, fields, onSaved }: { h: HandoffView; fields: FieldMeta[]; onSaved: () => void }) {
+function CarrierForm({ h, fields: allFields, onSaved }: { h: HandoffView; fields: FieldMeta[]; onSaved: () => void }) {
   const a = useAction();
+  // Owner-side fields (local VLAN, switch and router port) are edited in the wiring step, not here.
+  const fields = allFields.filter((f) => f.suppliedBy === 'carrier' && CARRIER_INPUT[f.field]).map((f) => ({ ...f, ...CARRIER_INPUT[f.field]! }));
   const toText = (v: CarrierFields[string] | undefined) => (Array.isArray(v) ? v.join('\n') : v === null || v === undefined ? '' : String(v));
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.field, toText(h.carrier[f.field])])));
   const [local, setLocal] = useState<string | null>(null);
@@ -67,14 +69,14 @@ function CarrierForm({ h, fields, onSaved }: { h: HandoffView; fields: FieldMeta
     const out: CarrierFields = {};
     for (const f of fields) {
       const raw = (vals[f.field] ?? '').trim();
-      if (raw === '') { out[f.field] = null; continue; }
+      if (raw === '') { out[f.field] = f.type === 'list' ? [] : null; continue; }
       if (f.type === 'int') {
         if (!/^\d+$/.test(raw)) return setLocal(`${f.label}: enter a whole number.`);
         out[f.field] = Number(raw);
       } else if (f.type === 'ipv4') {
         if (!isIpv4(raw)) return setLocal(`${f.label}: enter an IPv4 address.`);
         out[f.field] = raw;
-      } else if (f.type === 'list' || f.type === 'cidr_list') out[f.field] = parseList(raw);
+      } else if (f.type === 'list') out[f.field] = parseList(raw);
       else out[f.field] = raw;
     }
     setLocal(null);
@@ -88,16 +90,16 @@ function CarrierForm({ h, fields, onSaved }: { h: HandoffView; fields: FieldMeta
         {fields.map((f) => (
           <div key={f.field} className="mb-3" data-testid={`cf-${f.field}`}>
             <label className="block">
-              <span className="label">{f.label} <span className="ml-1 rounded bg-sky-50 px-1 text-[10px] font-normal text-sky-700">From the carrier</span>{f.requiredForActivation && <span className="ml-1 text-[10px] font-normal text-rose-700">needed to activate</span>}</span>
+              <span className="label">{f.label} <span className="ml-1 rounded bg-sky-50 px-1 text-[10px] font-normal text-sky-700">From the carrier</span>{f.required && <span className="ml-1 text-[10px] font-normal text-rose-700">needed to activate</span>}</span>
               {f.type === 'enum' ? (
                 <select className="input" value={vals[f.field] ?? ''} onChange={(e) => setVals({ ...vals, [f.field]: e.target.value })}><option value="">Not supplied</option>{f.options?.map((o) => <option key={o} value={o}>{o}</option>)}</select>
-              ) : f.type === 'list' || f.type === 'cidr_list' ? (
+              ) : f.type === 'list' ? (
                 <textarea className="input h-16 font-mono text-xs" value={vals[f.field] ?? ''} onChange={(e) => setVals({ ...vals, [f.field]: e.target.value })} spellCheck={false} />
               ) : (
                 <input className="input font-mono" value={vals[f.field] ?? ''} onChange={(e) => setVals({ ...vals, [f.field]: e.target.value })} spellCheck={false} placeholder="not supplied" />
               )}
             </label>
-            {f.help && <div className="mt-1 text-xs text-slate-500">{f.help}</div>}
+            <div className="mt-1 text-xs text-slate-500">{f.hint}</div>
           </div>
         ))}
       </div>

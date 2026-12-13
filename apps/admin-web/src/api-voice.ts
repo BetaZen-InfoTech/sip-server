@@ -73,6 +73,12 @@ export type IvrNode =
       onFailure: string;
       label?: string;
     }
+  | { type: 'translation'; target: DialTarget; translatorId: string; ringTimeoutSec?: number; ringback?: 'tone' | 'moh'; announcePrompt?: string; onFailure: string; label?: string }
+  | { type: 'conference'; targets: DialTarget[]; ringTimeoutSec?: number; ringback?: 'tone' | 'moh'; announcePrompt?: string; onFailure: string; label?: string }
+  | { type: 'queue'; targets: DialTarget[]; ringTimeoutSec?: number; ringback?: 'tone' | 'moh'; announcePrompt?: string; onFailure: string; label?: string }
+  | { type: 'api_tool'; endpointId: string; tool: string; params?: Record<string, string>; outputs?: string[]; timeoutSec?: number; next: string; onFailure: string; label?: string }
+  | { type: 'voicemail'; greetingPrompt?: string; maxSeconds?: number; next: string; onFailure: string; label?: string }
+  | { type: 'callback'; delayMinutes?: number; next: string; onFailure: string; label?: string }
   | { type: 'ai_agent'; agentId: string; onHandover?: string; onFailure: string; label?: string }
   | { type: 'hangup'; prompt?: string; cause?: 'normal' | 'busy' | 'rejected'; label?: string };
 
@@ -175,7 +181,7 @@ export interface SimulationResult {
   steps: { node: string; type: string; action: string; lang: string; prompt: string | null; detail: string | null }[];
   end: { reason: 'transfer' | 'ai_agent' | 'hangup' | 'awaiting_input' | 'limit' | 'error'; detail: string | null };
 }
-export type SimulationInput = { digit: string } | { timeout: true } | { dial: 'answered' | 'failed' };
+export type SimulationInput = { digit: string } | { timeout: true } | { dial: 'answered' | 'failed' } | { task: 'ok' | 'failed' };
 export interface IvrSettings {
   maxStepsPerCall: number;
   maxVisitsPerNode: number;
@@ -186,7 +192,7 @@ export interface IvrSettings {
 
 // ------------------------------------------------------------------ AI
 export type AiCapability = 'realtime' | 'stt' | 'tts' | 'llm' | 'translate';
-export type ProviderKind = 'openai' | 'deepgram' | 'elevenlabs' | 'google_gemini' | 'google_translate';
+export type ProviderKind = 'openai' | 'deepgram' | 'elevenlabs' | 'google_gemini' | 'google_translate' | 'azure_openai' | 'google_cloud_speech';
 export interface ProviderKindInfo {
   kind: ProviderKind;
   label: string;
@@ -197,6 +203,9 @@ export interface ProviderKindInfo {
   docsUrl: string;
   consoleUrl: string;
   verifiedAt: string;
+  notes?: string;
+  /** Set when the owner enters the provider's host (Azure OpenAI). */
+  endpointHostExample?: string | null;
 }
 export interface ProviderRates {
   currency: string;
@@ -216,6 +225,7 @@ export interface AiProviderView {
   capabilities: AiCapability[];
   models: Partial<Record<AiCapability, string>>;
   defaultVoice: string | null;
+  endpointHost?: string | null;
   keySet: boolean;
   keyUpdatedAt: string | null;
   status: 'blocked_no_key' | 'untested' | 'ok' | 'error' | 'disabled';

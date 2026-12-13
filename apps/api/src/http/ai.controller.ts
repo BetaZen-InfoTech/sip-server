@@ -134,7 +134,7 @@ export class AiController extends AiBase {
   @Patch('providers/:id')
   update(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
     // Granting an application the use of a provider key is as sensitive as the step-up protected AI policy.
-    if (body && typeof body === 'object' && 'allowedAppIds' in body) this.stepUp(req);
+    if (body && typeof body === 'object' && ('allowedAppIds' in body || 'endpointHost' in body)) this.stepUp(req);
     return aiGuard(this.ai.providers.update(uid(id, 'provider'), body, req.ownerSession!.ownerId, metaOf(req)));
   }
 
@@ -382,7 +382,7 @@ export class CallAiController extends AiBase {
     return aiGuard(
       (async () => {
         const call = uid(sid, 'call');
-        const rec = await this.ctx.store.col('recordings').findOne({ session_id: call, state: 'completed' } as never, { sort: { started_at: -1 } });
+        const rec = await this.ctx.store.col('recordings').findOne({ session_id: call, state: 'completed', kind: { $ne: 'track' } } as never, { sort: { started_at: -1 } });
         if (!rec) throw new AiError('not_found', 'the call has no finished recording');
         const jobId = await this.ai.jobs.enqueueTranscribe(call, String((rec as { _id: unknown })._id), b.providerId ?? null);
         return { jobId };

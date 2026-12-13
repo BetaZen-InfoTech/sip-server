@@ -3,6 +3,9 @@ import { api, ApiFailure, type DnsCheckResult, type DnsStatus, type DomainHost, 
 import { useStepUp } from '../StepUp';
 import { Badge, CopyButton, ErrorNote, Field, PageHeader, Spinner, SubmitButton, formatTime } from '../ui';
 import { JobLog } from './Jobs';
+import { TLS_PORTS } from './domains/api';
+import { DnsProvider } from './domains/DnsProvider';
+import { TlsTestButton } from './domains/TlsTestButton';
 
 const DNS_BADGE: Record<DnsStatus, { tone: 'green' | 'amber' | 'red' | 'gray' | 'blue'; label: string }> = {
   unknown: { tone: 'gray', label: 'Not checked' },
@@ -327,6 +330,16 @@ export function DomainSetup({ onTlsChanged }: { onTlsChanged?: (tls: TlsState) =
             <ProviderHelp />
           </section>
 
+          {/* ------------------------------------------------------------- optional: DNS provider */}
+          {data.baseDomain && (
+            <section className="card p-5" data-testid="dns-provider-section">
+              <h2 className="font-medium">Optional: let this panel create the records (DNS provider)</h2>
+              <div className="mt-3">
+                <DnsProvider onApplied={() => void load()} />
+              </div>
+            </section>
+          )}
+
           {/* ------------------------------------------------------------- step 3 */}
           {data.baseDomain && (
             <section className="card p-5">
@@ -398,6 +411,7 @@ function HostRow({ r, base, ip, unsaved }: { r: PlannedRecord; base: string; ip:
             {w}
           </p>
         ))}
+        {h && r.saved && <TlsTestButton host={r.fqdn} port={TLS_PORTS[r.role]} />}
       </td>
     </tr>
   );
@@ -506,6 +520,22 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
     }
   }
 
+  /** Forces a re-issue of the certificate that is served now, even when it is not due (certbot --force-renewal). */
+  async function renewNow() {
+    const staging = tls.activeDomains?.staging === true;
+    const msg = staging
+      ? 'Renew the staging certificate now? Nothing is trusted by browsers yet, and Let\'s Encrypt staging limits are generous.'
+      : 'Renew the trusted certificate now, although it is not due? Let\'s Encrypt allows only 5 identical certificates per week; certificates already renew automatically about 30 days before they expire. Use this after a DNS or hostname problem, not routinely.';
+    if (!window.confirm(msg)) return;
+    setError(null);
+    try {
+      const r = await withStepUp(() => api<{ job: Job }>('POST', '/domains/tls/renew', { confirm: true, email: email.trim() || null }));
+      setJobId(r.job.id);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
   /** Read-only: lists the certificates on the server through the privileged agent. */
   async function inspect() {
     setError(null);
@@ -582,6 +612,11 @@ function TlsSection({ data, tls, onChanged }: { data: DomainsOverview; tls: TlsS
       )}
       {/* Outside the form: stopping and inspecting must work even when DNS no longer verifies. */}
       <div className="mt-3 flex flex-wrap gap-2">
+        {tls.activeDomains && (
+          <button type="button" className="btn btn-secondary" onClick={() => void renewNow()}>
+            Renew now
+          </button>
+        )}
         {tls.activeDomains && (
           <button type="button" className="btn btn-secondary" onClick={() => void deactivate()}>
             Stop serving hostnames

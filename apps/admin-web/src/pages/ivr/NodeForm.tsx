@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { AiAgentView, Digit, IvrCondition, IvrGraph, IvrNode } from '../../api-voice';
+import type { AiAgentView, Digit, DialTarget, IvrCondition, IvrGraph, IvrNode } from '../../api-voice';
 import { DIGITS } from '../../api-voice';
 import { Field } from '../../ui';
 import { KEY_RE } from '../voice/common';
@@ -14,6 +14,8 @@ export interface NodeCtx {
   promptKeys: string[];
   /** App flows may not use external numbers. */
   appFlow: boolean;
+  /** Webhook endpoints of the flow's application (the endpoints an API tool node may call). */
+  webhooks: { id: string; url: string; enabled: boolean }[];
 }
 
 function NodeSelect({ label, value, onChange, graph, self, optional }: { label: string; value: string | undefined; onChange: (v: string) => void; graph: IvrGraph; self: string; optional?: boolean }) {
@@ -139,6 +141,94 @@ function ConditionForm({ value, onChange, flowLangs }: { value: IvrCondition; on
         </Field>
       )}
     </div>
+  );
+}
+
+function TranslatorSelect({ value, onChange, translators }: { value: string; onChange: (v: string) => void; translators: AiAgentView[] }) {
+  return (
+    <Field label="Translator">
+      <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Choose…</option>
+        {translators.map((t) => (
+          <option key={t.id} value={t.id} disabled={t.publishedVersion == null}>
+            {t.name}
+            {t.publishedVersion == null ? ' (not published)' : ''}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+/** Ring time, ring sound and announcement: shared by every node that dials. */
+function RingFields({ node, up, ctx }: { node: { ringTimeoutSec?: number; ringback?: 'tone' | 'moh'; announcePrompt?: string }; up: (p: { ringTimeoutSec?: number; ringback?: 'tone' | 'moh'; announcePrompt?: string }) => void; ctx: NodeCtx }) {
+  return (
+    <div className="mt-4 grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+      <NumField label="Ring for (seconds)" value={node.ringTimeoutSec} onChange={(v) => up({ ringTimeoutSec: v })} min={5} max={120} hint="5 to 120, default 30" />
+      <Field label="Caller hears while ringing">
+        <select className="input" value={node.ringback ?? 'tone'} onChange={(e) => up({ ringback: e.target.value as 'tone' | 'moh' })}>
+          <option value="tone">Ring tone</option>
+          <option value="moh">Music on hold</option>
+        </select>
+      </Field>
+      <PromptInput label="Message before ringing (optional)" value={node.announcePrompt} onChange={(v) => up({ announcePrompt: v })} keys={ctx.promptKeys} optional />
+    </div>
+  );
+}
+
+/** Several dial targets (conference and queue). */
+function TargetList({ label, targets, max, onChange, ctx }: { label: string; targets: DialTarget[]; max: number; onChange: (t: DialTarget[]) => void; ctx: NodeCtx }) {
+  const kinds: ('endpoint' | 'voice_account' | 'external')[] = ctx.appFlow ? ['endpoint', 'voice_account'] : ['endpoint', 'voice_account', 'external'];
+  return (
+    <fieldset className="mb-4 rounded-lg border border-slate-200 p-3">
+      <legend className="px-1 text-sm font-medium">{label}</legend>
+      <div className="space-y-3">
+        {targets.map((t, i) => (
+          <div key={i} className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <TargetPicker label={`Person ${i + 1}`} value={t} onChange={(v) => v && v.kind !== 'ivr' && onChange(targets.map((x, j) => (j === i ? v : x)))} kinds={kinds} lookups={ctx.lookups} />
+            </div>
+            <button type="button" className="btn btn-secondary mt-6 px-2 py-2 text-xs" disabled={targets.length <= 1} aria-label={`Remove person ${i + 1}`} onClick={() => onChange(targets.filter((_, j) => j !== i))}>
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
+      {targets.length < max && (
+        <button type="button" className="btn btn-secondary mt-3 px-3 py-1 text-xs" onClick={() => onChange([...targets, { kind: 'endpoint', endpointId: '' }])}>
+          Add person
+        </button>
+      )}
+    </fieldset>
+  );
+}
+
+/** Request parameter name to flow variable (api_tool). */
+function ParamList({ value, onChange }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  const rows = Object.entries(value);
+  return (
+    <fieldset className="mb-4 rounded-lg border border-slate-200 p-3">
+      <legend className="px-1 text-sm font-medium">Values sent to your application</legend>
+      <p className="mb-2 text-xs text-slate-600">Each row sends the value of a flow variable under a parameter name. A variable collected as sensitive is never sent. The caller number, dialed number and language are always included.</p>
+      {rows.map(([k, v], i) => (
+        <div key={i} className="mb-2 flex items-end gap-2">
+          <Field label="Parameter">
+            <input className="input font-mono" value={k} onChange={(e) => onChange(Object.fromEntries(rows.map(([a, b], j) => (j === i ? [e.target.value, b] : [a, b]))))} />
+          </Field>
+          <Field label="Variable">
+            <input className="input font-mono" value={v} onChange={(e) => onChange(Object.fromEntries(rows.map(([a, b], j) => (j === i ? [a, e.target.value] : [a, b]))))} />
+          </Field>
+          <button type="button" className="btn btn-secondary mb-4 px-2 py-2 text-xs" onClick={() => onChange(Object.fromEntries(rows.filter((_, j) => j !== i)))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      {rows.length < 8 && (
+        <button type="button" className="btn btn-secondary px-3 py-1 text-xs" onClick={() => onChange({ ...value, [`param${rows.length + 1}`]: '' })}>
+          Add value
+        </button>
+      )}
+    </fieldset>
   );
 }
 
@@ -388,6 +478,78 @@ export function NodeForm({ id, node, ctx, onChange }: { id: string; node: IvrNod
             </Field>
           </div>
           <NodeSelect label="If nobody answers go to" value={node.onFailure} onChange={(v) => up({ onFailure: v })} graph={g} self={id} />
+        </>
+      )}
+      {node.type === 'translation' && (
+        <>
+          <TargetPicker
+            label="Ring"
+            value={node.target}
+            onChange={(t) => t && t.kind !== 'ivr' && up({ target: t })}
+            kinds={ctx.appFlow ? ['endpoint', 'voice_account'] : ['endpoint', 'voice_account', 'external']}
+            lookups={ctx.lookups}
+          />
+          <div className="mt-4">
+            <TranslatorSelect value={node.translatorId} onChange={(v) => up({ translatorId: v })} translators={ctx.translators} />
+          </div>
+          <RingFields node={node} up={up} ctx={ctx} />
+          <NodeSelect label="If nobody answers go to" value={node.onFailure} onChange={(v) => up({ onFailure: v })} graph={g} self={id} />
+        </>
+      )}
+      {(node.type === 'conference' || node.type === 'queue') && (
+        <>
+          <TargetList label={node.type === 'conference' ? 'Conference members (all are rung at once)' : 'Ring group (all are rung at once, the first to answer wins)'} targets={node.targets} max={node.type === 'conference' ? 8 : 10} onChange={(t) => up({ targets: t })} ctx={ctx} />
+          <RingFields node={node} up={up} ctx={ctx} />
+          <NodeSelect label="If nobody answers go to" value={node.onFailure} onChange={(v) => up({ onFailure: v })} graph={g} self={id} />
+        </>
+      )}
+      {node.type === 'api_tool' && (
+        <>
+          {!ctx.appFlow && <div className="mb-3 rounded-md bg-amber-50 p-3 text-sm text-amber-900">An API tool calls a webhook endpoint of an application. Use it in an application flow; in an owner flow this node cannot be published.</div>}
+          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+            <Field label="Webhook endpoint" hint="The request is signed with this endpoint's signing secret, like a webhook.">
+              <select className="input" value={node.endpointId} onChange={(e) => up({ endpointId: e.target.value })}>
+                <option value="">Choose…</option>
+                {ctx.webhooks.map((w) => (
+                  <option key={w.id} value={w.id} disabled={!w.enabled}>
+                    {w.url}
+                    {w.enabled ? '' : ' (disabled)'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Tool name" hint="Sent as `tool`; lowercase letters, digits, . - _">
+              <input className="input font-mono" value={node.tool} maxLength={40} onChange={(e) => up({ tool: e.target.value })} />
+            </Field>
+            <NumField label="Wait for the answer (seconds)" value={node.timeoutSec} onChange={(v) => up({ timeoutSec: v })} min={1} max={10} hint="1 to 10, default 5" />
+            <Field label="Variables the answer must return (comma separated)" hint='Answer shape: {"variables": {"name": "value"}}, plain text up to 64 characters each, whole answer under 512 characters.'>
+              <input className="input font-mono" value={(node.outputs ?? []).join(', ')} onChange={(e) => up({ outputs: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} />
+            </Field>
+          </div>
+          <ParamList value={node.params ?? {}} onChange={(p) => up({ params: p })} />
+          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+            <NodeSelect label="After a good answer go to" value={node.next} onChange={(v) => up({ next: v })} graph={g} self={id} />
+            <NodeSelect label="If the call fails or the answer is wrong go to" value={node.onFailure} onChange={(v) => up({ onFailure: v })} graph={g} self={id} />
+          </div>
+        </>
+      )}
+      {node.type === 'voicemail' && (
+        <>
+          <PromptInput label="Greeting (optional, also tells the caller they are being recorded)" value={node.greetingPrompt} onChange={(v) => up({ greetingPrompt: v })} keys={ctx.promptKeys} optional />
+          <NumField label="Longest message (seconds)" value={node.maxSeconds} onChange={(v) => up({ maxSeconds: v })} min={5} max={300} hint="5 to 300, default 120. The caller can end it with #; 10 seconds of silence also ends it." />
+          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+            <NodeSelect label="After the message go to" value={node.next} onChange={(v) => up({ next: v })} graph={g} self={id} />
+            <NodeSelect label="If recording is not possible go to" value={node.onFailure} onChange={(v) => up({ onFailure: v })} graph={g} self={id} />
+          </div>
+        </>
+      )}
+      {node.type === 'callback' && (
+        <>
+          <NumField label="Call back in (minutes)" value={node.delayMinutes} onChange={(v) => up({ delayMinutes: v })} min={0} max={1440} hint="0 to 1440, default 15. The request is for the number the caller is calling from." />
+          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+            <NodeSelect label="After the request is stored go to" value={node.next} onChange={(v) => up({ next: v })} graph={g} self={id} />
+            <NodeSelect label="If it cannot be stored (hidden or internal number) go to" value={node.onFailure} onChange={(v) => up({ onFailure: v })} graph={g} self={id} />
+          </div>
         </>
       )}
       {node.type === 'ai_agent' && (

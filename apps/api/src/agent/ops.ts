@@ -32,6 +32,8 @@ export const OP_SCHEMAS = {
       apiHost: fqdn.nullable(),
       staging: z.boolean(),
       email: z.string().trim().max(254).regex(/^[^\s@]+@[^\s@]+\.[a-z]{2,63}$/i).nullable(),
+      /** "Renew now": re-issue even when the certificate is not due (certbot --force-renewal). Optional; absent means false. */
+      forceRenewal: z.boolean().optional(),
     })
     .strict(),
   /** Removes the hostname sites (the panel stays reachable on the server IP). */
@@ -113,6 +115,11 @@ export const OP_SCHEMAS = {
   'sipguard.apply': z.object({ maxRetry: z.number().int().min(3).max(50), findTimeMin: z.number().int().min(1).max(1440), banTimeMin: z.number().int().min(5).max(10_080) }).strict(),
   'sipguard.status': z.object({}).strict(),
   'sipguard.ban': z.object({ action: z.enum(['ban', 'unban']), ip: z.string().refine((v) => isIPv4(v), 'IPv4 address') }).strict(),
+  // AGT-02 (ADR-103..106): rotate the ARI or TURN secret on the server (generated, written and reloaded by the helper, never printed),
+  // append a master-key version, and a validate-only check of a candidate Asterisk configuration (the files travel as the payload).
+  'secret.rotate': z.object({ target: z.enum(['ari', 'turn']) }).strict(),
+  'vault.key_add': z.object({}).strict(),
+  'asterisk.validate': z.object({ sha256: z.object({ pjsip: z.string().regex(/^[0-9a-f]{64}$/), dialplan: z.string().regex(/^[0-9a-f]{64}$/) }).strict() }).strict(),
   // Phase 15 (ADR-76, ADR-77, ADR-80): server discovery and control, SSH, configuration drift.
   ...OP_SCHEMAS_P15,
   // ---- Phase 5 (ADR-67): network discovery, staged changes with helper-side rollback, WireGuard status.
@@ -131,6 +138,7 @@ export function validTurnRange(min: number, max: number): boolean {
 /** Data an operation needs that must not be stored with the job (generated files). */
 export const PAYLOAD_SCHEMAS: Partial<Record<keyof typeof OP_SCHEMAS, z.ZodType>> = {
   'asterisk.apply': z.object({ pjsip: z.string().max(2_000_000), dialplan: z.string().max(2_000_000) }).strict(),
+  'asterisk.validate': z.object({ pjsip: z.string().max(2_000_000), dialplan: z.string().max(2_000_000) }).strict(),
   'backup.configure': z.object({ recipients: z.array(z.object({ type: z.enum(['server', 'owner_passphrase', 'owner_key']), recipient: z.string().regex(AGE_RECIPIENT) }).strict()).min(1).max(4) }).strict(),
   'backup.verify': z.object({ identity: z.string().regex(AGE_IDENTITY) }).strict(),
   'backup.restore': z.object({ restoreIdentity: z.string().regex(AGE_IDENTITY), serverIdentity: z.string().regex(AGE_IDENTITY) }).strict(),
@@ -179,7 +187,7 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       const p = OP_SCHEMAS['domains.activate'].parse(raw);
       const names = [p.adminHost, ...(p.apiHost && p.apiHost !== p.adminHost ? [p.apiHost] : [])];
       const mode = p.staging ? 'staging' : 'production';
-      return [{ argv: ['tls-issue', mode, p.email ?? '-', ...names] }, { argv: ['web-apply', mode, p.adminHost, p.apiHost ?? '-'] }];
+      return [{ argv: ['tls-issue', ...(p.forceRenewal ? ['--force-renewal'] : []), mode, p.email ?? '-', ...names] }, { argv: ['web-apply', mode, p.adminHost, p.apiHost ?? '-'] }];
     }
     case 'domains.deactivate':
       OP_SCHEMAS['domains.deactivate'].parse(raw);
@@ -193,9 +201,10 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
       // The payload must be exactly what the owner reviewed and the job records.
       if (sha256(files.pjsip) !== p.sha256.pjsip || sha256(files.dialplan) !== p.sha256.dialplan) throw new Error('payload does not match its hashes');
       const bytes = (s: string) => String(Buffer.byteLength(s, 'utf8'));
-      // The firewall goes first: the job stops at the first failing step, so a firewall failure
-      // leaves Asterisk untouched and the recorded revision truthful (no half-applied revision).
+      // The validate-only check goes first, then the firewall: the job stops at the first failing step, so a payload Asterisk
+      // would reject leaves the firewall alone, and a firewall failure leaves Asterisk untouched (no half-applied revision).
       return [
+        { argv: ['asterisk-validate', bytes(files.pjsip), p.sha256.pjsip, bytes(files.dialplan), p.sha256.dialplan], stdin: files.pjsip + files.dialplan },
         { argv: ['firewall-sip', ...(p.firewallCidrs.length ? [...new Set(p.firewallCidrs)] : ['-'])] },
         ...(p.metaCidrs !== undefined ? [{ argv: ['firewall-meta', ...(p.metaCidrs.length ? [...new Set(p.metaCidrs)] : ['-'])] }] : []),
         {
@@ -282,6 +291,18 @@ export function helperSteps(op: OpName, raw: unknown, payload?: unknown): Helper
     }
     case 'backup.offsite_policy':
       return [{ argv: ['backup-offsite-policy', OP_SCHEMAS['backup.offsite_policy'].parse(raw).enabled ? 'on' : 'off'] }];
+    case 'secret.rotate':
+      return [{ argv: ['secret-rotate', OP_SCHEMAS['secret.rotate'].parse(raw).target] }];
+    case 'vault.key_add':
+      OP_SCHEMAS['vault.key_add'].parse(raw);
+      return [{ argv: ['vault-key-add'] }];
+    case 'asterisk.validate': {
+      const p = OP_SCHEMAS['asterisk.validate'].parse(raw);
+      const files = PAYLOAD_SCHEMAS['asterisk.validate']!.parse(payload) as { pjsip: string; dialplan: string };
+      if (sha256(files.pjsip) !== p.sha256.pjsip || sha256(files.dialplan) !== p.sha256.dialplan) throw new Error('payload does not match its hashes');
+      const bytes = (s: string) => String(Buffer.byteLength(s, 'utf8'));
+      return [{ argv: ['asterisk-validate', bytes(files.pjsip), p.sha256.pjsip, bytes(files.dialplan), p.sha256.dialplan], stdin: files.pjsip + files.dialplan }];
+    }
     case 'asterisk.rollback':
       return [{ argv: ['asterisk-rollback', String(OP_SCHEMAS['asterisk.rollback'].parse(raw).revision)] }];
     case 'firewall.status':

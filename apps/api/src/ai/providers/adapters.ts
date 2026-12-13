@@ -4,6 +4,7 @@ import { ElevenLabsAdapter } from './elevenlabs';
 import { GeminiAdapter } from './gemini';
 import { GoogleTranslateAdapter } from './google-translate';
 import type { ProviderHttp } from './http';
+import { GoogleCloudSpeechAdapter } from './google-cloud-speech';
 import { OpenAiAdapter } from './openai';
 import type { LlmStage, SttBatchStage, SttLiveStage, TranslateStage, TtsStage } from './types';
 
@@ -35,6 +36,14 @@ export function buildStages(kind: ProviderKind, http: ProviderHttp): ProviderSta
     case 'google_gemini': {
       const a = new GeminiAdapter(http);
       return { kind, llm: a, translate: a, test: (m) => a.test(m) };
+    }
+    case 'azure_openai': {
+      const a = new OpenAiAdapter(http, true);
+      return { kind, llm: a, translate: a, sttBatch: a, test: (m) => a.test(m) };
+    }
+    case 'google_cloud_speech': {
+      const a = new GoogleCloudSpeechAdapter(http);
+      return { kind, tts: a, sttBatch: a, test: () => a.test() };
     }
     case 'google_translate': {
       const a = new GoogleTranslateAdapter(http);

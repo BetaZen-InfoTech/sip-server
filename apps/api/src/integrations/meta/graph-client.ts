@@ -65,6 +65,7 @@ export interface MetaPhoneNumberRead {
 const SEGMENT_RE = /^(\d{5,32}|settings|call_permissions|messages|phone_numbers|subscribed_apps)$/;
 const VERSION_RE = /^v[0-9]{2}\.0$/;
 const MAX_CONCURRENT = 4;
+const MAX_WAITING = 16;
 
 export interface MetaGraphClientOptions {
   version: string;
@@ -73,6 +74,8 @@ export interface MetaGraphClientOptions {
   transport?: MetaHttpTransport;
   timeoutMs?: number;
   maxBytes?: number;
+  /** Connection id: every client of the same connection shares one concurrency gate (design: 4 concurrent Graph requests per connection). */
+  gateKey?: string;
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -93,8 +96,9 @@ function toDate(v: unknown): Date | null {
 class Semaphore {
   private active = 0;
   private readonly waiting: (() => void)[] = [];
-  constructor(private readonly max: number) {}
+  constructor(private readonly max: number, private readonly maxWaiting = Infinity) {}
   async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.max && this.waiting.length >= this.maxWaiting) throw new MetaGraphError('network', 'too many Graph requests in flight for this connection; try again shortly', null, null, null, null);
     if (this.active >= this.max) await new Promise<void>((r) => this.waiting.push(r));
     this.active++;
     try {
@@ -106,14 +110,26 @@ class Semaphore {
   }
 }
 
+const GATES = new Map<string, Semaphore>();
+function gateFor(key: string | undefined): Semaphore {
+  if (!key) return new Semaphore(MAX_CONCURRENT, MAX_WAITING);
+  let g = GATES.get(key);
+  if (!g) {
+    g = new Semaphore(MAX_CONCURRENT, MAX_WAITING);
+    GATES.set(key, g);
+  }
+  return g;
+}
+
 export class MetaGraphClient {
-  private readonly o: Required<Omit<MetaGraphClientOptions, 'transport'>>;
+  private readonly o: Required<Omit<MetaGraphClientOptions, 'transport' | 'gateKey'>>;
   private readonly transport: MetaHttpTransport;
-  private readonly gate = new Semaphore(MAX_CONCURRENT);
+  private readonly gate: Semaphore;
 
   constructor(o: MetaGraphClientOptions) {
     if (!VERSION_RE.test(o.version)) throw new Error('invalid Graph API version');
     if (!o.token) throw new Error('an access token is required');
+    this.gate = gateFor(o.gateKey);
     this.o = { version: o.version, token: o.token, appSecret: o.appSecret, timeoutMs: o.timeoutMs ?? 10_000, maxBytes: o.maxBytes ?? 262_144 };
     this.transport =
       o.transport ??

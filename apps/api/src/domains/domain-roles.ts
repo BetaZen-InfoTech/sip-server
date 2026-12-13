@@ -40,3 +40,15 @@ export function normalizeDomain(input: string): string | null {
   if (!/^[a-z]{2,63}$/.test(labels[labels.length - 1]!)) return null;
   return d;
 }
+
+/** TCP port on which each role hostname serves TLS (used by the TLS test and the certificate monitor). */
+export const TLS_PORT_BY_ROLE: Readonly<Record<string, number>> = {
+  'sip-admin': 443,
+  'sip-api': 443,
+  rtc: 443,
+  'sip-events': 443,
+  'sip-media': 443,
+  sip: 5061,
+  'sip-meta': 5061,
+  turn: 5349,
+};

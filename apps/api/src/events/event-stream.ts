@@ -190,9 +190,14 @@ export class EventStream {
     if (!(auth.scopes as string[]).includes(STREAM_SCOPE)) return httpError(socket, 403, 'Forbidden', 'insufficient_scope', `this token lacks the ${STREAM_SCOPE} scope`);
     // Phase 11: a token bound to an agency, workstation or voice account only receives events of its own tenants.
     let filter: StreamFilter | null = null;
-    if (auth.binding) {
-      if (!this.bindingFilter) return httpError(socket, 403, 'Forbidden', 'binding_not_allowed', 'a bound token cannot use the event stream');
-      filter = await this.bindingFilter({ app: auth.app, binding: auth.binding });
+    if (auth.binding && !this.bindingFilter) return httpError(socket, 403, 'Forbidden', 'binding_not_allowed', 'a bound token cannot use the event stream');
+    if (this.bindingFilter) {
+      try {
+        filter = await this.bindingFilter({ app: auth.app, binding: auth.binding ?? null });
+      } catch (err) {
+        if (typeof err === 'object' && err !== null && (err as { status?: unknown }).status === 403) return httpError(socket, 403, 'Forbidden', String((err as { code?: unknown }).code ?? 'binding_not_allowed'), err instanceof Error ? err.message : 'not allowed');
+        throw err;
+      }
     }
     const url = new URL(req.url ?? '', 'http://localhost');
     const cursorRaw = url.searchParams.get('cursor');
@@ -396,10 +401,10 @@ export class EventStream {
         const ok = await this.d.apps
           .authenticate(c.token)
           .then(async (a) => {
-            if (a.binding && this.bindingFilter) c.filter = await this.bindingFilter({ app: a.app, binding: a.binding }); // Phase 11: mapping changes narrow the stream
+            if (this.bindingFilter) c.filter = await this.bindingFilter({ app: a.app, binding: a.binding ?? null }); // Phase 11: mapping changes narrow the stream; a profile that now requires binding throws 403 (stream closed)
             return (a.scopes as string[]).includes(STREAM_SCOPE);
           })
-          .catch((err) => !(err instanceof AppError)); // a database error keeps the stream; the next recheck tries again
+          .catch((err) => !(err instanceof AppError) && (err as { status?: unknown } | null)?.status !== 403); // a database error keeps the stream; the next recheck tries again
         if (!ok) {
           void this.closeConn(c, CLOSE.tokenInvalid, 'token_invalid');
           continue;

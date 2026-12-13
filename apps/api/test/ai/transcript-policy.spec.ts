@@ -1,5 +1,5 @@
 import { liveTranscriptPolicy } from '../../src/ai/transcript-policy';
-import { NullSegmentSink } from '../../src/ai/modes/mode-common';
+import { NullSegmentSink, decideLiveTranscript } from '../../src/ai/modes/mode-common';
 
 describe('liveTranscriptPolicy', () => {
   const base = { mode: 'auto' as const, recordingConsent: null, appTranscriptsAllowed: null };
@@ -18,6 +18,17 @@ describe('liveTranscriptPolicy', () => {
   });
   it('off wins over everything else', () => {
     expect(liveTranscriptPolicy({ mode: 'off', recordingConsent: { required: true, announced: false }, appTranscriptsAllowed: false })).toEqual({ store: false, reason: 'transcription_off' });
+  });
+});
+
+describe('decideLiveTranscript (upgrade flag)', () => {
+  const deps = (t: Record<string, unknown>) => ({ settings: { get: async () => ({ transcription: { mode: 'off', ...t } }) }, store: { col: () => ({ findOne: async () => null }) } }) as never;
+  const policy = { transcriptsAccess: false } as never;
+  it('the 0.7.0 upgrade flag keeps storing while the mode is off, ignoring the application permission', async () => {
+    expect(await decideLiveTranscript(deps({ legacyLiveTranscripts: true }), 's1', policy)).toEqual({ store: true });
+  });
+  it('without the flag, off stays off', async () => {
+    expect(await decideLiveTranscript(deps({}), 's1', null)).toEqual({ store: false, reason: 'transcription_off' });
   });
 });
 

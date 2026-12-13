@@ -911,6 +911,11 @@ function RecordingTable({ rows, onChanged, onOpen, showSession }: { rows: Record
                 <td className="py-1.5 pr-3 text-xs">{formatTime(r.startedAt)}</td>
                 <td className="pr-3">
                   <Badge tone={r.state === 'completed' ? 'green' : r.state === 'failed' ? 'red' : r.state === 'deleted' ? 'gray' : 'blue'}>{r.state}</Badge>
+                  {r.track && (
+                    <div className="mt-1 text-xs text-slate-600" data-testid={`recording-track-${r.id}`}>
+                      {r.track.role === 'original' ? 'Original audio' : 'Translated audio'}, {r.track.party === 'party' ? 'other party' : 'agent'}{r.track.lang ? ` (${r.track.lang})` : ''}
+                    </div>
+                  )}
                   {r.error && <div className="mt-1 max-w-xs text-xs text-red-600">{r.error}</div>}
                 </td>
                 <td className="pr-3">{seconds(r.durationSeconds)}</td>

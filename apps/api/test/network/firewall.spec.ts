@@ -44,6 +44,12 @@ describe('owner rule guards', () => {
     expect(staticGuards(rule({ port: '6000:7000' }))).toMatch(/6379/);
     expect(staticGuards(rule({ port: '6379', from: '192.0.2.5' }))).toBeNull();
   });
+  it('never-public ports are also refused for broad public CIDRs, not for private or narrow ones', () => {
+    expect(staticGuards(rule({ port: '27017', from: '0.0.0.0/1' }))).toMatch(/never be opened/);
+    expect(staticGuards(rule({ port: '27017', from: '128.0.0.0/1' }))).toMatch(/never be opened/);
+    expect(staticGuards(rule({ port: '27017', from: '10.0.0.0/8' }))).toBeNull();
+    expect(staticGuards(rule({ port: '27017', from: '198.51.100.0/24' }))).toBeNull();
+  });
   it('ports managed elsewhere are refused', () => {
     expect(staticGuards(rule({ port: '5060', proto: 'udp' }))).toMatch(/SIP page/);
     expect(staticGuards(rule({ port: '5061' }))).toMatch(/SIP page/);
@@ -111,6 +117,17 @@ describe('firewall service', () => {
     const { preview, spec } = await h.firewall.preview(h.actor());
     expect(spec.rules).toEqual([]);
     expect(preview.lines.filter((l) => l.op === '-').map((l) => l.text).join('|')).toMatch(/allow 9\/udp from 192\.0\.2\.0\/24/);
+  });
+
+  it('also protects the public address of the tunnel the requester comes through', async () => {
+    h.wg.value = {
+      at: '2026-12-12T10:00:00Z',
+      interfaces: [{ name: 'wg-bzmgmt', up: true, publicKey: null, listenPort: 51820, peers: [{ publicKey: `${'K'.repeat(43)}=`, endpoint: '100.64.5.9:40000', allowedIps: ['10.240.10.2/32'], latestHandshake: 1, rxBytes: 1, txBytes: 1, keepalive: 25 }] }],
+    };
+    await add({ action: 'deny', proto: 'any', port: null, from: '100.64.5.0/24' });
+    // from a public address the deny is harmless; from the tunnel address it would cut the tunnel itself
+    expect((await h.firewall.preview(h.actor('192.0.2.1'))).preview.blocks.join('\n')).not.toMatch(/100\.64\.5\.9/);
+    expect((await h.firewall.preview(h.actor('10.240.10.2'))).preview.blocks.join('\n')).toMatch(/lock you out: it contains 100\.64\.5\.9 \(the public address your VPN connection comes from\)/);
   });
 
   it('refuses a deny that covers the requester, an SSH client or the gateway, and SSH-port denies', async () => {

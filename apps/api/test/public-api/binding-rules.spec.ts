@@ -12,6 +12,14 @@ describe('token binding rule table', () => {
     expect(Object.keys(BINDING_RULES).filter((k) => !ids.has(k))).toEqual([]);
   });
 
+  it('setDidRoute looks up the body field that really exists (did), so other tenants numbers are refused', () => {
+    const route = ROUTES.find((r) => r.operationId === 'setDidRoute')!;
+    const shape = (route.body as unknown as { shape: Record<string, unknown> }).shape;
+    const rule = bindingRule('setDidRoute')!;
+    for (const f of Object.keys(rule.body ?? {})) expect(Object.keys(shape)).toContain(f);
+    expect(rule.body).toEqual({ did: 'did' });
+  });
+
   it('an unknown id has no rule (bound tokens are then refused, fail closed)', () => {
     expect(bindingRule('doesNotExist')).toBeNull();
     // inherited object keys must not look like rules

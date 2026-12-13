@@ -77,23 +77,23 @@ export type MetaSrtp = 'SDES' | 'DTLS';
 
 export interface MetaCapabilitiesView {
   checkedAt: string;
-  display_phone_number: string | null;
-  verified_name: string | null;
-  platform_type: string | null;
-  quality_rating: string | null;
+  displayPhoneNumber: string | null;
+  verifiedName: string | null;
+  platformType: string | null;
+  qualityRating: string | null;
   status: string | null;
-  messaging_limit: string | null;
-  calling_status: 'ENABLED' | 'DISABLED' | null;
-  sip_status: 'ENABLED' | 'DISABLED' | null;
-  sip_servers: { hostname: string; port: string; app_id: string | null }[];
-  srtp_key_exchange_protocol: string | null;
-  call_permission_mode: string | null;
-  call_icon_visibility: string | null;
-  can_receive_call_sip: 'AVAILABLE' | 'LIMITED' | 'BLOCKED' | null;
-  health_errors: { code: number; description: string }[];
+  messagingLimit: string | null;
+  callingStatus: 'ENABLED' | 'DISABLED' | null;
+  sipStatus: 'ENABLED' | 'DISABLED' | null;
+  sipServers: { hostname: string; port: string; appId: string | null }[];
+  srtpKeyExchangeProtocol: string | null;
+  callPermissionMode: string | null;
+  callIconVisibility: string | null;
+  canReceiveCallSip: 'AVAILABLE' | 'LIMITED' | 'BLOCKED' | null;
+  healthErrors: { code: number; description: string }[];
   restrictions: { type: string; expiration: string | null }[];
-  waba_subscribed: boolean | null;
-  opus_transcoder: boolean | null;
+  wabaSubscribed: boolean | null;
+  opusTranscoder: boolean | null;
 }
 
 export interface MetaConnectionView {

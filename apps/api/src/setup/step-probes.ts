@@ -158,7 +158,7 @@ export const probeTls: StepProbe = async (ctx) => {
 };
 
 // ---------------------------------------------------------------------- 6-8 other phases (default: module presence)
-function modulePresenceProbe(collection: string, label: string, page: string): StepProbe {
+function modulePresenceProbe(collection: string, label: string, page: string, filter?: Record<string, unknown>): StepProbe {
   return async (ctx) => {
     if (!(await ctx.hasCollection(collection))) {
       return {
@@ -168,7 +168,7 @@ function modulePresenceProbe(collection: string, label: string, page: string): S
         fix: null,
       };
     }
-    const n = await ctx.countCollection(collection);
+    const n = await ctx.countCollection(collection, filter);
     return {
       status: n === 0 ? 'not_configured' : 'validating',
       summary: n === 0 ? `Nothing is configured in ${label}` : `${n} record(s) found; open the module to verify them`,
@@ -177,9 +177,9 @@ function modulePresenceProbe(collection: string, label: string, page: string): S
     };
   };
 }
-export const probeManagementVpn = modulePresenceProbe('vpn_peers', 'Management VPN', '#/vpn');
+export const probeManagementVpn = modulePresenceProbe('vpn_peers', 'Management VPN', '#/vpn', { interface_id: 'mgmt', live: true });
 export const probeHardware = modulePresenceProbe('hardware_devices', 'Hardware connection', '#/hardware');
-export const probeOperatorVpn = modulePresenceProbe('vpn_peers', 'Operator VPN', '#/vpn');
+export const probeOperatorVpn = modulePresenceProbe('vpn_peers', 'Operator VPN', '#/vpn', { interface_id: 'office', live: true });
 
 // ---------------------------------------------------------------------- 9 sip runtime
 export const probeSipRuntime: StepProbe = async (ctx) => {
@@ -260,7 +260,7 @@ export const probeAiMeta: StepProbe = async (ctx) => {
   const r = pick(
     [
       { when: aiKeys === 0, status: 'not_configured', summary: 'No AI provider key is stored', fix: fix('Enter a provider key; the system tests it with a real request.', '#/ai-providers', 'runbooks/ai-ivr') },
-      { when: !metaReady, status: 'degraded', summary: 'AI is ready; the Meta account is not configured', fix: fix('Configure the Meta account when you use WhatsApp calling.', '#/meta', 'runbooks/meta-whatsapp') },
+      { when: !metaReady, status: 'degraded', summary: 'AI is ready; the Meta account is not configured', fix: fix('Configure the Meta account when you use WhatsApp calling.', '#/whatsapp', 'runbooks/meta-whatsapp') },
     ],
     'AI provider keys are stored',
   );

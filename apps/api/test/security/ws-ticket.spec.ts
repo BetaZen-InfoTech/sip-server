@@ -123,7 +123,14 @@ describe('WsTicketService (ADR-59)', () => {
 
   it('the hourly cap per application is enforced', async () => {
     await tickets.updateSettings({ mode: 'enforce', perAppPerHour: 10 }, 'owner-1');
-    for (let i = 0; i < 10; i++) await issue();
+    const now = new Date();
+    // Ten tickets of other accounts of the application (issued earlier in the hour), so the per-account burst cap is not what answers.
+    await h.db.col('rtc_ws_tickets').insertMany(Array.from({ length: 10 }, (_, i) => ({ _id: String(i).padStart(64, "0"), subject_kind: 'voice_account', subject_id: `other-${i}`, endpoint_username: `o${i}`, app_id: app.app._id, bound_ip: null, issued_at: new Date(now.getTime() - 600_000), expires_at: new Date(now.getTime() - 540_000), used_at: null, used_ip: null })) as never);
     await expect(issue()).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('one voice account cannot hoard tickets: 6 per minute, the 7th is refused with 429', async () => {
+    for (let i = 0; i < 6; i++) await issue();
+    await expect(issue()).rejects.toMatchObject({ status: 429, code: 'rate_limited' });
   });
 });

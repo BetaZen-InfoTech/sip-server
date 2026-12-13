@@ -68,6 +68,9 @@ describe('call runtime: Phase 10 hooks', () => {
     });
 
     it('external: CPS, total and trunk limits', async () => {
+      // Phase 13: lift the per-endpoint fraud rate so the trunk CPS and total limits are what is tested.
+      const fp = await h.ctx.fraud.policy();
+      await h.ctx.fraud.updatePolicy({ ...fp, endpointDefaults: { cps: 100, maxConcurrent: 1000 } }, 'owner-1');
       await h.ctx.calls.updateSettings({ cpsPerTrunk: 1 }, OWNER);
       await h.ctx.calls.originateManaged(external('+919876543210'));
       await expect(h.ctx.calls.originateManaged(external('+919876543211'))).rejects.toMatchObject({ code: 'conflict' });

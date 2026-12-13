@@ -12,6 +12,8 @@ export interface ConfigSetDef {
   title: string;
   description: string;
   source: 'generated' | 'installer' | 'mixed';
+  /** Services a change to this set can restart or reload (shown by Validate; informational). */
+  services?: string[];
   fileIds: string[];
   /** Files whose content never leaves the server (compared by hash only). */
   secretIds: string[];
@@ -39,6 +41,10 @@ const ASTERISK_BASE = [
   'asterisk.cdr_custom',
   'asterisk.cel',
   'asterisk.musiconhold',
+  'asterisk.confbridge',
+  'asterisk.queues',
+  'asterisk.features',
+  'asterisk.voicemail',
 ];
 const NGINX = [
   'nginx.default_site',
@@ -67,11 +73,15 @@ const SYSTEM = [
   'cli.wrapper',
   'helper',
 ];
-const SYSTEM_INSTALLER_ONLY = ['sudoers.agent', 'helper', 'mongod.conf'];
+const SYSTEM_INSTALLER_ONLY = ['sudoers.agent', 'helper', 'mongod.conf', 'cli.wrapper'];
+
+const NETWORK_VPN = ['wg.bzmgmt', 'wg.bzoffice', 'asterisk.wg_dropin'];
+const NETWORK_FIREWALL = ['nginx.admin_access', 'ufw.user_rules', 'ufw.user6_rules'];
 
 const BUILTIN: ConfigSetDef[] = [
   {
     id: 'asterisk.generated',
+    services: ['asterisk'],
     title: 'Asterisk generated configuration',
     description: 'PJSIP endpoints, trunks, DIDs and the dialplan generated from the SIP module. Applied as numbered revisions that can be rolled back.',
     source: 'generated',
@@ -84,6 +94,7 @@ const BUILTIN: ConfigSetDef[] = [
   },
   {
     id: 'asterisk.base',
+    services: ['asterisk'],
     title: 'Asterisk base configuration',
     description: 'Files written by the installer (modules, logging, RTP range, ARI, CDR). Changed only by re-running the installer or restoring the recorded baseline.',
     source: 'installer',
@@ -96,6 +107,7 @@ const BUILTIN: ConfigSetDef[] = [
   },
   {
     id: 'nginx',
+    services: ['nginx'],
     title: 'Nginx',
     description: 'Reverse proxy sites and hardening snippets written by the installer and by domain activation.',
     source: 'mixed',
@@ -108,6 +120,7 @@ const BUILTIN: ConfigSetDef[] = [
   },
   {
     id: 'webrtc.turn',
+    services: ['coturn'],
     title: 'WebRTC and TURN',
     description: 'coturn configuration generated from the WebRTC settings. It contains the TURN secret, so only its hash is shown.',
     source: 'generated',
@@ -120,6 +133,7 @@ const BUILTIN: ConfigSetDef[] = [
   },
   {
     id: 'ssh',
+    services: ['sshd'],
     title: 'SSH hardening',
     description: 'The drop-in written by the SSH hardening workflow (key-only login with timed rollback).',
     source: 'generated',
@@ -132,6 +146,7 @@ const BUILTIN: ConfigSetDef[] = [
   },
   {
     id: 'system',
+    services: ['systemd', 'fail2ban', 'logrotate', 'nginx', 'betazen-api'],
     title: 'System services and policies',
     description: 'Privileged-agent sudoers, systemd units, fail2ban, logrotate, journald, MongoDB and the helper.',
     source: 'installer',
@@ -142,11 +157,37 @@ const BUILTIN: ConfigSetDef[] = [
     page: null,
     capabilities: { validate: false, apply: false, rollback: false },
   },
+  {
+    id: 'network.vpn',
+    services: ['wireguard', 'asterisk'],
+    title: 'WireGuard VPN',
+    description: 'WireGuard interface files and the Asterisk systemd drop-in written by the VPN pages. The interface files can hold preshared keys, so only their hash is shown. Changed from the VPN page, never by restoring a copy.',
+    source: 'generated',
+    fileIds: NETWORK_VPN,
+    secretIds: ['wg.bzmgmt', 'wg.bzoffice'],
+    baselineRestorable: [],
+    installerOnly: [],
+    page: '#/vpn',
+    capabilities: { validate: false, apply: false, rollback: false },
+  },
+  {
+    id: 'network.firewall',
+    services: ['ufw', 'nginx'],
+    title: 'Firewall and admin access',
+    description: 'ufw rule files and the nginx admin-access allow list written by the Firewall page. Reconcile by applying the planned change again on that page.',
+    source: 'generated',
+    fileIds: NETWORK_FIREWALL,
+    secretIds: [],
+    baselineRestorable: [],
+    installerOnly: [],
+    page: '#/firewall',
+    capabilities: { validate: false, apply: false, rollback: false },
+  },
 ];
 
 const extra: ConfigSetDef[] = [];
 
-/** Phase 5 (network, VPN) registers its sets at merge time. */
+/** Extension point for sets owned by later modules. The Phase 5 sets are built in above. */
 export function registerConfigSet(def: ConfigSetDef): void {
   const i = extra.findIndex((e) => e.id === def.id);
   if (i >= 0) extra[i] = def;

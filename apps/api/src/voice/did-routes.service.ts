@@ -5,7 +5,21 @@ import type { DidDoc, TrunkDoc } from '../telephony/sip.service';
 import type { Actor, RouteDecision } from './contracts';
 import { E164_STRICT } from './contracts';
 import { VoiceError } from './errors';
+import { isOpen } from './hours';
 import type { FlowScope } from './ivr.service';
+import {
+  DidFallbackInput,
+  DidScheduleInput,
+  fromStored,
+  toStored,
+  type DidAdmission,
+  type DidPolicy,
+  type DidRoutingDoc,
+  type DidTargetInput,
+  type FallbackReason,
+  type ResolvedTarget,
+  type StoredTarget,
+} from './did-routing-model';
 
 /**
  * DID routes (design §5.6): a number can be routed to an IVR flow or an AI agent instead of an endpoint.
@@ -43,8 +57,9 @@ interface Meta {
 const auditType = (a: Actor): ActorType => (a.type === 'application' ? 'application' : a.type === 'system' ? 'system' : 'owner');
 const CACHE_MS = 10_000;
 
-export class DidRoutesService {
+export class DidRoutesService implements DidPolicy {
   private routeCache: { at: number; map: Map<string, DidRouteDoc> } | null = null;
+  private routingCache: { at: number; map: Map<string, DidRoutingDoc> } | null = null;
   private trunkCache = new Map<string, { at: number; forms: Map<string, string> }>();
   private readonly warned = new Set<string>();
 
@@ -60,8 +75,12 @@ export class DidRoutesService {
   private routes() {
     return this.store.col<DidRouteDoc>('did_routes');
   }
+  private routingCol() {
+    return this.store.col<DidRoutingDoc>('did_routing');
+  }
   invalidate(): void {
     this.routeCache = null;
+    this.routingCache = null;
     this.trunkCache.clear();
   }
 
@@ -71,6 +90,21 @@ export class DidRoutesService {
     const map = new Map((await this.routes().find({}).toArray()).map((r) => [r._id, r]));
     this.routeCache = { at: t, map };
     return map;
+  }
+
+  private async routingMap(): Promise<Map<string, DidRoutingDoc>> {
+    const t = Date.now();
+    if (this.routingCache && t - this.routingCache.at < CACHE_MS) return this.routingCache.map;
+    const map = new Map((await this.routingCol().find({}).toArray()).map((r) => [r._id, r]));
+    this.routingCache = { at: t, map };
+    return map;
+  }
+
+  /** True when the number's business hours say "closed" right now (no schedule = never closed). */
+  private closedNow(rt: DidRoutingDoc | undefined): boolean {
+    const sc = rt?.schedule;
+    if (!sc) return false;
+    return !isOpen(this.now(), sc.tz, sc.weekly, sc.holidays);
   }
 
   // ------------------------------------------------------------------------ run-time routing
@@ -94,6 +128,17 @@ export class DidRoutesService {
     if (!trunk || !exten) return { decision: null, did: null };
     const did = await this.resolveDid(trunk, exten);
     if (!did) return { decision: null, did: null };
+    // DID business hours (ADR-95): while closed, the closed target wins over every other route. An IVR target is decided here;
+    // an endpoint, voice account or reject target is carried out by the runtime through admission().
+    const rt = (await this.routingMap()).get(did);
+    if (rt && this.closedNow(rt)) {
+      const ct = rt.schedule!.closed_target;
+      if (ct.kind !== 'ivr') return { decision: null, did };
+      if ((await this.resolveTarget(ct, did)) && (await isRunnable({ kind: 'ivr', flow_id: ct.flow_id }))) return { decision: { kind: 'ivr', flowId: ct.flow_id }, did };
+      // Closed and the flow is unusable: refuse rather than ring the office outside business hours (the runtime rejects through admission()).
+      this.log('warn', `closed-hours flow of ${did} is not published or is archived: refusing the call`);
+      return { decision: null, did };
+    }
     const r = (await this.routeMap()).get(did);
     if (!r) return { decision: null, did };
     if (r.app_id) {
@@ -112,6 +157,202 @@ export class DidRoutesService {
       return { decision: null, did };
     }
     return { decision: r.target.kind === 'ivr' ? { kind: 'ivr', flowId: r.target.flow_id } : { kind: 'ai_agent', agentId: r.target.agent_id }, did };
+  }
+
+  /**
+   * A stored target as something the runtime can act on, or null when it is gone, disabled or no longer allowed. The ownership rule of
+   * the moment applies (not the one at save time): a number that was allocated to an application after the target was saved never
+   * reaches a target of another owner.
+   */
+  private async resolveTarget(t: StoredTarget, did: string): Promise<ResolvedTarget | null> {
+    if (t.kind === 'reject') return { kind: 'reject' };
+    const alloc = await this.store.col<{ _id: string; app_id: string; tenant_id?: string | null }>('did_allocations').findOne({ _id: did });
+    const allocApp = alloc?.app_id ?? null;
+    const allocTenant = alloc?.tenant_id ?? null;
+    if (t.kind === 'ivr') {
+      const f = await this.store.col<{ _id: string; app_id: string | null }>('ivr_flows').findOne({ _id: t.flow_id }, { projection: { app_id: 1 } });
+      return f && (allocApp === null || f.app_id === allocApp) ? { kind: 'ivr', flowId: t.flow_id } : null;
+    }
+    let endpointId: string | null = t.kind === 'endpoint' ? t.endpoint_id : null;
+    if (t.kind === 'voice_account') {
+      const va = await this.store.col<{ _id: string; app_id: string; endpoint_id: string; tenant_id?: string | null }>('voice_accounts').findOne({ _id: t.voice_account_id }, { projection: { app_id: 1, endpoint_id: 1, tenant_id: 1 } });
+      if (!va || (allocApp !== null && va.app_id !== allocApp)) return null;
+      // Tenant isolation: a number allocated to one tenant never rings an account of another tenant of the same application.
+      if (allocTenant !== null && (va.tenant_id ?? null) !== allocTenant) return null;
+      endpointId = va.endpoint_id;
+    }
+    if (!endpointId) return null;
+    const ep = await this.store.col<{ _id: string; username: string; enabled: boolean; app_id?: string | null }>('sip_endpoints').findOne({ _id: endpointId, enabled: true }, { projection: { username: 1, enabled: 1, app_id: 1 } });
+    return ep && (ep.app_id ?? null) === allocApp ? { kind: 'endpoint', username: ep.username } : null;
+  }
+
+  /**
+   * Called by the call runtime before an inbound call is routed (controlled mode). Never throws: a failure means "continue" with the
+   * normal route, so a database hiccup does not turn into a refusal.
+   */
+  async admission(q: { trunk: string; exten: string | null }): Promise<DidAdmission> {
+    try {
+      const did = await this.resolveDid(q.trunk, q.exten ?? '');
+      if (!did) return { action: 'continue', did: null, afterSec: null };
+      const rt = (await this.routingMap()).get(did);
+      if (!rt) return { action: 'continue', did, afterSec: null };
+      if (this.closedNow(rt)) {
+        const ct = rt.schedule!.closed_target;
+        if (ct.kind === 'ivr') {
+          // decide() carries out a usable flow; an unusable one (gone, unpublished, archived, other owner) refuses the call instead of ringing the office.
+          const f = await this.store.col<{ _id: string; published_version: number | null; archived_at: Date | null }>('ivr_flows').findOne({ _id: ct.flow_id }, { projection: { published_version: 1, archived_at: 1 } });
+          if (f && !f.archived_at && f.published_version !== null && (await this.resolveTarget(ct, did))) return { action: 'continue', did, afterSec: null };
+          this.log('warn', `closed-hours flow of ${did} is not usable: refusing the call`);
+          return { action: 'reject', did };
+        }
+        const r = ct.kind === 'reject' ? ({ kind: 'reject' } as const) : await this.resolveTarget(ct, did);
+        if (r?.kind === 'endpoint') return { action: 'endpoint', did, username: r.username };
+        // Closed and the target is unusable (disabled or deleted): refuse rather than ring the office outside business hours.
+        if (r === null) this.log('warn', `closed-hours target of ${did} is not available: refusing the call`);
+        return { action: 'reject', did };
+      }
+      return { action: 'continue', did, afterSec: rt.fallback?.after_sec ?? null };
+    } catch (err) {
+      this.log('warn', `DID routing check failed, using the normal route: ${err instanceof Error ? err.message : String(err)}`);
+      return { action: 'continue', did: null, afterSec: null };
+    }
+  }
+
+  /** The fallback destination for a call whose primary destination was busy, did not answer or is offline; null = none configured. */
+  async fallback(q: { trunk: string; exten: string | null; reason: FallbackReason }): Promise<ResolvedTarget | null> {
+    try {
+      const did = await this.resolveDid(q.trunk, q.exten ?? '');
+      const fb = did ? (await this.routingMap()).get(did)?.fallback : null;
+      if (!fb) return null;
+      const t = q.reason === 'busy' ? fb.on_busy : q.reason === 'no_answer' ? fb.on_no_answer : fb.on_offline;
+      return t ? await this.resolveTarget(t, did!) : null;
+    } catch (err) {
+      this.log('warn', `DID fallback lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------------------ owner: schedule and fallback per number
+
+  private async appliedModeOwner(): Promise<'controlled' | 'direct'> {
+    return this.appliedMode();
+  }
+
+  /** Rows for the panel: every number that has a schedule or a fallback, with whether the installed dialplan evaluates them. */
+  async listRouting(): Promise<{
+    mode: 'controlled' | 'direct';
+    active: boolean;
+    inactiveReason: string | null;
+    items: { did: string; schedule: ReturnType<typeof scheduleView>; fallback: ReturnType<typeof fallbackView>; closedNow: boolean; updatedAt: string; updatedBy: string }[];
+  }> {
+    const [mode, rows] = await Promise.all([this.appliedModeOwner(), this.routingCol().find({}, { sort: { _id: 1 } }).toArray()]);
+    return {
+      mode,
+      active: mode === 'controlled',
+      inactiveReason: mode === 'controlled' ? null : 'The dialplan is in direct mode: calls go straight to the endpoint or trunk, so business hours and fallback are stored but not evaluated. Switch the call runtime to controlled mode and apply the configuration.',
+      items: rows.map((r) => ({ did: r._id, schedule: scheduleView(r), fallback: fallbackView(r), closedNow: this.closedNow(r), updatedAt: r.updated_at.toISOString(), updatedBy: r.updated_by })),
+    };
+  }
+
+  async getRouting(did: string) {
+    if (!E164_STRICT.test(did)) throw new VoiceError('validation_failed', 'the number must be in E.164 format');
+    const r = await this.routingCol().findOne({ _id: did });
+    return { did, schedule: r ? scheduleView(r) : null, fallback: r ? fallbackView(r) : null, closedNow: r ? this.closedNow(r) : false };
+  }
+
+  /** The target must exist, be usable and respect the application allocation of the number. */
+  private async checkOwnerTarget(did: string, t: DidTargetInput): Promise<void> {
+    if (t.kind === 'reject') return;
+    const alloc = await this.store.col<{ _id: string; app_id: string; tenant_id?: string | null }>('did_allocations').findOne({ _id: did });
+    if (t.kind === 'ivr') {
+      const f = await this.store.col<{ _id: string; app_id: string | null; published_version: number | null; archived_at: Date | null }>('ivr_flows').findOne({ _id: t.flowId });
+      if (!f) throw new VoiceError('not_found', 'flow not found');
+      if (f.archived_at || f.published_version === null) throw new VoiceError('flow_not_published', 'publish the flow before using it as a target');
+      if (alloc && f.app_id !== alloc.app_id) throw new VoiceError('target_not_allowed', 'the flow belongs to another application than this number');
+      return;
+    }
+    let endpointId = t.kind === 'endpoint' ? t.endpointId : null;
+    if (t.kind === 'voice_account') {
+      const va = await this.store.col<{ _id: string; app_id: string; endpoint_id: string }>('voice_accounts').findOne({ _id: t.voiceAccountId });
+      if (!va) throw new VoiceError('not_found', 'voice account not found');
+      if (alloc && va.app_id !== alloc.app_id) throw new VoiceError('target_not_allowed', 'the voice account belongs to another application than this number');
+      if (alloc?.tenant_id && (va as { tenant_id?: string | null }).tenant_id !== alloc.tenant_id) throw new VoiceError('target_not_allowed', 'the voice account belongs to another tenant than this number');
+      endpointId = va.endpoint_id;
+    }
+    const ep = await this.store.col<{ _id: string; enabled: boolean; app_id?: string | null }>('sip_endpoints').findOne({ _id: endpointId! });
+    if (!ep) throw new VoiceError('not_found', 'endpoint not found');
+    if (!ep.enabled) throw new VoiceError('target_not_allowed', 'the endpoint is disabled');
+    if ((ep.app_id ?? null) !== (alloc?.app_id ?? null)) throw new VoiceError('target_not_allowed', 'an endpoint may only be used for a number of the same application (or both unallocated)');
+  }
+
+  private async ownedDid(did: string): Promise<DidDoc> {
+    if (!E164_STRICT.test(did)) throw new VoiceError('validation_failed', 'the number must be in E.164 format');
+    const d = await this.store.col<DidDoc>('did_numbers').findOne({ _id: did });
+    if (!d) throw new VoiceError('not_found', 'number not found');
+    return d;
+  }
+
+  private async audited(action: string, did: string, actorId: string, meta: Meta, details: Record<string, unknown>) {
+    await this.audit.append({ actorType: 'owner', actorId, action, targetType: 'did', targetId: did, result: 'success', ip: meta.ip, requestId: meta.requestId, details });
+  }
+
+  async setSchedule(did: string, raw: unknown, actorId: string, meta: Meta = {}) {
+    await this.ownedDid(did);
+    const p = DidScheduleInput.safeParse(raw);
+    if (!p.success) throw new VoiceError('validation_failed', p.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    await this.checkOwnerTarget(did, p.data.closedTarget);
+    const schedule = { tz: p.data.tz, weekly: p.data.weekly, holidays: [...new Set(p.data.holidays)].sort(), closed_target: toStored(p.data.closedTarget) };
+    await this.routingCol().updateOne({ _id: did }, { $set: { schedule, updated_at: this.now(), updated_by: actorId }, $setOnInsert: { fallback: null } }, { upsert: true });
+    this.invalidate();
+    await this.audited('sip.did.schedule_set', did, actorId, meta, { tz: schedule.tz, windows: schedule.weekly.length, holidays: schedule.holidays.length, closedTarget: p.data.closedTarget.kind });
+    return this.getRouting(did);
+  }
+
+  async clearSchedule(did: string, actorId: string, meta: Meta = {}) {
+    await this.ownedDid(did);
+    const r = await this.routingCol().findOne({ _id: did });
+    if (!r?.schedule) throw new VoiceError('not_found', 'this number has no business hours');
+    await this.storeAfterClear(did, { ...r, schedule: null }, actorId);
+    await this.audited('sip.did.schedule_cleared', did, actorId, meta, {});
+    return this.getRouting(did);
+  }
+
+  async setFallback(did: string, raw: unknown, actorId: string, meta: Meta = {}) {
+    await this.ownedDid(did);
+    const p = DidFallbackInput.safeParse(raw);
+    if (!p.success) throw new VoiceError('validation_failed', p.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    for (const t of [p.data.onBusy, p.data.onNoAnswer, p.data.onOffline]) if (t) await this.checkOwnerTarget(did, t);
+    const fallback = {
+      after_sec: p.data.afterSec,
+      on_busy: p.data.onBusy ? toStored(p.data.onBusy) : null,
+      on_no_answer: p.data.onNoAnswer ? toStored(p.data.onNoAnswer) : null,
+      on_offline: p.data.onOffline ? toStored(p.data.onOffline) : null,
+    };
+    await this.routingCol().updateOne({ _id: did }, { $set: { fallback, updated_at: this.now(), updated_by: actorId }, $setOnInsert: { schedule: null } }, { upsert: true });
+    this.invalidate();
+    await this.audited('sip.did.fallback_set', did, actorId, meta, { afterSec: fallback.after_sec, onBusy: fallback.on_busy?.kind ?? null, onNoAnswer: fallback.on_no_answer?.kind ?? null, onOffline: fallback.on_offline?.kind ?? null });
+    return this.getRouting(did);
+  }
+
+  async clearFallback(did: string, actorId: string, meta: Meta = {}) {
+    await this.ownedDid(did);
+    const r = await this.routingCol().findOne({ _id: did });
+    if (!r?.fallback) throw new VoiceError('not_found', 'this number has no fallback');
+    await this.storeAfterClear(did, { ...r, fallback: null }, actorId);
+    await this.audited('sip.did.fallback_cleared', did, actorId, meta, {});
+    return this.getRouting(did);
+  }
+
+  /** Writes the document back, or removes it when neither part is left. */
+  private async storeAfterClear(did: string, next: DidRoutingDoc, actorId: string): Promise<void> {
+    if (!next.schedule && !next.fallback) await this.routingCol().deleteOne({ _id: did });
+    else await this.routingCol().updateOne({ _id: did }, { $set: { schedule: next.schedule, fallback: next.fallback, updated_at: this.now(), updated_by: actorId } });
+    this.invalidate();
+  }
+
+  /** Numbers whose rendered dialplan must reach the call runtime even without an endpoint (they have business hours). */
+  async scheduledDids(): Promise<Set<string>> {
+    return new Set((await this.routingCol().find({ schedule: { $ne: null } }, { projection: { _id: 1 } }).toArray()).map((r) => r._id));
   }
 
   // ------------------------------------------------------------------------ owner and application views
@@ -228,4 +469,12 @@ export class DidRoutesService {
     this.invalidate();
     await this.audit.append({ actorType: auditType(actor), actorId: actor.id, action: 'ivr.did_route.cleared', targetType: 'did', targetId: did, result: 'success', ip: meta.ip, requestId: meta.requestId, details: {} });
   }
+}
+
+function scheduleView(r: DidRoutingDoc) {
+  return r.schedule ? { tz: r.schedule.tz, weekly: r.schedule.weekly, holidays: r.schedule.holidays, closedTarget: fromStored(r.schedule.closed_target) } : null;
+}
+function fallbackView(r: DidRoutingDoc) {
+  const f = r.fallback;
+  return f ? { afterSec: f.after_sec, onBusy: f.on_busy ? fromStored(f.on_busy) : null, onNoAnswer: f.on_no_answer ? fromStored(f.on_no_answer) : null, onOffline: f.on_offline ? fromStored(f.on_offline) : null } : null;
 }

@@ -6,7 +6,7 @@ import type { EventBus } from '../apps/contracts';
 import type { Actor, AiAgentSpec, ModeHandler, PromptStore, TranslationSpec, VoiceHost, VoiceOrchestratorApi } from '../voice/contracts';
 
 export type AiCapability = 'realtime' | 'stt' | 'tts' | 'llm' | 'translate';
-export type ProviderKind = 'openai' | 'deepgram' | 'elevenlabs' | 'google_gemini' | 'google_translate';
+export type ProviderKind = 'openai' | 'deepgram' | 'elevenlabs' | 'google_gemini' | 'google_translate' | 'azure_openai' | 'google_cloud_speech';
 export interface TtsRequest { providerId: string; text: string; lang: string; voice?: string; model?: string; appId?: string | null }
 export interface Pcm16 { samples: Int16Array; sampleRate: number }
 
@@ -27,6 +27,10 @@ export interface AiModuleDeps {
   store: Store; vault: SecretVault; audit: AuditLog; now: () => Date;
   runtime: CallRuntime; voiceHost: VoiceHost; prompts: PromptStore; orchestrator: VoiceOrchestratorApi;
   bus: EventBus; options?: AiModuleOptions;
+  /** 32-byte data key for transcripts at rest, derived from the master keyring (ADR-113). */
+  transcriptKey: Buffer;
+  /** AI-06: records the separate original and translated tracks of a translated call (consent-gated inside). */
+  recordings?: { startTrack(sessionId: string, t: { channelId: string; role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null }): Promise<unknown | null>; stopTracks(sessionId: string): Promise<void> };
 }
 export interface AiModule {
   modes: { aiAgent: ModeHandler<AiAgentSpec>; translation: ModeHandler<TranslationSpec> };

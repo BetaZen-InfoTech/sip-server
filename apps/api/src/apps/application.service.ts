@@ -145,7 +145,18 @@ export class ApplicationService {
     const app = await this.get(id);
     const set: Partial<ApplicationDoc> = { updated_at: this.now() };
     if (input.name !== undefined) set.name = input.name.trim();
-    if (input.mapping !== undefined) set.mapping = parseMapping(app.kind, input.mapping);
+    if (input.mapping !== undefined) {
+      set.mapping = parseMapping(app.kind, input.mapping);
+      if (app.kind === 'waapi' || app.kind === 'meta_whatsapp') {
+        // Phase 11 (ADR-57): a mapping change must not leave an official Meta connection behind (QR switch, other number or WABA).
+        const old = app.mapping as Record<string, unknown>;
+        const nu = set.mapping as Record<string, unknown>;
+        if (['phoneNumberId', 'wabaId', 'connectionType'].some((k) => old[k] !== undefined && old[k] !== nu[k])) {
+          const n = await this.store.col<{ _id: string }>('meta_connections').countDocuments({ app_id: id });
+          if (n > 0) throw new AppError('invalid_state', 'this application has WhatsApp (Meta) connections: remove them before changing the phone number id, the WABA or the connection type');
+        }
+      }
+    }
     if (input.scopes !== undefined) set.scopes = [...new Set(input.scopes)];
     const unset = input.notes === null ? { notes: '' as const } : undefined;
     if (typeof input.notes === 'string') set.notes = input.notes;

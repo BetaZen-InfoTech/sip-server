@@ -124,10 +124,8 @@ describe('no secret value outlives its one-time response', () => {
     await h.ctx.ops.backups.setOwnerPassphrase(BACKUP_PASSPHRASE, 'owner-1', { ip: '127.0.0.1', requestId: 'leak' });
     add('backup.passphrase', BACKUP_PASSPHRASE);
     // a SIP trunk credential: registration trunks keep a password in the vault
-    await h.ctx.sip
-      .createTrunk({ name: 'leak-trunk', operator: 'jio', authMode: 'registration', host: '203.0.113.20', username: 'leakuser', password: 'Trunk-Password-Leak-1234', maxChannels: 2 } as never, 'owner-1')
-      .then(() => add('trunk.password', 'Trunk-Password-Leak-1234'))
-      .catch(() => undefined);
+    await h.ctx.sip.createTrunk({ name: 'leak-trunk', operator: 'jio', authMode: 'register', host: '203.0.113.20', username: 'leakuser', password: 'Trunk-Password-Leak-1234', maxChannels: 2 } as never, 'owner-1');
+    add('trunk.password', 'Trunk-Password-Leak-1234');
     // a failed owner login with a (wrong) password the attacker typed: it must not reach the audit log either
     const typed = 'typed-wrong-password-LEAK-77';
     await h.a().post(`${ADMIN_PREFIX}/auth/login`).send({ email: 'owner@example.com', password: typed }).expect(401);
@@ -143,7 +141,7 @@ describe('no secret value outlives its one-time response', () => {
 
   it('collected a meaningful set of secrets (the scan cannot pass vacuously)', () => {
     const labels = needles.map((n) => n.label);
-    for (const must of ['owner.password', 'owner.totpSecret', 'a.app.clientSecret', 'a.app.token', 'a.sip.password', 'a.webhook.signingSecret', 'ai.apiKey', 'backup.passphrase', 'sip.password.rotated', 'webhook.signingSecret.rotated', 'push.privateKey']) {
+    for (const must of ['owner.password', 'owner.totpSecret', 'a.app.clientSecret', 'a.app.token', 'a.sip.password', 'a.webhook.signingSecret', 'ai.apiKey', 'backup.passphrase', 'sip.password.rotated', 'webhook.signingSecret.rotated', 'push.privateKey', 'trunk.password']) {
       expect(labels).toContain(must);
     }
     expect(needles.length).toBeGreaterThan(30);

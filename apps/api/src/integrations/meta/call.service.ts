@@ -42,6 +42,10 @@ export interface MetaCallServiceDeps {
   optOut: () => OptOutChecker | undefined;
   now: () => Date;
   log: (level: 'warn' | 'error', msg: string) => void;
+  /** Owner policy of the application: enabled, allowOutbound, allowedPrefixes, tenant usable (fails closed). Absent in tests that do not wire tenancy. */
+  outboundAllowed?: (voiceAccountUsername: string, destination: string) => Promise<boolean>;
+  /** true when the tenant of an application is active and still in the mapping. */
+  tenantUsable?: (appId: string, tenantId: string) => Promise<boolean>;
 }
 
 const REQUEST_TTL_MS = 90_000;
@@ -89,6 +93,11 @@ export class MetaCallService implements MetaCallHooks {
     if (q.pnidHeader && q.pnidHeader !== c.phone_number_id) return refuse('the phone number id of the call does not match the connection');
     const wa = { connection_id: c._id, phone_number_id: c.phone_number_id, wacid: q.callId };
     ctx = { wa, owner: { appId: c.app_id, tenantId: c.tenant_id } };
+    if (q.callId) {
+      // One session per WhatsApp call: a repeated INVITE of the same call never rings a second agent.
+      const dup = await this.d.store.col<CallSessionDoc>('call_sessions').findOne({ 'wa.wacid': q.callId, 'wa.connection_id': c._id, ended_at: null, _id: { $ne: q.sessionId } }, { projection: { _id: 1 } });
+      if (dup) return refuse('this whatsapp call already has a session');
+    }
     const now = this.d.now();
     await this.links()
       .updateOne({ _id: q.callId ?? `sid:${q.sessionId}` }, { $set: { updated_at: now }, $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'user_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: now } }, { upsert: true })
@@ -96,6 +105,7 @@ export class MetaCallService implements MetaCallHooks {
     if (q.callId) await this.links().updateOne({ _id: q.callId }, { $set: { session_id: q.sessionId } }).catch(() => undefined);
     const tenant = c.tenant_id ? await this.d.store.col<TenantDoc>('tenants').findOne({ _id: c.tenant_id }) : null;
     if (c.tenant_id && (!tenant || tenant.status !== 'active')) return refuse('the tenant of this connection is disabled');
+    if (c.tenant_id && this.d.tenantUsable && !(await this.d.tenantUsable(c.app_id, c.tenant_id).catch(() => false))) return refuse('the tenant of this connection is not usable');
     const owner = { appId: c.app_id, tenantId: c.tenant_id, voiceAccountId: null as string | null, metadata: { channel: 'whatsapp', phoneNumberId: c.phone_number_id } as Record<string, string> };
     switch (c.route.kind) {
       case 'none':
@@ -109,6 +119,7 @@ export class MetaCallService implements MetaCallHooks {
         if (!va || !va.desired_enabled || va.disabled_by === 'owner' || (c.tenant_id && va.tenant_id !== c.tenant_id)) return refuse('the routed voice account is not available');
         const ep = await this.d.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: va.endpoint_id, enabled: true });
         if (!ep) return refuse('the routed voice account has no active endpoint', 1);
+        if (this.d.tenantUsable && !(await this.d.tenantUsable(c.app_id, va.tenant_id).catch(() => false))) return refuse('the tenant of the routed voice account is not usable');
         owner.voiceAccountId = va._id;
         owner.tenantId = va.tenant_id;
         return { ok: true, wa, owner, route: { kind: 'voice_account', endpointUsername: ep.username } };
@@ -120,6 +131,9 @@ export class MetaCallService implements MetaCallHooks {
     const refuse = (why: string, reason: 'rejected' | 'opt_out' | 'cps_limit' = 'rejected'): MetaOutboundPlan => ({ ok: false, reason, cause: 21, why });
     const req = await this.requests().findOne({ _id: q.sessionId });
     if (!req || req.state !== 'originating' || req.expires_at.getTime() < this.d.now().getTime()) return refuse('no matching whatsapp call request');
+    // Atomic claim: of two StasisStart events for one session only one may dial.
+    const claimed = await this.requests().findOneAndUpdate({ _id: q.sessionId, state: 'originating', expires_at: { $gte: this.d.now() } }, { $set: { state: 'linked' } });
+    if (!claimed) return refuse('the whatsapp call request was already claimed');
     const c = await this.d.connections.byIdOrNull(req.connection_id);
     if (!c || c.trunk_name !== q.trunk) return refuse('the call request does not belong to this trunk');
     if (digitsOf(req.destination) !== digitsOf(q.destination)) return refuse('the destination does not match the call request');
@@ -144,7 +158,7 @@ export class MetaCallService implements MetaCallHooks {
     }
     const ep = await this.d.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: req.endpoint_id, enabled: true });
     if (!ep) return refuse('the calling endpoint is not available');
-    await this.requests().updateOne({ _id: q.sessionId }, { $set: { state: 'linked' } });
+    if (this.d.outboundAllowed && !(await this.d.outboundAllowed(ep.username, `+${digitsOf(req.destination)}`).catch(() => false))) return refuse('the application policy does not allow this call');
     await this.links().updateOne({ _id: `sid:${q.sessionId}` }, { $set: { updated_at: this.d.now() }, $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'business_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: this.d.now() } }, { upsert: true });
     return {
       ok: true,
@@ -175,8 +189,8 @@ export class MetaCallService implements MetaCallHooks {
     const input = CreateWhatsAppCallInput.parse(raw);
     const c = await this.d.connections.getForApp(appId, input.connectionId, scope.tenantIds);
     if (c.state !== 'active') throw new MetaError(409, 'meta_not_ready', 'the WhatsApp connection is not active', { blockers: c.blockers });
-    if (c.calling_direction === 'inbound' || !c.outbound_enabled) throw new MetaError(403, 'business_initiated_unavailable', 'business-initiated calling is not enabled on this connection');
-    if (bicBlocked(c.business_number)) throw new MetaError(403, 'business_initiated_unavailable', 'business-initiated calling is not available for business numbers of this country (Meta)');
+    if (c.calling_direction === 'inbound' || !c.outbound_enabled) throw new MetaError(422, 'business_initiated_unavailable', 'business-initiated calling is not enabled on this connection');
+    if (bicBlocked(c.business_number)) throw new MetaError(422, 'business_initiated_unavailable', 'business-initiated calling is not available for business numbers of this country (Meta)');
     if (scope.voiceAccountId && scope.voiceAccountId !== input.voiceAccountId) throw new MetaError(404, 'not_found', 'voice account not found');
     const va = await this.d.store.col<VoiceAccountDoc>('voice_accounts').findOne({ _id: input.voiceAccountId, app_id: appId });
     if (!va || (c.tenant_id && va.tenant_id !== c.tenant_id)) throw new MetaError(404, 'not_found', 'voice account not found');
@@ -188,8 +202,9 @@ export class MetaCallService implements MetaCallHooks {
       const r = await oo.isOptedOut(input.to, 'automated', appId).catch(() => ({ optedOut: true }));
       if (r.optedOut) throw new MetaError(403, 'opted_out', 'the destination has opted out of calls');
     }
-    await this.d.permissions.gate(c, digitsOf(input.to));
+    if (this.d.outboundAllowed && !(await this.d.outboundAllowed(ep.username, `+${digitsOf(input.to)}`).catch(() => false))) throw new MetaError(409, 'outbound_blocked', 'the application policy does not allow this call');
     if (!this.cpsOk(c._id)) throw new MetaError(429, 'call_rate_limited', 'too many WhatsApp calls started at once on this connection');
+    await this.d.permissions.gate(c, digitsOf(input.to));
     const rt = this.d.runtime();
     if (!rt) throw new MetaError(503, 'runtime_unavailable', 'the call runtime is not available');
     const sid = randomUUID();
@@ -214,7 +229,11 @@ export class MetaCallService implements MetaCallHooks {
       await this.requests().updateOne({ _id: sid }, { $set: { state: 'refused', refusal: err instanceof CallError ? err.code : 'originate_failed' } });
       if (err instanceof CallError) {
         if (err.code === 'endpoint_offline') throw new MetaError(409, 'endpoint_offline', err.message);
-        throw new MetaError(err.code === 'not_found' ? 404 : 409, err.code === 'outbound_blocked' ? 'outbound_blocked' : 'runtime_unavailable', err.message);
+        if (err.code === 'fraud_blocked' || err.code === 'spend_cap_reached') throw new MetaError(403, err.code, err.message); // Phase 13 seam
+        if (err.code === 'outbound_blocked') throw new MetaError(409, 'outbound_blocked', err.message);
+        if (err.code === 'not_found') throw new MetaError(404, 'not_found', err.message);
+        if (err.code === 'validation_failed') throw new MetaError(422, 'validation_failed', err.message);
+        throw new MetaError(503, 'runtime_unavailable', err.message);
       }
       throw err;
     }
@@ -228,7 +247,7 @@ export class MetaCallService implements MetaCallHooks {
   async onWebhookCall(c: MetaConnectionDoc, raw: unknown): Promise<void> {
     if (typeof raw !== 'object' || raw === null) return;
     const call = raw as Record<string, unknown>;
-    const id = typeof call.id === 'string' && /^[A-Za-z0-9._=-]{6,200}$/.test(call.id) ? call.id : null;
+    const id = typeof call.id === 'string' && /^[\x21-\x7e]{6,200}$/.test(call.id) ? call.id : null;
     if (!id) return;
     const errors = Array.isArray(call.errors) ? (call.errors as Record<string, unknown>[]) : [];
     const code = typeof errors[0]?.code === 'number' ? (errors[0]!.code as number) : null;

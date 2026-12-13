@@ -220,7 +220,7 @@ export class WebAuthnService {
     if (!cd) throw invalid('clientData');
     if (cd.data.type !== 'webauthn.create') throw invalid('type');
     if (cd.data.origin !== origin || cd.data.crossOrigin) throw invalid('origin');
-    const row = await this.consumeChallenge(cd.data.challenge, { purpose: 'register', owner_id: session.ownerId });
+    const row = await this.consumeChallenge(cd.data.challenge, { purpose: 'register', owner_id: session.ownerId, session_id: session.sessionId });
     if (!row) throw fail('webauthn_challenge_expired', 'the registration challenge is expired or already used; start again', 409);
     const att = b64urlDecode(cred.response.attestationObject, 16_384);
     if (!att) throw invalid('attestation');

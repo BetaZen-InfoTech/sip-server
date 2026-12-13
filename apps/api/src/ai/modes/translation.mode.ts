@@ -50,6 +50,7 @@ interface Active {
   bridges: string[];
   moved: string[];
   recordingPaused: boolean;
+  tracks: boolean;
   finishing: boolean;
   endReason: string | null;
   error: string | null;
@@ -120,7 +121,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
       await this.sessions().insertOne({ _id: id, call_session_id: info.sessionId, translator_id: loaded.doc._id, version: versionNum, app_id: info.appId, tenant_id: info.tenantId, state: 'starting', party_leg_id: party.id, agent_leg_id: agent.id, languages: { agent: cfg.agentLanguage, party: partyLang, detected_confidence: null }, started_at: d.now(), metrics: {}, usage: {}, recording_paused: false, transcript_policy: live.store ? null : live.reason });
       a = {
         id, sid: info.sessionId, key: `tr-${id}`, agent: loaded, cfg, appId: info.appId, tenantId: info.tenantId, partyLeg: party.id, agentLeg: agent.id, res, sink: transcript ? new SegmentSink(d.transcripts, transcript, d.log) : new NullSegmentSink(), transcript, phase: 'setup',
-        pending: new Set(), aux: [], bridges: [], moved: [], recordingPaused: false, finishing: false, endReason: null, error: null, usage: {}, startedAt: d.now(), run, partyLang, detected: null, watchBudget: () => undefined,
+        pending: new Set(), aux: [], bridges: [], moved: [], recordingPaused: false, tracks: false, finishing: false, endReason: null, error: null, usage: {}, startedAt: d.now(), run, partyLang, detected: null, watchBudget: () => undefined,
       };
       const made = a;
       made.watchBudget = makeBudgetWatch(d, loaded.doc._id, info.appId, cfg.limits.daily, policy, () => void this.finish(made, { kind: 'hangup', reason: 'limit' }, 'budget'));
@@ -219,6 +220,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
         a.phase = 'active';
         await this.sessions().updateOne({ _id: a.id }, { $set: { state: 'active' } });
         this.d.media.startTranslation(a.key, a.run);
+        await this.startTracks(a);
       }
       return true;
     }
@@ -231,6 +233,28 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
       return true;
     }
     return false;
+  }
+
+  /**
+   * AI-06 (ADR-114): the main recording is paused while the two private bridges are in use, so the call's original and
+   * translated audio are recorded as four separate tracks instead, each its own recording row. The recording service
+   * decides (policy and the consent of the call's own recording); nothing is recorded when it declines.
+   */
+  private async startTracks(a: Active): Promise<void> {
+    const rec = this.d.recordings;
+    if (!rec || !a.recordingPaused || a.aux.length < 2) return;
+    const agentLang = a.cfg.agentLanguage;
+    const partyLang = a.partyLang;
+    const specs = [
+      { channelId: a.partyLeg, role: 'original', party: 'party', lang: partyLang },
+      { channelId: a.agentLeg, role: 'original', party: 'agent', lang: agentLang },
+      { channelId: a.aux[0]!, role: 'translated', party: 'party', lang: partyLang },
+      { channelId: a.aux[1]!, role: 'translated', party: 'agent', lang: agentLang },
+    ] as const;
+    for (const s of specs) {
+      const r = await rec.startTrack(a.sid, s).catch((e) => { this.d.log('warn', `track recording not started: ${String(e).slice(0, 100)}`); return null; });
+      if (r) a.tracks = true;
+    }
   }
 
   private onWorker(a: Active, m: WorkerToMain): void {
@@ -294,6 +318,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
     for (const leg of a.moved) await call.moveChannel(leg, 'main').catch(() => undefined);
     for (const c of a.aux) await call.removeAux(c).catch(() => undefined);
     for (const b of a.bridges) await call.destroyAuxBridge(b).catch(() => undefined);
+    if (a.tracks) await this.d.recordings?.stopTracks(a.sid).catch(() => undefined);
     if (a.recordingPaused) await call.resumeRecording('translation').catch(() => undefined);
     const ev = await this.finalize(a, a.endReason ?? (reason === 'call_ended' ? 'caller_hangup' : reason), stats);
     await call.logEvent('translation_ended', ev.ended);

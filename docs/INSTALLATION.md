@@ -1,11 +1,14 @@
 # Installation
 
-> **Installer v0.7.0** installs the infrastructure layer plus the controller application: Node.js runtime,
-> MongoDB (local) or a connection to your MongoDB (remote), owner admin API, public `/v1` API, the privileged
-> agent and the admin panel, which is served over HTTPS on the server IP (and on `sip-admin.<your-domain>`
-> once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)). Signed online distribution
-> (`curl … && gpgv … && sudo bash`) is not published yet (INS-11). Until then, copy the release bundle to the
-> server yourself and check its SHA-256.
+> **Installer** (`INSTALLER_VERSION` 0.7.0 in the file; the stage list below is the one on `main`, which also contains Phases 5, 11, 13 and 15).
+> It installs the infrastructure layer plus the controller application: Node.js runtime, MongoDB (local) or a connection to your
+> MongoDB (remote), owner admin API, public `/v1` API, the privileged agent and the admin panel, served over HTTPS on the server IP
+> (and on `sip-admin.<your-domain>` once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
+>
+> **The one-command online install is implemented but not published.** `scripts/bootstrap.sh`, `scripts/publish-release.sh` and the
+> installer's signature chain (section 2a) are tested with a throwaway key over `file://`. A real `https://INSTALLER_DOMAIN/...` needs
+> **your** release signing key and **your** HTTPS host; neither exists in this repository, so INS-11 stays BLOCKED until you publish a
+> release. Until then, copy the release bundle to the server yourself and check its SHA-256 (section 3).
 
 ## 1. Requirements
 
@@ -32,6 +35,31 @@ The bundle contains `install.sh` and `release/`: the prebuilt API (with its sche
 and `release/MANIFEST`, which lists the SHA-256 of every file. Preflight refuses a bundle whose files do not
 match the manifest. Production dependencies are installed on the server from the lockfile with
 `npm ci --omit=dev --ignore-scripts`.
+
+## 2a. One-command install from a published release (INS-11, ADR-94)
+
+The `https://INSTALLER_DOMAIN/...` address is a **placeholder**: you host the files yourself, on any static HTTPS host.
+
+On your workstation, once per release (the private key never leaves your machine; see [DEPLOYMENT.md](DEPLOYMENT.md)):
+
+```bash
+bash scripts/build-release.sh
+bash scripts/sign-release.sh dist-release/betazen-sip-<v>/release-manifest.json /secure/release-ed25519.pem
+bash scripts/publish-release.sh --dist dist-release --version <v> --pubkey release-signing.pub --out site/
+# upload site/ unchanged to https://INSTALLER_DOMAIN/PATH ; the command prints the bootstrap SHA-256 and the key fingerprint
+```
+
+On the new Ubuntu 24.04 server (root), the two values you check by hand are the bootstrap SHA-256 and the key fingerprint, both printed by `publish-release.sh` and kept by you outside the host:
+
+```bash
+curl -fsSLo bootstrap.sh https://INSTALLER_DOMAIN/PATH/bootstrap.sh
+echo 'BOOTSTRAP_SHA256  bootstrap.sh' | sha256sum -c -
+sudo bash bootstrap.sh --base https://INSTALLER_DOMAIN/PATH --version <v> --key-sha256 KEY_FINGERPRINT
+```
+
+`bootstrap.sh` downloads the public key and refuses it unless its SHA-256 equals the fingerprint you typed, verifies the Ed25519 signature of `<v>/release-manifest.json`, checks the tarball size and SHA-256 against that signed manifest, refuses archives with paths outside `betazen-sip-<v>/` or with links, extracts to `/root/betazen-sip-<v>`, pins the key, and runs `install.sh`. `install.sh` checks the chain again (manifest signature, `installerSha256`, `bundleManifestSha256`, then every file in `release/MANIFEST`). Options after `--` go to `install.sh`: `... --key-sha256 FPR -- --mongodb=remote --mongodb-uri-file=/root/mongo.uri`. A server that already pins a different key refuses the bootstrap. If the run stops, run `sudo bash /root/betazen-sip-<v>/install.sh` again (completed stages are skipped).
+
+Unattended installs: `sudo bash install.sh --config=/root/install.conf` (see section 11).
 
 ## 3. Run (VPS SSH shell, as root)
 
@@ -155,6 +183,8 @@ Extra installer option: `--rotate-turn-secret` makes a new TURN secret. Credenti
 
 Ports added in 0.7.0: **3478 udp+tcp** (TURN/STUN) and **5349 tcp** (TURN over TLS, only when configured). WebRTC signalling uses 443. The relay range (default 49152-49999) and ARI 8088 are never public. After an upgrade, open WebRTC & Devices in the panel and run the checks.
 
+The stages added since 0.7.0 (`s147_meta_tls`, `s152_sip_guard`, `s155_network`, `s155_setup_ops`, `s155_hardening`) are described in sections 10, 14 and 15.
+
 Managed config files start with `Managed by BetaZen SIP Controller`. Before a managed file is changed its
 previous version is copied to `/var/lib/betazen-sip/config-backups/<timestamp>/`. Files without the marker
 are never overwritten.
@@ -188,16 +218,16 @@ Secrets are generated on the server and are never printed or written to the inst
 2. SMTP details, so email OTP replaces the console code.
 3. Domain and DNS: in the panel, **Domains & SSL** lists the records to create, checks them and issues a
    Let's Encrypt certificate ([DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
-4. Management VPN, operator VPN, trunks: through the admin panel wizards in later releases.
+4. Management VPN, operator handoffs and trunks: Network & VPN, Hardware Connection Center and SIP in the panel; one runbook per carrier is in [runbooks/](runbooks/README.md).
 
-## Phase 10: IVR and AI media
+## 8a. IVR and AI media (Phase 10)
 
-- **Prompts directory**: `/var/lib/betazen-prompts` holds IVR prompt audio (content-addressed, never edited in place). It is **not yet included in encrypted backups** (0.7.0; planned for Phase 13): after a restore on a new server, upload or re-synthesize the prompts and publish the flows again. Do not put other files there.
+- **Prompts directory**: `/var/lib/betazen-prompts` holds IVR prompt audio (content-addressed, never edited in place). It is part of every encrypted backup since Phase 13 (a `prompts` component, ADR-64; see [BACKUP_RESTORE.md](BACKUP_RESTORE.md)). Do not put other files there.
 - **nginx limits** (admin and public snippets): JSON bodies to `/admin/v1/ivr` and `/admin/v1/ai` are limited to 256 kB; the prompt upload route `/admin/v1/voice-prompts/<id>/audio` accepts up to 8 MB (the application limit is 6 MB) with a 60 s body timeout; `/v1/ivr` and `/v1/ai` are limited to 256 kB.
 - **Firewall**: no new public port and no new rule. The AI media ports (default 40000-40999) are loopback only; check with `ss -lunp | grep 4[0-9][0-9][0-9][0-9]`. Calls to AI providers use the default outgoing rule (HTTPS and WebSocket to the fixed provider hosts).
 - **After installing or upgrading**: open AI providers in the panel and run the audio engine self-test. A numbered DID without an extension that you route to an IVR needs one SIP apply in controlled mode.
 
-## 9. Phase 12: upgrade, rollback, release key, backup tools
+## 9. Upgrade, rollback, release key, backup tools (Phase 12)
 
 New `install.sh` flags:
 
@@ -211,7 +241,7 @@ New stage `s150_ops` installs the `age` encryption tool and the MongoDB database
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for signing and hosting releases and [BACKUP_RESTORE.md](BACKUP_RESTORE.md) for backups.
 
-## 10. Phase 13: hardening stages (release 0.7.x)
+## 10. Hardening stages (Phase 13)
 
 Two stages run on every install and upgrade (they are in `ALWAYS_STAGES`) and are safe to repeat:
 
@@ -226,7 +256,33 @@ Also changed on upgrade: the nginx `/rtc/ws` snippet (ticket check, no query str
 
 **After the upgrade, as the owner:** approve the AI disclosure template, review SIP security (destinations, limits, bans), and run the checks in [TESTING.md](TESTING.md) (Phase 13 live checks). WebRTC clients must request a ticket before connecting; see [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md).
 
-## 11. Phase 15: uninstall
+## 11. Repair and unattended install (INS-08)
+
+| Flag | Meaning |
+|---|---|
+| `--repair` | run **every** stage again, ignoring the completed-stage markers, then the health checks. Existing secrets (master key, database and Redis passwords, ARI password, WireGuard key), all data and the Asterisk build (skipped when the pinned version is installed) are kept. Needs an existing installation; cannot be combined with `--upgrade`, `--rollback`, `--uninstall`. With `--dry-run` it lists what would run |
+| `--allow-call-drop` | with `--repair` only: go on although Asterisk reports active calls (or the count cannot be read). Without it `--repair` refuses, because it restarts Asterisk, MongoDB, Redis and fail2ban |
+| `--config=FILE` | read documented options from FILE (below). Options typed on the command line win |
+
+`--config` file rules: a regular file, **owned by root, mode 0600 (or 0400), not a symbolic link**; one `KEY=VALUE` per line, `#` comments, no quotes, spaces, `$`, backslash or backticks in values; a key may appear once. Anything else, including an unknown key, stops the installer with exit code 64 before any change.
+
+| Key | Same as | Value |
+|---|---|---|
+| `MONGODB` | `--mongodb=` | `local` or `remote` |
+| `MONGODB_URI_FILE` | `--mongodb-uri-file=` | path of a root-owned 0600 file whose first line is the URI (the URI itself is never in the config file) |
+| `DOMAIN` | `--domain=` | base DNS name |
+| `ACME_EMAIL` | `--acme-email=` | address for Let's Encrypt |
+| `RELEASE_KEY` | `--release-key=` | path of the Ed25519 public key to pin; the installation then continues |
+
+Flag parsing is covered by `bash scripts/test-installer-flags.sh` (no root needed, changes nothing).
+
+`--repair` does not run `apt-get upgrade` (missing packages are still installed), does not rebuild Asterisk when the pinned version is installed, and never regenerates a secret. `RELEASE_KEY` in a config file pins the key only on a real first install and never replaces a different pinned key; to rotate the key use the console flag `--release-key=FILE`. The config file and the key file are checked by path (root-owned, not a symlink, mode 0600 or 0400, or 0644 for a public key); keep their directory root-only. A live `--repair` run on a server has not been done (BLOCKED on a clean Ubuntu 24.04 server, see [DEPLOYMENT.md](DEPLOYMENT.md) section 10).
+
+## 12. Asterisk base files (CFG-01)
+
+Besides the files listed earlier, the installer now writes minimal managed `confbridge.conf`, `queues.conf`, `features.conf` and `voicemail.conf` (the Asterisk build creates none of them). They are drift-tracked baseline files in the Configuration Center. CEL stays off; see ADR-91 and ADR-92 in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## 13. Uninstall (Phase 15)
 
 Uninstall is available only on the server console (Where: VPS SSH (root)); the panel shows the plan on **Server > Uninstall** but cannot start it.
 
@@ -236,12 +292,35 @@ Uninstall is available only on the server console (Where: VPS SSH (root)); the p
 | `--dry-run` | with `--uninstall`: print the plan and change nothing |
 | `--purge-data` | also delete the controller database files (local MongoDB only), recordings, backups and keys; needs a second typed phrase `DELETE ALL DATA <hostname>` and a backup less than 24 hours old |
 
-Removed: the controller, agent, backup and drift services, the sudoers rule for the agent, the helper, BetaZen nginx sites (only files carrying the managed marker, with `nginx -t` before reload), firewall rules tagged by the controller (never SSH, 80 or 443), the coturn configuration, the fail2ban jail, logrotate and journald drop-ins, and `/opt/betazen-sip`. Asterisk is stopped and disabled; its binaries stay.
+Removed: the controller, agent, backup and drift services, the helper, the BetaZen default nginx site (only files carrying the managed marker, with `nginx -t` before reload), the logrotate and journald drop-ins, and `/opt/betazen-sip`. Kept (remove by hand if wanted): firewall rules, the fail2ban jail, coturn and Asterisk configuration, other nginx snippets, the agent sudoers entry and the `betazen-sip` command; Asterisk and the other services are not stopped.
 
 Kept by default: MongoDB data (the local database is stopped, remote databases are never touched), `/etc/betazen-sip` (the master key is needed to read data and backups), `/var/lib/betazen-sip`, backups, recordings, logs, WireGuard and the SSH hardening file (removing it could turn password login back on).
 
 The installer also gains the stage `s155_setup_ops`: log rotation, a journald size cap, the hourly drift timer and the managed-file baselines. See [runbook: uninstall](runbooks/uninstall.md).
 
-## 12. Phase 5: network stage
+## 14. Network stage (Phase 5)
 
 New always-run stage `s155_network` (after `s150_ops`): installs `wireguard-tools` if missing, creates `/etc/wireguard` and `/etc/wireguard/bz-keys` (mode 0700) and the network state and status directories, and reports active `wg-quick@wg-bz*` units. It never writes `wg-bz*.conf`, never changes sysctl or forwarding, and never overwrites an existing admin-access snippet. VPN and firewall changes are made from the panel (see [VPN_SETUP.md](VPN_SETUP.md) and [NETWORK_CONFIGURATION.md](NETWORK_CONFIGURATION.md)).
+
+## 15. Upgrading an existing 0.7.0 installation (what really happens)
+
+Run the new bundle the same way as a first install (section 3) or use the Update Center (signed release, [DEPLOYMENT.md](DEPLOYMENT.md)); both end in `install.sh --upgrade`. Completed one-time stages are skipped; the **always** stages run again and are idempotent. Your database, owner account, vault, recordings, prompts and settings stay. Back up first (Backups) and keep the provider console open.
+
+The always-stages, in order: `s110_app_release s115_agent s116_asterisk_generated s117_call_runtime s118_webrtc s118_voice_media s120_tls_selfsigned s130_admin_site s140_domain_tls s145_turn_tls s147_meta_tls s150_ops s152_sip_guard s155_network s155_setup_ops s155_hardening`.
+
+| Stage | What it does on an upgrade from 0.7.0 | What you do afterwards |
+|---|---|---|
+| `s110_app_release` | New immutable release, production dependencies, **database migrations 0010 to 0016** (Meta and applications, hardening, network and hardware, setup and operations, DID routing, transcript encryption, IVR nodes), atomic switch, restart. No data is rewritten or dropped (0011 seeds new settings; 0015 only widens validators and the service converts old transcripts row by row at start) | Check the Update Center or `betazen-sip status`. After migration 0011 a code-only rollback is refused; the Update Center then offers restore |
+| `s147_meta_tls` | Only re-installs an existing WhatsApp (sip-meta) certificate for Asterisk when the host is enabled and covered; it never requests a certificate | Issue the sip-meta certificate in the panel (WhatsApp calling, TLS) when you use WhatsApp calling |
+| `s150_ops` | `age`, MongoDB tools, ops directories, the backup hold directory, the (disabled) backup timer | Configure backups (Backups page) |
+| `s152_sip_guard` | Checks nginx has `ngx_http_auth_request_module` (stops with a clear message if not); creates `/var/log/asterisk/security.log`; writes the fail2ban jail `betazen-asterisk` only if absent, and **disabled** on an existing server; WebSocket ticket listener 127.0.0.1:3002 (loopback only) | Review SIP security > Bans and the ignore list, then enable the jail. Update WebRTC clients to request a ticket; the ticket mode starts in monitor for 7 days on an upgrade |
+| `s155_network` | `wireguard-tools`, `jq`, `/etc/wireguard/bz-keys` (0700), state directories, and `betazen-net-recover.service` (rolls back an unconfirmed network change after a reboot). Never writes `wg-bz*.conf`, sysctl, forwarding, netplan or the default route | Use Network Planner, VPN Manager, Firewall as needed; nothing changes by itself |
+| `s155_setup_ops` | logrotate for the BetaZen logs, journald limits (an existing retention is not shortened), the hourly drift timer, and the managed-file baselines (existing baselines are never replaced) | Open Configuration Center and Diagnostics; run the setup wizard probes |
+| `s155_hardening` | systemd hardening drop-ins for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod`; a drop-in that stops a service from starting is removed again with a warning. Asterisk with active calls is not restarted by the stage | Check the warnings in `install.log`; restart Asterisk in a quiet hour so its drop-in takes effect |
+| `s130_admin_site`, `s118_webrtc` | nginx snippets updated: the `/rtc/ws` ticket check (no query string in the access log, `proxy_bind 127.0.0.2`), body limits for the new import and upload routes | none |
+| `s115_agent` | The agent unit no longer sets `ProtectHome` (the helper manages `authorized_keys` of server users) and the helper has the new operations (network, SSH, secret rotation, config validation) | none |
+| `s117_call_runtime` | Also writes the minimal managed `confbridge.conf`, `queues.conf`, `features.conf`, `voicemail.conf` (only if absent or managed) | none |
+
+Behaviour that is deliberately **off or in monitor mode** on an upgrade, so existing traffic keeps working: the WebSocket ticket (monitor, 7 days), the fail2ban SIP jail (disabled), endpoint limits (loose: 100 calls per second and 1000 concurrent until you set them), AI disclosure templates (not required for existing application agents), the IVR external-number prefixes (merged into the fraud allow list). No new public port is opened by an upgrade; 3002 is loopback only.
+
+An upgrade does not enable anything that costs money or calls out: AI stays off, the Meta, DNS provider and SMTP settings are yours to enter. Live checks of every stage are listed in [TESTING.md](TESTING.md); none has been run on a real server for this release.

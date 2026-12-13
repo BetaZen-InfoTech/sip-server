@@ -82,6 +82,8 @@ export function assertSafeUrl(raw: string): URL {
 export interface SafePostOptions {
   headers: Record<string, string>;
   timeoutMs?: number;
+  /** Hard limit on the whole exchange (timeoutMs only fires when the socket is idle). Unset = no total limit (webhook behaviour). */
+  totalTimeoutMs?: number;
   /** Tests only: allow loopback targets and accept this CA. */
   testing?: { allowPrivate: boolean; ca?: string; lookup?: LookupFunction };
 }
@@ -138,6 +140,7 @@ export function safePost(rawUrl: string, body: string, opts: SafePostOptions): P
   }
   const allowPrivate = opts.testing?.allowPrivate === true;
   let blockedReason: string | null = null;
+  let totalExpired = false;
 
   const lookup: LookupFunction = (hostname, options, callback) => {
     resolveAll(hostname, opts.testing?.lookup, (err, list) => {
@@ -177,6 +180,7 @@ export function safePost(rawUrl: string, body: string, opts: SafePostOptions): P
           if (size > 65536) res.destroy();
         });
         const finish = () => {
+          if (totalExpired) return resolve(done({ ok: false, status: null, snippet: '', error: 'ETIMEDOUT: total time limit reached' }));
           const status = res.statusCode ?? 0;
           const snippet = Buffer.concat(chunks).toString('utf8').slice(0, 512).replace(/[^\x20-\x7e\n\t]/g, '?');
           resolve(
@@ -195,6 +199,14 @@ export function safePost(rawUrl: string, body: string, opts: SafePostOptions): P
       },
     );
     req.on('timeout', () => req.destroy(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })));
+    if (opts.totalTimeoutMs && opts.totalTimeoutMs > 0) {
+      const total = setTimeout(() => {
+        totalExpired = true;
+        req.destroy(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }));
+      }, opts.totalTimeoutMs);
+      total.unref();
+      req.on('close', () => clearTimeout(total));
+    }
     req.on('error', (err: NodeJS.ErrnoException) => {
       if (blockedReason) return resolve(done({ ok: false, status: null, snippet: '', blocked: true, error: blockedReason }));
       resolve(done({ ok: false, status: null, snippet: '', error: err.code === 'ETIMEDOUT' ? 'timed out after 10 s' : `${err.code ?? 'error'}: ${err.message}` }));

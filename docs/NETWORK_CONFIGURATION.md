@@ -53,6 +53,13 @@ Every firewall, WireGuard or admin-access change goes through the same pipeline:
 
 For the admin access restriction, confirmation must come from an address inside the new allow list.
 
+Additional protections of the staged pipeline:
+
+* **Through the VPN.** When you work through the management tunnel, the address the server sees is your tunnel address. The server then also protects the public address your tunnel comes from: a deny rule or an allowed network that contains it is refused. A VPN change that removes or disables the peer you are connected through, or that no longer routes your tunnel address, is refused with a rollback window of 0 and needs a window of at least 60 seconds, so a lock-out is undone automatically.
+* **Existing routes.** A WireGuard allowed network that equals a route this server already has outside WireGuard (static routes, connected networks, the default route) is refused in the preview and again by the helper, because the VPN route would replace it.
+* **Reboot.** The rollback timer is a transient systemd timer that does not survive a reboot. The installer therefore enables `betazen-net-recover.service`, which runs at boot only while a pending change exists: an expired change is rolled back, an unexpired one gets its timer re-armed for the remaining time (`bz-helper net-recover`).
+* **Other firewall pages.** The SIP, WhatsApp (Meta) and TURN pages edit the same ufw files. While a firewall or WireGuard change awaits confirmation they are refused with a message (confirm or roll back first), because the rollback restores the ufw rule files and would otherwise undo their change silently. An expired pending change is rolled back before they continue. Admin-access changes do not block them.
+
 ## Firewall page
 
 * Current ufw rules are shown grouped by owner: yours, VPN, SIP, WebRTC/TURN, installer.

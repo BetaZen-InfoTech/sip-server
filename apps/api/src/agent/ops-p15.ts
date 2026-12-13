@@ -30,7 +30,7 @@ export const UNIT_ACTIONS: Record<AllowedUnit, readonly ServiceAction[]> = {
   'systemd-timesyncd': ['restart'],
 };
 
-export type ConfigSetId = 'asterisk.generated' | 'asterisk.base' | 'nginx' | 'webrtc.turn' | 'ssh' | 'system';
+export type ConfigSetId = 'asterisk.generated' | 'asterisk.base' | 'nginx' | 'webrtc.turn' | 'ssh' | 'system' | 'network.vpn' | 'network.firewall';
 export interface ManagedFileDef {
   id: string;
   path: string;
@@ -62,6 +62,10 @@ export const MANAGED_FILES: readonly ManagedFileDef[] = [
   f('asterisk.cdr_custom', '/etc/asterisk/cdr_custom.conf', 'asterisk.base', 'baseline', 'asterisk'),
   f('asterisk.cel', '/etc/asterisk/cel.conf', 'asterisk.base', 'baseline', 'asterisk'),
   f('asterisk.musiconhold', '/etc/asterisk/musiconhold.conf', 'asterisk.base', 'baseline', 'asterisk'),
+  f('asterisk.confbridge', '/etc/asterisk/confbridge.conf', 'asterisk.base', 'baseline', 'asterisk'),
+  f('asterisk.queues', '/etc/asterisk/queues.conf', 'asterisk.base', 'baseline', 'asterisk'),
+  f('asterisk.features', '/etc/asterisk/features.conf', 'asterisk.base', 'baseline', 'asterisk'),
+  f('asterisk.voicemail', '/etc/asterisk/voicemail.conf', 'asterisk.base', 'baseline', 'asterisk'),
   f('nginx.default_site', '/etc/nginx/sites-available/betazen-default', 'nginx', 'baseline', 'nginx'),
   f('nginx.domains_site', '/etc/nginx/sites-available/betazen-domains', 'nginx', 'baseline', 'nginx'),
   f('nginx.hardening', '/etc/nginx/conf.d/betazen-hardening.conf', 'nginx', 'baseline', 'nginx'),
@@ -82,10 +86,18 @@ export const MANAGED_FILES: readonly ManagedFileDef[] = [
   f('systemd.drift_timer', '/etc/systemd/system/betazen-drift.timer', 'system', 'baseline', 'systemd'),
   f('fail2ban.jail', '/etc/fail2ban/jail.d/betazen.conf', 'system', 'baseline', 'fail2ban'),
   f('logrotate.betazen', '/etc/logrotate.d/betazen-sip', 'system', 'baseline', 'logrotate'),
-  f('journald.betazen', '/etc/systemd/journald.conf.d/betazen.conf', 'system', 'baseline', 'systemd'),
+  f('logrotate.cdr', '/etc/logrotate.d/betazen-cdr', 'system', 'baseline', 'logrotate'),
+  f('journald.betazen', '/etc/systemd/journald.conf.d/90-betazen.conf', 'system', 'baseline', 'systemd'),
   f('mongod.conf', '/etc/mongod.conf', 'system', 'installer', 'none'),
   f('cli.wrapper', '/usr/local/sbin/betazen-sip', 'system', 'installer', 'none'),
   f('helper', '/usr/lib/betazen-sip/helpers/bz-helper', 'system', 'installer', 'none'),
+  // Phase 5 (network, VPN, firewall): changed only by the network pages, never restored from a baseline copy.
+  f('wg.bzmgmt', '/etc/wireguard/wg-bzmgmt.conf', 'network.vpn', 'installer', 'none', true),
+  f('wg.bzoffice', '/etc/wireguard/wg-bzoffice.conf', 'network.vpn', 'installer', 'none', true),
+  f('asterisk.wg_dropin', '/etc/systemd/system/asterisk.service.d/betazen-wg.conf', 'network.vpn', 'installer', 'systemd'),
+  f('nginx.admin_access', '/etc/nginx/snippets/betazen-admin-access.conf', 'network.firewall', 'installer', 'nginx'),
+  f('ufw.user_rules', '/etc/ufw/user.rules', 'network.firewall', 'installer', 'none'),
+  f('ufw.user6_rules', '/etc/ufw/user6.rules', 'network.firewall', 'installer', 'none'),
 ];
 export type ManagedFileId = string;
 export const MANAGED_FILE_IDS = MANAGED_FILES.map((m) => m.id) as [string, ...string[]];

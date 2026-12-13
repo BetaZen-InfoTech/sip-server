@@ -118,6 +118,8 @@ export interface RecordingView {
   startedBy: 'policy' | 'owner';
   error: string | null;
   deletedAt: string | null;
+  /** AI-06: set on the separate original and translated audio tracks of a translated call. */
+  track?: { role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null };
 }
 export interface CdrView {
   id: string;
@@ -289,6 +291,20 @@ export interface RecordingDoc {
   error: string | null;
   deleted_at: Date | null;
   delete_reason: string | null;
+  /** AI-01: a voicemail left in an IVR voicemail node (absent on every other recording). */
+  kind?: 'voicemail' | 'track';
+  voicemail?: { flow_id: string; node: string };
+  /** AI-06: one audio track of a translated call (a channel recorded on its own, never the mixed bridge). */
+  track?: RecordingTrack;
+}
+
+export interface RecordingTrack {
+  /** `original`: what the person said. `translated`: what the translator produced for the other side. */
+  role: 'original' | 'translated';
+  /** Which side the audio belongs to (`translated`: the side that hears it). */
+  party: 'party' | 'agent';
+  lang: string | null;
+  channel_id: string;
 }
 
 export interface CdrDoc {
@@ -472,6 +488,7 @@ export function recordingView(r: RecordingDoc): RecordingView {
     startedBy: r.started_by,
     error: r.error,
     deletedAt: iso(r.deleted_at),
+    ...(r.track ? { track: { role: r.track.role, party: r.track.party, lang: r.track.lang } } : {}),
   };
 }
 

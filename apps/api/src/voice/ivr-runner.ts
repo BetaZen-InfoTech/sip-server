@@ -15,6 +15,10 @@ export interface RunnerHooks {
   /** Throws when the AI mode refuses to start; the runner then continues at the node's onFailure. */
   startAi(call: ManagedCall, agentId: string, lang: string): Promise<void>;
   startTranslation(call: ManagedCall, translatorId: string, agentLegId: string): Promise<void>;
+  /** Calls the application's tool endpoint. Never throws: a failure is `{ ok: false }`. */
+  apiTool(call: ManagedCall, req: { flowId: string; node: string; endpointId: string; tool: string; params: Record<string, string>; outputs: string[]; timeoutSec: number; lang: string }): Promise<{ ok: boolean; vars?: Record<string, string> }>;
+  /** Stores a call-back request for the caller's own number. False = it could not be stored. */
+  callback(call: ManagedCall, req: { flowId: string; node: string; delayMinutes: number }): Promise<boolean>;
   ended(outcome: IvrOutcome): void;
   log(level: 'warn' | 'error', msg: string): void;
 }
@@ -28,6 +32,11 @@ export class IvrRunner {
   private readonly env: EngineEnv;
   private current: { engineId: number; queue: string[]; playbackId: string | null } | null = null;
   private dialLeg: string | null = null;
+  /** Legs of a conference or queue node that have not answered or failed yet. */
+  private groupLegs = new Set<string>();
+  private groupMode: 'all' | 'first' = 'all';
+  /** Legs of a queue that lost the race; one that answers anyway is hung up. */
+  private readonly losers = new Set<string>();
   private lastAnsweredLeg: string | null = null;
   private logged = 0;
   private pending: { node: string; type: string; at: Date }[] = [];
@@ -95,6 +104,10 @@ export class IvrRunner {
   }
 
   async onEvent(call: ManagedCall, ev: VoiceEvent): Promise<boolean> {
+    if (ev.type === 'leg_answered' && this.losers.delete(ev.legId)) {
+      await call.hangupLeg(ev.legId, 16).catch(() => undefined);
+      return true;
+    }
     if (this.done) return false;
     switch (ev.type) {
       case 'dtmf':
@@ -119,6 +132,7 @@ export class IvrRunner {
         return true;
       }
       case 'leg_answered':
+        if (this.groupLegs.has(ev.legId)) return this.groupAnswered(call, ev.legId);
         if (ev.legId !== this.dialLeg) return false;
         this.lastAnsweredLeg = ev.legId;
         this.dialLeg = null;
@@ -126,6 +140,10 @@ export class IvrRunner {
         return true;
       case 'leg_failed':
       case 'leg_gone':
+        if (this.groupLegs.delete(ev.legId)) {
+          if (this.groupLegs.size === 0 && this.state.phase === 'dial') await this.feed(call, { t: 'dial', result: 'failed' });
+          return true;
+        }
         if (ev.legId !== this.dialLeg) return false;
         this.dialLeg = null;
         await this.feed(call, { t: 'dial', result: 'failed' });
@@ -133,6 +151,23 @@ export class IvrRunner {
       default:
         return false;
     }
+  }
+
+  private async groupAnswered(call: ManagedCall, legId: string): Promise<boolean> {
+    this.lastAnsweredLeg = legId;
+    this.groupLegs.delete(legId);
+    if (this.groupMode === 'first') {
+      for (const other of this.groupLegs) {
+        this.losers.add(other);
+        await call.cancelLeg(other).catch(() => undefined);
+      }
+      this.groupLegs.clear();
+    } else {
+      // A conference keeps ringing the others: whoever answers later joins the same bridge on its own.
+      this.groupLegs.clear();
+    }
+    await this.feed(call, { t: 'dial', result: 'answered' });
+    return true;
   }
 
   /** The AI mode ended (see the orchestrator): continue the flow. */
@@ -190,6 +225,14 @@ export class IvrRunner {
         return { t: 'playback', id: a.id, ok: false };
       case 'dial':
         return { t: 'dial', result: 'failed' };
+      case 'dialGroup':
+        return { t: 'dial', result: 'failed' };
+      case 'apiTool':
+      case 'callback':
+      case 'voicemailStop':
+        return { t: 'task', id: a.id, ok: false };
+      case 'voicemailStart':
+        return { t: 'task', id: 0, ok: false };
       case 'startAi':
       case 'startTranslation':
         return { t: 'mode', outcome: 'failed' };
@@ -224,6 +267,32 @@ export class IvrRunner {
         this.dialLeg = await call.dial(a.target as DialTarget, { timeoutSec: a.timeoutSec, autoJoin: true });
         return null;
       }
+      case 'dialGroup': {
+        this.groupMode = a.mode;
+        this.groupLegs = new Set();
+        for (const t of a.targets) {
+          try {
+            this.groupLegs.add(await call.dial(t as DialTarget, { timeoutSec: a.timeoutSec, autoJoin: true }));
+          } catch (err) {
+            this.hooks.log('warn', `ivr group dial refused on ${this.sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        return this.groupLegs.size ? null : { t: 'dial', result: 'failed' };
+      }
+      case 'apiTool': {
+        const r = await this.hooks.apiTool(call, { flowId: this.flowId, node: a.node, endpointId: a.endpointId, tool: a.tool, params: a.params, outputs: a.outputs, timeoutSec: a.timeoutSec, lang: this.state.lang });
+        return { t: 'task', id: a.id, ok: r.ok, ...(r.vars ? { vars: r.vars } : {}) };
+      }
+      case 'callback':
+        return { t: 'task', id: a.id, ok: await this.hooks.callback(call, { flowId: this.flowId, node: this.lastNode, delayMinutes: a.delayMinutes }) };
+      case 'voicemailStart':
+        if (!call.voicemailStart) throw new Error('voicemail is not available in this runtime');
+        await call.voicemailStart({ maxSec: a.maxSec, flowId: this.flowId, node: this.lastNode });
+        return null;
+      case 'voicemailStop':
+        if (!call.voicemailStop) throw new Error('voicemail is not available in this runtime');
+        await call.voicemailStop();
+        return { t: 'task', id: a.id, ok: true };
       case 'startAi':
         await this.hooks.startAi(call, a.agentId, a.lang);
         return null;

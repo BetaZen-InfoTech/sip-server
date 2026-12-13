@@ -208,11 +208,11 @@ Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md]
 - **Token binding**: tokens can be bound to an agency, tenant (workstation) or voice account; the binding is re-validated against the live mapping on every request; a rule table covers every route and bound tokens are refused on unknown routes; denials are audited (throttled); the event stream is filtered.
 - **QR WhatsApp sessions** have no calling capability and no unofficial protocol code; Meta routes refuse them explicitly.
 - **Privacy**: WhatsApp user numbers are stored only in permission records, requests and call sessions; the owner can delete a permission record; the request audit entry masks the number; deleting a connection deletes its permission data.
-- **Status**: IMPLEMENTED with automated tests written; not VERIFIED (no live Meta account). The security review of this phase is part of the integration run.
+- **Status**: IMPLEMENTED with automated tests written; not VERIFIED (no live Meta account). Two review rounds were done on this phase; no external review.
 
 ## 8p. Network, VPN, firewall, MikroTik and downloads (Phase 5)
 
-Status: IMPLEMENTED. Tests are written and not yet run together; nothing here is VERIFIED until the live checks in [TESTING.md](TESTING.md) pass. ADR-67 to ADR-74.
+Status: IMPLEMENTED. Targeted specs passed (see "Reported targeted runs" in [TESTING.md](TESTING.md)); nothing here is VERIFIED until the live checks in [TESTING.md](TESTING.md) pass. ADR-67 to ADR-74.
 
 1. **No new root capability without a fixed helper operation.** The API sends typed JSON specs. They are validated three times: API (zod), agent (zod plus a SHA-256 digest that is in the audited job parameters) and helper (jq and regular expressions). No configuration text from the API reaches root except that canonical spec.
 2. **Lock-out prevention.** Before and after every change the helper compares the default route, the SSH listeners and the SSH firewall rules. Deny rules and WireGuard allowed addresses can never cover an SSH client, the requesting address or the gateway. Restricting admin access requires the requester inside the new list, and confirmation must come from an admitted address. The rollback timer runs in systemd on the server and works without the API.
@@ -300,7 +300,7 @@ Status: IMPLEMENTED; tests written (`test/apps/app-suspension.spec.ts`, `test/se
 
 ## 13. Backups and AI hardening (Phase 13: SEC-27, SEC-28, ADR-64, ADR-65)
 
-Status: IMPLEMENTED; tests written (see the Builder B list in [TESTING.md](TESTING.md)); live checks 9 and the AI items need provider keys and storage.
+Status: IMPLEMENTED; targeted specs passed (see [TESTING.md](TESTING.md)); live checks 9 and the AI items need provider keys and storage.
 
 - **Backup authenticity.** The sidecar carries an HMAC (key derived from the master keyring) over its fields. Import and restore verify it; an archive that does not verify (for example one brought from another server during disaster recovery) needs an explicit, step-up-protected decision with a typed phrase. A fetched sidecar with a changed `sha256` is refused.
 - **Holds.** A backup that is not yet off-site is held: prune skips it and deletion needs `force`. Release the hold after downloading, or by entering off-site storage.
@@ -319,7 +319,7 @@ Status: IMPLEMENTED in `install.sh` stage `s155_hardening` and the nginx common 
 
 ## 15. Security test suite, npm audit and residual risks (Phase 13: SEC-19, SEC-30, ADR-66)
 
-Status: IMPLEMENTED; **TESTED only when the integration run passes** (see [TESTING.md](TESTING.md) for the recorded runs). Nothing here is VERIFIED.
+Status: IMPLEMENTED; **TESTED only when a recorded full run passes** (see [TESTING.md](TESTING.md), section Recorded runs, which is pending). Nothing here is VERIFIED.
 
 | What | Where | What it proves |
 |---|---|---|

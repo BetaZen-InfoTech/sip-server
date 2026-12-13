@@ -31,6 +31,7 @@ import {
   type CallSessionDoc,
   type CallState,
   type EndReason,
+  type RecordingDoc,
   type RuntimeStatusView,
   type UncontrolledChannelView,
   sessionView,
@@ -44,6 +45,7 @@ import type { DidDoc, EndpointDoc, TrunkDoc } from './sip.service';
 import { E164_RE, formatNumber } from './sip-model';
 // Phase 10
 import type { SupervisionCallInfo, SupervisionHandle, SupervisionHook } from './supervision-contracts';
+import { fallbackReasonOf, type DidPolicy, type ResolvedTarget } from '../voice/did-routing-model'; // WP2
 import { AUX_CHANNEL_RE, MEDIA_RE, PLAYBACK_RE, type DialTarget, type ManagedCall, type ManagedOriginateSpec, type RouteDecision, type VoiceController, type VoiceEvent } from '../voice/contracts';
 
 const MAX_QUEUE = 10_000;
@@ -101,6 +103,8 @@ export interface RuntimeCallEvent {
  *  - the database holds the truth: after a restart the sessions are reconciled with Asterisk;
  *  - anything that cannot be confirmed by ARI is reported as failed, never as success.
  */
+/** How long the fallback endpoint of a DID rings (the owner's "after X seconds" is the primary ring time). */
+const DID_FALLBACK_RING_SEC = 30;
 export class CallRuntime extends EventEmitter {
   private ariClient: AriClient | null = null;
   private socket: AriSocket | null = null;
@@ -148,8 +152,14 @@ export class CallRuntime extends EventEmitter {
   private supervision: SupervisionHook | undefined;
   // Phase 10: the voice controller (IVR, AI, translation) and its bookkeeping.
   private voice: VoiceController | undefined;
+  /** WP2 (ADR-95): DID business hours and fallback (controlled mode). */
+  private didPolicy: DidPolicy | undefined;
+  /** Calls whose DID fallback was already tried (one fallback per call). */
+  private readonly didFallbackTried = new Set<string>();
   private readonly managedSpecs = new Map<string, ManagedOriginateSpec['controller']>();
   private readonly managedLegs = new Map<string, Map<string, { answered: boolean; autoJoin: boolean; trunk: string | null }>>();
+  /** AI-07: a handover or IVR transfer to a voice account that rings by push is a ring offer; `legId` is the id the controller waits for. */
+  private readonly managedRing = new Map<string, { legId: string }>();
   private readonly managedTrunkLegs = new Map<string, Set<string>>();
   private readonly timers = new Map<string, Map<string, NodeJS.Timeout>>();
   private readonly playbackSeq = new Map<string, number>();
@@ -198,6 +208,11 @@ export class CallRuntime extends EventEmitter {
     if (hooks.ownership) this.ownership = hooks.ownership;
     if (hooks.ring) this.ring = hooks.ring;
     if (hooks.voice) this.voice = hooks.voice; // Phase 10
+  }
+
+  /** WP2: connects the DID routing policy (business hours and fallback). Without it calls behave as before. */
+  attachDidPolicy(p: DidPolicy): void {
+    this.didPolicy = p;
   }
 
   // ------------------------------------------------------------------------ collections and settings
@@ -423,6 +438,11 @@ export class CallRuntime extends EventEmitter {
     this.ariClient = null;
     this.socket?.close();
     this.socket = null;
+  }
+
+  /** Re-reads runtime.env on a fresh ARI connection (after the ARI password was rotated). */
+  reloadCredentials(): void {
+    this.forceReconnect('ARI credentials rotated');
   }
 
   private forceReconnect(reason: string): void {
@@ -677,6 +697,9 @@ export class CallRuntime extends EventEmitter {
           await this.recordings.onFinished(rec.name, ev.type === 'RecordingFailed' ? 'failed' : (rec.state ?? 'done'));
           const doc = await this.sessionsCol().findOne({ _id: sid });
           if (doc) await this.logEvent(doc, 'recording_finished', null, { name: rec.name });
+          // AI-01: a voicemail recording that completed is announced to the application (never the audio itself).
+          const done = doc ? await this.store.col<RecordingDoc>('recordings').findOne({ name: rec.name, session_id: sid, kind: 'voicemail', state: 'completed' }) : null;
+          if (doc && done) await this.logEvent(doc, 'voicemail_ready', null, { recordingId: done._id, durationSec: done.duration_s ?? 0, flowId: done.voicemail?.flow_id ?? null, node: done.voicemail?.node ?? null });
         }
         break;
       }
@@ -860,7 +883,9 @@ export class CallRuntime extends EventEmitter {
     await this.voice?.onCallEnded(sid, reason).catch(() => undefined);
   }
 
-  private async cpsAllowed(trunk: string, limit: number): Promise<boolean> {
+  private async cpsAllowed(trunk: string, globalLimit: number): Promise<boolean> {
+    // WP2: a trunk may carry its own calls-per-second limit (from the carrier handoff).
+    const limit = (await this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunk }, { projection: { max_cps: 1 } }))?.max_cps ?? globalLimit;
     const t = this.now().getTime();
     const list = (this.cps.get(trunk) ?? []).filter((x) => t - x < 1000);
     if (list.length >= limit) {
@@ -879,6 +904,35 @@ export class CallRuntime extends EventEmitter {
     n += this.managedTrunkLegs.get(trunk)?.size ?? 0; // Phase 10: external legs a controller dialed
     return n;
   }
+  /**
+   * WP2 (ADR-98): read-only view of the channel pools, taken from the same in-memory data the admission checks use
+   * (live sessions, reservations, external legs a controller dialled, calls started in the last second).
+   */
+  channelsSnapshot(): {
+    total: number;
+    trunks: Record<string, { active: number; inbound: number; outbound: number; reserved: number; cpsLastSecond: number }>;
+    apps: Record<string, number>;
+  } {
+    const trunks: Record<string, { active: number; inbound: number; outbound: number; reserved: number; cpsLastSecond: number }> = {};
+    const apps: Record<string, number> = {};
+    const row = (name: string) => (trunks[name] ??= { active: 0, inbound: 0, outbound: 0, reserved: 0, cpsLastSecond: 0 });
+    for (const sd of this.sessions.values()) {
+      if (isFinal(sd.state)) continue;
+      if (sd.trunk_name) {
+        const r = row(sd.trunk_name);
+        if (sd.direction === 'inbound') r.inbound++;
+        else if (sd.direction === 'outbound') r.outbound++;
+      }
+      if (sd.app_id) apps[sd.app_id] = (apps[sd.app_id] ?? 0) + 1;
+    }
+    for (const [sid, t] of this.reserved) if (t && !this.sessions.has(sid)) row(t).reserved++;
+    for (const name of this.managedTrunkLegs.keys()) row(name);
+    const now = this.now().getTime();
+    for (const [name, list] of this.cps) row(name).cpsLastSecond = list.filter((x) => now - x < 1000).length;
+    for (const name of Object.keys(trunks)) trunks[name]!.active = this.activeOnTrunk(name);
+    return { total: this.activeTotal(), trunks, apps };
+  }
+
   private activeTotal(): number {
     let n = this.sessions.size;
     for (const sid of this.reserved.keys()) if (!this.sessions.has(sid)) n++;
@@ -966,19 +1020,32 @@ export class CallRuntime extends EventEmitter {
     });
   }
 
-  private async startEndpointCall(sid: string, ch: AriChannel, args: string[], ari: AriClient): Promise<void> {
-    const username = args[1] ?? '';
+  private async startEndpointCall(sid: string, ch: AriChannel, args: string[], ari: AriClient, viaDid = false): Promise<void> {
+    let username = args[1] ?? '';
     const ctx = ch.dialplan?.context ?? '';
     const inbound = INBOUND_CTX_RE.exec(ctx);
     const settings = await this.settings();
     const extra: Partial<CallSessionDoc> = { trunk_name: inbound?.[1] ?? null, did: inbound ? (ch.dialplan?.exten ?? null) : null, endpoint_usernames: [username] };
     // Phase 13: new inbound calls per second on one trunk (a flood from a trunk address or a compromised carrier).
-    if (inbound && this.fraud) {
+    if (inbound && this.fraud && !viaDid) { // viaDid: startDidCall already admitted this call
       const fd = this.fraud.admitInbound(inbound[1]!);
       if (!fd.ok) {
         this.fraud.recordRefusal({ path: 'sip_inbound', trunkName: inbound[1]!, sessionId: sid }, fd.reason);
         return this.finalRefusal(sid, ch, args, 'cps_limit', fd.cause, extra, fd.message);
       }
+    }
+    // WP2 (ADR-95): DID business hours. Closed: refuse, or send the call to the closed-hours endpoint. Open: the fallback ring time applies.
+    let didClosedOverride = false;
+    let dialTimeout = 30;
+    if (inbound && this.didPolicy && !viaDid) {
+      const adm = await this.didPolicy.admission({ trunk: inbound[1]!, exten: ch.dialplan?.exten ?? null });
+      if (adm.action === 'reject') return this.finalRefusal(sid, ch, args, 'rejected', 21, extra, 'closed (DID business hours)');
+      if (adm.action === 'endpoint') {
+        username = adm.username;
+        extra.endpoint_usernames = [username];
+        args = ['ep', username, ...args.slice(2)]; // the call is now for the closed-hours endpoint (ownership and parties follow it)
+        didClosedOverride = true;
+      } else if (adm.afterSec) dialTimeout = adm.afterSec;
     }
     if (!USERNAME_RE.test(username)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid endpoint argument');
     const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username, enabled: true });
@@ -994,7 +1061,7 @@ export class CallRuntime extends EventEmitter {
     }
     // Phase 10: an inbound call may be routed to an IVR flow or an AI agent. Decided before the capacity check (no await between check and reservation).
     let decision: RouteDecision | null = null;
-    if (inbound && this.voice) {
+    if (inbound && this.voice && !didClosedOverride) {
       decision = await this.voice
         .route({ sessionId: sid, trunk: inbound[1]!, exten: ch.dialplan?.exten ?? null, endpointUsername: username, callerNumber: ch.caller?.number ?? '' })
         .catch((err) => {
@@ -1024,7 +1091,7 @@ export class CallRuntime extends EventEmitter {
           }
         }
         if (policy) await this.beginRing(doc, ari, policy);
-        else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined, parties, stamped: true });
+        else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: dialTimeout, variables: undefined, parties, stamped: true });
       }
     } finally {
       this.reserved.delete(sid);
@@ -1045,6 +1112,12 @@ export class CallRuntime extends EventEmitter {
       }
     }
     if (this.meta?.isMetaTrunk(inbound[1]!)) return this.startMetaInbound(sid, ch, args, ari, inbound[1]!, e164); // Phase 11
+    // WP2 (ADR-95): closed hours on a number without an endpoint of its own: refuse, or ring the closed-hours endpoint. A closed-hours flow is decided by voice.route below.
+    if (this.didPolicy) {
+      const adm = await this.didPolicy.admission({ trunk: inbound[1]!, exten: e164 });
+      if (adm.action === 'reject') return this.finalRefusal(sid, ch, args, 'rejected', 21, extra, 'closed (DID business hours)');
+      if (adm.action === 'endpoint') return this.startEndpointCall(sid, ch, ['ep', adm.username], ari, true);
+    }
     const settings = await this.settings();
     const decision = this.voice
       ? await this.voice.route({ sessionId: sid, trunk: inbound[1]!, exten: e164, endpointUsername: null, callerNumber: ch.caller?.number ?? '' }).catch((err) => {
@@ -1080,7 +1153,7 @@ export class CallRuntime extends EventEmitter {
   /** An inbound call on a WhatsApp trunk: the Meta module decides whose it is and where it goes. */
   private async startMetaInbound(sid: string, ch: AriChannel, args: string[], ari: AriClient, trunk: string, e164: string): Promise<void> {
     const extra: Partial<CallSessionDoc> = { trunk_name: trunk, did: e164, to: e164, endpoint_usernames: [], channel: 'whatsapp' };
-    const [pnid, callId] = await Promise.all([this.readHeader(ari, ch.id, 'X-WA-Meta-Phone-Number-Id'), this.readHeader(ari, ch.id, 'Call-ID')]);
+    const [pnid, callId] = await Promise.all([this.readHeader(ari, ch.id, 'X-WA-Meta-Phone-Number-Id'), this.readHeader(ari, ch.id, 'X-WA-Meta-WACID')]);
     const plan = await this.meta!.planInbound({ sessionId: sid, trunk, business: e164, caller: ch.caller?.number ?? '', pnidHeader: pnid, callId }).catch((err) => {
       this.o.log('warn', `whatsapp routing failed: ${err instanceof Error ? err.message : String(err)}`);
       return null;
@@ -1117,8 +1190,9 @@ export class CallRuntime extends EventEmitter {
             this.o.log('warn', `ring planning of ${sid} failed, dialling SIP contacts: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
-        if (policy) await this.beginRing(doc, ari, policy);
-        else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 30, variables: undefined, parties, stamped: true });
+        // Meta waits only 30-60 s for the answer: the ring window of a WhatsApp call never exceeds 25 s.
+        if (policy) await this.beginRing(doc, ari, { ...policy, ringTimeoutSec: Math.min(policy.ringTimeoutSec, 25) });
+        else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: 25, variables: undefined, parties, stamped: true });
       } else {
         await this.beginManaged(doc, ari, plan.route, parties);
       }
@@ -1145,8 +1219,26 @@ export class CallRuntime extends EventEmitter {
     const t = await this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunk, enabled: true });
     if (!t) return refuse('failed', 21, 'the whatsapp trunk is not available');
     if (this.activeTotal() >= settings.maxActiveCalls) return refuse('capacity', 34, 'maximum active calls reached');
+    // Phase 11 + 13: a WhatsApp call is an outbound call like any other: destination class, rate, spend and concurrency apply (fails closed).
+    let fraudLimits: FraudLimits | null = null;
+    const adm = { path: 'api_originate' as const, sessionId: sid, endpointUsername: plan.endpointUsername, appId: plan.owner.appId ?? null, trunkName: trunk, destination: dest };
+    if (this.fraud) {
+      const fd = await this.fraud.admitOutbound(adm);
+      if (!fd.ok) {
+        this.fraud.recordRefusal(adm, fd.reason);
+        return refuse(fd.reason.startsWith('spend_') ? 'spend_cap' : 'fraud_blocked', fd.cause, fd.message);
+      }
+      fraudLimits = fd.limits;
+    }
+    if (this.activeTotal() >= settings.maxActiveCalls) return refuse('capacity', 34, 'maximum active calls reached');
     if (this.activeOnTrunk(trunk) >= t.max_channels) return refuse('capacity', 34, 'trunk channel limit reached');
-    this.reserved.set(sid, trunk);
+    const conc = this.concurrencyRefusal(fraudLimits, plan.endpointUsername, plan.owner.appId ?? null);
+    if (conc) {
+      this.fraud?.recordRefusal(adm, conc.reason);
+      return refuse('fraud_blocked', 34, conc.message);
+    }
+    this.reserved.set(sid, trunk); // no await between the checks above and this reservation
+    this.reservedMeta.set(sid, { endpoint: plan.endpointUsername, appId: plan.owner.appId ?? null });
     try {
       if (!(await this.cpsAllowed(trunk, settings.cpsPerTrunk))) return await refuse('cps_limit', 34, 'calls per second limit reached');
       const doc = this.baseDoc(sid, ch, 'outbound', {
@@ -1171,6 +1263,7 @@ export class CallRuntime extends EventEmitter {
       });
     } finally {
       this.reserved.delete(sid);
+      this.reservedMeta.delete(sid);
     }
   }
 
@@ -1182,6 +1275,10 @@ export class CallRuntime extends EventEmitter {
     if (!UUID_RE.test(p.sessionId)) throw new CallError('validation_failed', 'invalid call id');
     if (!TRUNK_RE.test(p.trunk) || !E164_RE.test(p.destination) || !USERNAME_RE.test(p.endpointUsername)) throw new CallError('validation_failed', 'invalid whatsapp call');
     const ari = this.requireAri();
+    // Phase 13 seam: the emergency outbound kill switch and the destination class apply before any phone rings.
+    if ((await this.settings()).outboundBlocked) throw new CallError('outbound_blocked', 'outbound calling is blocked');
+    const pre = (await this.fraud?.checkDestination?.(p.destination)) ?? null;
+    if (pre && !pre.ok) throw new CallError('fraud_blocked', pre.message);
     const st = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(p.endpointUsername)}`).catch((e) => {
       if (e instanceof AriError && e.status === 404) return { state: 'offline' };
       throw this.safeMap(e);
@@ -1404,6 +1501,7 @@ export class CallRuntime extends EventEmitter {
     }
     const outcome = kind === 'ring' ? await ring.expire(sid) : await ring.joinExpired(sid);
     if (outcome === 'noop') return;
+    if (this.managedRing.has(sid)) return this.managedRingFailed(doc, kind === 'ring' ? 'timeout' : 'join_timeout', 'no_answer'); // AI-07: the controller decides what happens next
     // After a claim the offer was already withdrawn ('answered_elsewhere'); a second cancel would contradict it.
     if (kind === 'ring' || this.ringOpen.has(sid)) await this.withdrawOffer(doc, kind === 'ring' ? 'timeout' : 'join_timeout', outcome === 'fallback');
     if (outcome === 'fallback') await this.dialFallback(doc);
@@ -1466,6 +1564,7 @@ export class CallRuntime extends EventEmitter {
   ringRejected(sid: string, reason: 'busy' | 'declined', outcome: 'fallback' | 'missed'): Promise<void> {
     return this.enqueue(sid, async () => {
       const doc = this.liveForRing(sid);
+      if (this.managedRing.has(sid)) return this.managedRingFailed(doc, 'rejected', reason === 'busy' ? 'busy' : 'rejected');
       this.clearRingTimer(sid);
       await this.withdrawOffer(doc, 'rejected', outcome === 'fallback');
       if (outcome === 'fallback') await this.dialFallback(doc);
@@ -1553,10 +1652,15 @@ export class CallRuntime extends EventEmitter {
     this.joinFails.delete(username);
     this.clearRingTimer(sid);
     const first = r.mode === 'first';
+    const managedRing = first ? this.managedRing.get(sid) : undefined;
+    if (managedRing) this.managedRing.delete(sid);
     try {
       const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username });
       await ari.request('POST', `/channels/${seg(j)}/answer`);
-      if (first) {
+      if (first && managedRing) {
+        // AI-07: the caller is already answered and in the bridge (IVR or AI call): only the device is added.
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id)}/addChannel`, { channel: j });
+      } else if (first) {
         await ari.request('POST', `/channels/${seg(doc.a_channel_id)}/answer`);
         await ari.request('POST', `/bridges/${seg(doc.bridge_id)}/addChannel`, { channel: `${doc.a_channel_id},${j}` });
       } else {
@@ -1579,7 +1683,12 @@ export class CallRuntime extends EventEmitter {
       doc.legs.push(leg);
       if (!doc.endpoint_usernames.includes(username)) doc.endpoint_usernames.push(username);
       this.chan.set(j, sid);
-      if (first) {
+      if (first && managedRing) {
+        await this.persist(doc);
+        await this.logEvent(doc, 'answered', j, { claim: true, handover: true, voiceAccountId: r.voiceAccountId, deviceId: r.deviceId });
+        await this.recordings.announceToJoiner(sid, j).catch(() => undefined);
+        await this.voiceEvent(sid, { type: 'leg_answered', legId: managedRing.legId });
+      } else if (first) {
         doc.answered_at = t;
         const caller = this.findLeg(doc, doc.a_channel_id);
         if (caller) caller.joined_at = t;
@@ -1708,6 +1817,49 @@ export class CallRuntime extends EventEmitter {
     if (b) await ari.request('POST', `/bridges/${seg(b)}/removeChannel`, { channel: leg.channel_id }).catch(() => undefined);
   }
 
+  /**
+   * WP2: runs the fallback configured on the dialled number when the primary destination of an unanswered inbound call ended
+   * (busy, no answer, offline). One fallback per call. Returns true when the call was handled (continues or ended here).
+   */
+  private async tryDidFallback(doc: CallSessionDoc, leg: CallLegDoc, cause: number | null): Promise<boolean> {
+    const sid = doc._id;
+    if (!this.didPolicy || leg.role !== 'callee' || doc.answered_at || doc.direction !== 'inbound' || !doc.trunk_name || !doc.did) return false;
+    if (doc.controller === 'voice' || this.didFallbackTried.has(sid) || this.hints.has(sid) || this.ringOpen.has(sid)) return false;
+    const caller = this.findLeg(doc, doc.a_channel_id);
+    if (!caller || caller.state === 'gone') return false;
+    const reason = fallbackReasonOf(cause);
+    if (!reason) return false;
+    const target: ResolvedTarget | null = await this.didPolicy.fallback({ trunk: doc.trunk_name, exten: doc.did, reason }).catch(() => null);
+    const ari = this.ariClient;
+    if (!target || !ari) return false;
+    this.didFallbackTried.add(sid);
+    await this.logEvent(doc, 'did_fallback', null, { reason, target: target.kind });
+    try {
+      if (target.kind === 'reject') {
+        await this.finalize(sid, 'rejected', 21, 'rejected by the DID fallback', ari);
+      } else if (target.kind === 'ivr') {
+        doc.controller = 'voice';
+        doc.mode = 'ivr';
+        await this.managedConnect(doc, ari, 'did_fallback');
+        await this.voice!.start(this.makeHandle(sid), { kind: 'ivr', flowId: target.flowId });
+      } else {
+        const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username: target.username, enabled: true });
+        if (!ep) throw new Error('the fallback endpoint is not available');
+        const legId = `bz-${sid}-f1`;
+        doc.endpoint_usernames = [...doc.endpoint_usernames, ep.username];
+        doc.legs.push(this.mkLeg(legId, 'callee', 'endpoint', { endpoint: ep.username, number: ep.extension }, 'dialing'));
+        this.chan.set(legId, sid);
+        await ari.request('POST', '/channels/create', { endpoint: `PJSIP/${ep.username}`, app: ARI_APP, appArgs: `leg,${sid}`, channelId: legId, originator: doc.a_channel_id });
+        await ari.request('POST', `/channels/${seg(legId)}/dial`, { caller: doc.a_channel_id, timeout: DID_FALLBACK_RING_SEC });
+        await this.persist(doc);
+      }
+    } catch (err) {
+      await this.logEvent(doc, 'setup_failed', null, { error: err instanceof Error ? err.message : 'error' });
+      await this.finalize(sid, 'failed', 34, 'fallback failed', ari);
+    }
+    return true;
+  }
+
   private async onLegGone(sid: string, channelId: string, cause: number | null, text: string | null): Promise<void> {
     const doc = this.sessions.get(sid);
     if (!doc) return;
@@ -1750,6 +1902,8 @@ export class CallRuntime extends EventEmitter {
         return;
       }
     }
+    // WP2 (ADR-95): the primary destination of a DID was busy, did not answer or is offline: the DID's fallback may take over once.
+    if (await this.tryDidFallback(doc, leg, cause)) return;
     // A caller or callee leg ended: the call is over.
     const answered = doc.answered_at !== null;
     let reason: EndReason;
@@ -1798,6 +1952,7 @@ export class CallRuntime extends EventEmitter {
     this.chan.delete(doc.a_channel_id);
     this.sessions.delete(sid);
     this.hints.delete(sid);
+    this.didFallbackTried.delete(sid);
     this.transfers.delete(sid);
     this.seqs.delete(sid);
     this.dtmfSeen.delete(sid);
@@ -2244,7 +2399,7 @@ export class CallRuntime extends EventEmitter {
     ]);
     const recs = await this.store
       .col<{ session_id: string; _id: string; state: 'recording' | 'paused' }>('recordings')
-      .find({ session_id: { $in: docs.map((d) => d._id) }, state: { $in: ['recording', 'paused'] } })
+      .find({ session_id: { $in: docs.map((d) => d._id) }, kind: { $ne: 'track' }, state: { $in: ['recording', 'paused'] } })
       .toArray();
     const byS = new Map(recs.map((r) => [r.session_id, { id: r._id, state: r.state }]));
     const sessions = docs.map((d) => sessionView(d, byS.get(d._id) ?? null));
@@ -2367,7 +2522,7 @@ export class CallRuntime extends EventEmitter {
     const bridgeId = `bz-${doc._id}`;
     const party = this.findLeg(doc, doc.a_channel_id);
     if (doc.direction === 'inbound') await ari.request('POST', `/channels/${seg(doc.a_channel_id)}/answer`);
-    await ari.request('POST', '/bridges', { type: 'mixing,dtmf_events', bridgeId });
+    if (!doc.bridge_id) await ari.request('POST', '/bridges', { type: 'mixing,dtmf_events', bridgeId }); // WP2: a DID fallback to a flow reuses the bridge of the ringing call
     doc.bridge_id = bridgeId;
     await ari.request('POST', `/bridges/${seg(bridgeId)}/addChannel`, { channel: doc.a_channel_id });
     const t = this.now();
@@ -2443,7 +2598,7 @@ export class CallRuntime extends EventEmitter {
     }
     const t = this.now().getTime();
     const list = (this.cps.get(trunk.name) ?? []).filter((x) => t - x < 1000);
-    if (list.length >= settings.cpsPerTrunk) {
+    if (list.length >= (trunk.max_cps ?? settings.cpsPerTrunk)) {
       this.cps.set(trunk.name, list);
       throw new CallError('conflict', 'calls per second limit reached');
     }
@@ -2676,6 +2831,7 @@ export class CallRuntime extends EventEmitter {
     this.timers.delete(doc._id);
     for (const [legId] of this.managedLegs.get(doc._id) ?? []) for (const set of this.managedTrunkLegs.values()) set.delete(legId);
     this.managedLegs.delete(doc._id);
+    this.managedRing.delete(doc._id);
     this.managedSpecs.delete(doc._id);
     this.placement.delete(doc._id);
     this.auxSeq.delete(doc._id);
@@ -2900,6 +3056,14 @@ export class CallRuntime extends EventEmitter {
       cancelLeg: async (legId) => handle.hangupLeg(legId, 16),
       hangupLeg: async (legId, cause) => {
         const d = D();
+        // AI-07: the id of a ring offer is not a channel: hanging it up withdraws the offer.
+        if (this.managedRing.get(sid)?.legId === legId) {
+          this.managedRing.delete(sid);
+          this.clearRingTimer(sid);
+          await this.ring?.expire(sid).catch(() => undefined);
+          await this.withdrawOffer(d, 'cancelled', false, { handover: true });
+          return;
+        }
         const leg = this.findLeg(d, legId);
         if (!leg || leg.state === 'gone') return;
         await this.liveAri().hangup(legId, cause).catch((e) => {
@@ -3031,6 +3195,16 @@ export class CallRuntime extends EventEmitter {
         if (t) clearTimeout(t);
         m?.delete(token);
       },
+      voicemailStart: async (o) => {
+        const d = D();
+        const rec = await this.recordings.startVoicemail(sid, o.maxSec, { flowId: o.flowId, node: o.node });
+        await this.logEvent(d, 'voicemail_started', null, { recordingId: rec._id, flowId: o.flowId, node: o.node });
+        return { recordingId: rec._id };
+      },
+      voicemailStop: async () => {
+        D();
+        await this.recordings.stopVoicemail(sid);
+      },
       pauseRecording: async () => {
         D();
         const rec = await this.recordings.activeFor(sid);
@@ -3047,6 +3221,40 @@ export class CallRuntime extends EventEmitter {
     return handle;
   }
 
+  /**
+   * AI-07: opens a ring offer for a voice account that takes calls by claim (push). The caller stays in the original
+   * session; the first device that claims joins it through the bzjoin path (attachJoinLeg adds only the device to the
+   * bridge). The controller gets `leg_answered` for the returned id on the join, `leg_failed` when the offer ends
+   * unanswered. Returns null when the account is not ring-capable (the caller then dials its SIP contacts as before).
+   */
+  private async managedRingOffer(doc: CallSessionDoc, username: string, timeoutSec: number): Promise<string | null> {
+    const ring = this.ring;
+    if (!ring) return null;
+    if (this.managedRing.has(doc._id) || this.ringOpen.has(doc._id)) throw new CallError('conflict', 'a ring offer is already open on this call');
+    const policy = await ring.planIncoming(doc, username);
+    if (!policy) return null;
+    const bounded = { ...policy, ringTimeoutSec: Math.max(1, Math.min(policy.ringTimeoutSec, timeoutSec)), fallback: 'none' as const };
+    const legId = `bz-${doc._id}-r${doc.legs.length}`;
+    const open = await ring.open(doc, bounded, username);
+    this.ringOpen.add(doc._id);
+    this.managedRing.set(doc._id, { legId });
+    this.armRingTimer(doc._id, 'ring', open.expiresAt);
+    await this.logEvent(doc, 'ring_offered', null, { ring: true, handover: true, ringExpiresAt: open.expiresAt.toISOString(), targetVoiceAccountId: open.targetVoiceAccountId });
+    await this.persist(doc);
+    return legId;
+  }
+
+  /** An offer of a managed call ended unanswered (timeout, join window missed, declined): the controller treats it as a failed leg. */
+  private async managedRingFailed(doc: CallSessionDoc, why: string, reason: 'no_answer' | 'rejected' | 'busy'): Promise<void> {
+    const m = this.managedRing.get(doc._id);
+    if (!m) return;
+    this.managedRing.delete(doc._id);
+    this.clearRingTimer(doc._id);
+    await this.withdrawOffer(doc, why, false, { handover: true });
+    await this.persist(doc);
+    await this.voiceEvent(doc._id, { type: 'leg_failed', legId: m.legId, cause: null, reason });
+  }
+
   /** ManagedCall.dial: one more leg on the call, validated against the session's owner (an application never dials outside its own accounts). */
   private async managedDial(sid: string, target: DialTarget, o: { timeoutSec: number; autoJoin: boolean }): Promise<string> {
     const doc = this.sessions.get(sid);
@@ -3061,17 +3269,24 @@ export class CallRuntime extends EventEmitter {
     let leg: { endpoint: string | null; trunk: string | null; number: string | null };
     let variables: Record<string, string> | undefined;
     let trunkName: string | null = null;
+    let viaRing = false;
     const col = this.store.col<EndpointDoc>('sip_endpoints');
     if (target.kind === 'endpoint' || target.kind === 'voice_account') {
       let ep: EndpointDoc | null;
       if (target.kind === 'endpoint') ep = await col.findOne({ _id: target.endpointId, enabled: true });
       else {
-        const va = await this.store.col<{ _id: string; app_id: string; endpoint_id: string; state: string }>('voice_accounts').findOne({ _id: target.voiceAccountId, state: 'active' });
+        const va = await this.store.col<{ _id: string; app_id: string; endpoint_id: string; state: string; incoming_mode?: string }>('voice_accounts').findOne({ _id: target.voiceAccountId, state: 'active' });
         if (!va || va.app_id !== sessionApp) throw new CallError('not_found', 'voice account not found');
         ep = await col.findOne({ _id: va.endpoint_id, enabled: true });
+        viaRing = va.incoming_mode === 'claim';
       }
       if (!ep) throw new CallError('not_found', 'endpoint not found or disabled');
       if ((ep.app_id ?? null) !== sessionApp) throw new CallError('validation_failed', 'this endpoint belongs to another owner');
+      // AI-07: a voice account that is reached by push is offered the call (same claim and join path as a ringing call), not dialled.
+      if (viaRing) {
+        const offered = await this.managedRingOffer(doc, ep.username, timeout);
+        if (offered) return offered;
+      }
       const st = await ari.request<{ state?: string }>('GET', `/endpoints/PJSIP/${seg(ep.username)}`).catch((e) => {
         if (e instanceof AriError && e.status === 404) return { state: 'offline' };
         throw this.safeMap(e);
@@ -3109,7 +3324,7 @@ export class CallRuntime extends EventEmitter {
       if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) throw new CallError('conflict', 'trunk channel limit reached');
       const t = this.now().getTime();
       const list = (this.cps.get(trunk.name) ?? []).filter((x) => t - x < 1000);
-      if (list.length >= settings.cpsPerTrunk) {
+      if (list.length >= (trunk.max_cps ?? settings.cpsPerTrunk)) {
         this.cps.set(trunk.name, list);
         throw new CallError('conflict', 'calls per second limit reached');
       }

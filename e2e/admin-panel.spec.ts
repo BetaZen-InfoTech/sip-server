@@ -408,10 +408,20 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByText('Python (Flask)')).toBeVisible();
 
     await openPage(page, 'Jobs');
-    await expect(page.getByRole('heading', { name: 'Privileged jobs' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Command Center' })).toBeVisible();
     // The inventory job from the domains page is listed; expanding it shows its full log.
     await page.getByRole('button', { name: /Certificate inventory/ }).first().click();
     await expect(page.getByTestId('job-log')).toContainText(REMOTE ? 'succeeded' : /succeeded|failed/);
+    // Command Center (UI-14): server-side filters, the combined run view and the manual command catalog.
+    await page.getByLabel('Status').selectOption('queued');
+    await expect(page.getByTestId('jobs-empty')).toBeVisible();
+    await page.getByLabel('Status').selectOption('');
+    await expect(page.getByTestId('jobs-list')).toBeVisible();
+    await page.getByRole('tab', { name: 'Upgrades, restores and changes' }).click();
+    await expect(page.getByText('This view only reads it', { exact: false })).toBeVisible();
+    await page.getByRole('tab', { name: 'Manual commands' }).click();
+    await expect(page.getByTestId('manual-commands-note')).toContainText('never runs them');
+    await expect(page.getByTestId('manual-commands').getByText('sudo ss -tulpn')).toBeVisible();
     expect(problems).toEqual([]);
   });
 
@@ -453,6 +463,22 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('job-log')).toContainText(/succeeded|failed/, { timeout: 120_000 });
     await expect(page.getByTestId('job-log')).toContainText('succeeded');
     await expect(page.getByText('none yet')).toBeVisible();
+    expect(problems).toEqual([]);
+  });
+
+  test('SIP: handoff trunk, bulk numbers, business hours and channel sections are present and read-only until used', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'SIP');
+    await expect(page.getByTestId('sip-handoff-trunk')).toBeVisible();
+    await expect(page.getByTestId('sip-did-bulk')).toBeVisible();
+    // Nothing can be checked or imported before a trunk and numbers are chosen.
+    await expect(page.getByTestId('bulk-check')).toBeDisabled();
+    await expect(page.getByTestId('bulk-import')).toBeDisabled();
+    await expect(page.getByTestId('sip-did-routing')).toBeVisible();
+    await expect(page.getByTestId('sip-channels')).toBeVisible();
+    await expect(page.getByTestId('sip-channels')).toContainText('All calls');
     expect(problems).toEqual([]);
   });
 
@@ -1035,6 +1061,17 @@ test.describe.serial('owner admin panel', () => {
     // Remove it again so the flow can be published with the audio that exists.
     await page.getByRole('button', { name: 'Delete node' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Delete node' }).click();
+
+    // AI-01: the voicemail, ring group, API tool and call-back nodes have forms; speech input, WhatsApp and SMS are listed as blocked with the reason.
+    await expect(page.getByTestId('blocked-node-types')).toContainText('speech-to-text provider key');
+    for (const [type, name] of [['voicemail', 'vm_node'], ['queue', 'q_node'], ['api_tool', 'tool_node'], ['callback', 'cb_node']] as const) {
+      await page.getByLabel('New node name').fill(name);
+      await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption(type);
+      await page.getByRole('button', { name: 'Add node' }).click();
+      await expect(page.getByTestId(`node-form-${name}`)).toBeVisible();
+      await page.getByRole('button', { name: 'Delete node' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete node' }).click();
+    }
     await page.getByRole('button', { name: 'Save draft' }).click();
     await expect(page.getByTestId('no-issues')).toBeVisible();
 
@@ -1550,7 +1587,8 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('binding-error-code')).toHaveText('workstation_not_mapped');
     await tester.getByLabel('Workstation ID').fill('ws-a1');
     await tester.getByRole('button', { name: 'Test binding' }).click();
-    await expect(page.getByTestId('binding-result')).toContainText('Binding accepted');
+    // The workstation is mapped but no tenant exists for it yet (create it first): the tester says so instead of accepting.
+    await expect(page.getByTestId('binding-result')).toContainText('tenant_not_mapped');
     await noOverflow(page, 'Bizenly tab');
     expect(problems).toEqual([]);
   });
@@ -1566,8 +1604,8 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('wizard')).toBeVisible();
     await expect(page.locator('[data-testid^="step-"]')).toHaveCount(14);
     await expect(page.getByTestId('wizard-progress')).toContainText('of 14 steps ready');
-    // Modules that arrive with other phases are "not installed yet", never green and never an error.
-    await expect(page.getByTestId('step-management_vpn')).toContainText('Not installed yet');
+    // The management VPN module exists now (Phase 5): with nothing configured the step says so, never green and never an error.
+    await expect(page.getByTestId('step-management_vpn')).toContainText('Not configured');
     await expect(page.getByTestId('step-production_gate')).not.toContainText('Ready');
     await noOverflow(page, 'Setup wizard');
 
@@ -1644,6 +1682,45 @@ test.describe.serial('owner admin panel', () => {
     expect(problems).toEqual([]);
   });
 
+  test('Configuration Center: Validate shows the impact, secret operations need the typed phrase (written, not run)', async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.goto('/');
+    await signIn(page, secret);
+    await openPage(page, 'Configuration Center');
+    await expect(page.getByTestId('config-sets-table')).toBeVisible();
+    // the Phase 5 sets are listed
+    await page.getByPlaceholder('Search sets').fill('WireGuard');
+    await expect(page.getByRole('button', { name: /^Open WireGuard VPN/ })).toBeVisible();
+    await page.getByPlaceholder('Search sets').fill('');
+    // Validate on a set shows affected services and the call count
+    // Only the generated Asterisk set can be validated here; the Phase 5 sets are managed by their own pages.
+    await page.getByRole('button', { name: /^Open Asterisk generated configuration/ }).click();
+    await page.getByRole('button', { name: 'Validate' }).click();
+    await expect(page.getByTestId('validate-impact')).toContainText('Services affected');
+    await expect(page.getByTestId('validate-impact')).toContainText('Calls in progress');
+    await page.getByRole('button', { name: 'Back to sets' }).click();
+    // every file has an export button; secret files export a hash only
+    await page.getByRole('button', { name: /^Open Firewall and admin access/ }).click();
+    await expect(page.getByRole('button', { name: 'Validate' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Download ufw\.user_rules$/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to sets' }).click();
+    // secrets tab: nothing is sent until the phrase is typed
+    await page.getByRole('tab', { name: 'Secrets and keys' }).click();
+    await expect(page.getByTestId('config-secrets')).toBeVisible();
+    await expect(page.getByTestId('vault-status')).toContainText('Current key version');
+    await page.getByRole('button', { name: 'Rotate ARI' }).click();
+    const confirm = page.getByTestId('rotate-confirm');
+    await expect(confirm.getByRole('button', { name: 'Rotate', exact: true })).toBeDisabled();
+    await confirm.getByLabel('Confirmation phrase').fill('rotate ari');
+    await expect(confirm.getByRole('button', { name: 'Rotate', exact: true })).toBeDisabled();
+    await confirm.getByLabel('Confirmation phrase').fill('ROTATE ARI');
+    await expect(confirm.getByRole('button', { name: 'Rotate', exact: true })).toBeEnabled();
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByTestId('rotate-confirm')).toHaveCount(0);
+    await noOverflow(page, 'Configuration Center secrets');
+    expect(problems).toEqual([]);
+  });
+
   test('Configuration Center: sets, files with drift states, drift tab; Diagnostics: a run shows results by category', async ({ page }) => {
     test.skip(!DISPOSABLE, 'starts a diagnostics run; run against the local harness or a throw-away server instance');
     const problems = watchConsole(page);
@@ -1662,7 +1739,7 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('button', { name: 'Back to sets' }).click();
     await page.getByRole('tab', { name: 'Drift' }).click();
     await expect(page.getByTestId('config-drift')).toBeVisible();
-    await expect(page.getByTestId('drift-never').or(page.getByTestId('drift-counts'))).toBeVisible();
+    await expect(page.getByTestId('drift-never').or(page.getByTestId('drift-counts')).first()).toBeVisible();
     await noOverflow(page, 'Configuration Center');
 
     await openPage(page, 'Diagnostics');

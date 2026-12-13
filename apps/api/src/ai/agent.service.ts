@@ -117,7 +117,7 @@ export class AgentService {
 
   /** The panel's list shape. Counts come from validating the draft. */
   async view(d: AiAgentDoc, issues?: Issue[]): Promise<AiAgentView> {
-    const list = issues ?? (await this.validate(d.draft, { appId: d.app_id, kind: d.kind, forPublish: false }));
+    const list = issues ?? (await this.validate(d.draft, { appId: d.app_id, tenantId: d.tenant_id, kind: d.kind, forPublish: false }));
     const parsed = (d.kind === 'voice_agent' ? VoiceAgentConfigSchema : TranslatorConfigSchema).safeParse(d.draft);
     return {
       id: d._id, kind: d.kind, name: d.name, appId: d.app_id, tenantId: d.tenant_id, draftRev: d.draft_rev, publishedVersion: d.published_version, archived: d.archived_at !== null,
@@ -166,7 +166,7 @@ export class AgentService {
   }
 
   async detail(doc: AiAgentDoc, appScope: string | null): Promise<AiAgentDetail> {
-    const issues = await this.validate(doc.draft, { appId: appScope ?? doc.app_id, kind: doc.kind, forPublish: false });
+    const issues = await this.validate(doc.draft, { appId: appScope ?? doc.app_id, tenantId: doc.tenant_id, kind: doc.kind, forPublish: false });
     const versions = (await this.versions().find({ agent_id: doc._id }, { sort: { version: -1 }, limit: 200 }).toArray()).map((v) => AgentService.versionView(v, doc.published_version));
     return { ...(await this.view(doc, issues)), config: doc.draft, issues, versions, hasExternalHandover: hasExternalHandover(doc.draft) };
   }
@@ -191,12 +191,12 @@ export class AgentService {
     const r = await this.agents().findOneAndUpdate({ _id: id, draft_rev: draftRev }, { $set: { draft: config as Record<string, unknown>, draft_updated_at: this.now(), updated_at: this.now() }, $inc: { draft_rev: 1 } }, { returnDocument: 'after' });
     if (!r) throw new AiError('draft_conflict', 'the draft was changed elsewhere', { draftRev: doc.draft_rev });
     await this.audit.append({ actorType: actor.type, actorId: actor.id, action: 'ai.agent.draft_saved', targetType: 'ai_agent', targetId: id, result: 'success', ip: meta.ip, requestId: meta.requestId, details: { draftRev: r.draft_rev } });
-    return { draftRev: r.draft_rev, issues: await this.validate(r.draft, { appId: r.app_id, kind: r.kind, forPublish: false }) };
+    return { draftRev: r.draft_rev, issues: await this.validate(r.draft, { appId: r.app_id, tenantId: r.tenant_id, kind: r.kind, forPublish: false }) };
   }
 
   // ------------------------------------------------------------------ validation
 
-  async validate(config: unknown, ctx: { appId: string | null; kind: 'voice_agent' | 'translator'; forPublish: boolean }): Promise<Issue[]> {
+  async validate(config: unknown, ctx: { appId: string | null; tenantId?: string | null; kind: 'voice_agent' | 'translator'; forPublish: boolean }): Promise<Issue[]> {
     const issues: Issue[] = [];
     const schema = ctx.kind === 'voice_agent' ? VoiceAgentConfigSchema : TranslatorConfigSchema;
     const parsed = schema.safeParse(config);
@@ -233,7 +233,7 @@ export class AgentService {
       if (!c.disclosure[c.languages.default]) issues.push({ nodeId: null, severity: 'error', code: 'disclosure_missing', path: 'disclosure', message: `a disclosure text for the default language (${c.languages.default}) is required` });
       for (const l of c.languages.supported) if (!c.disclosure[l]) issues.push({ nodeId: null, severity: 'warning', code: 'disclosure_missing', path: `disclosure.${l}`, message: `no disclosure text for ${l}; the default language is spoken instead` });
       if (!c.instructions.trim()) issues.push({ nodeId: null, severity: ctx.forPublish ? 'error' : 'warning', code: 'schema', path: 'instructions', message: 'instructions are empty' });
-      if (c.handover.target) issues.push(...(await this.checkTarget(c.handover.target, ctx.appId)));
+      if (c.handover.target) issues.push(...(await this.checkTarget(c.handover.target, ctx.appId, ctx.tenantId ?? null)));
       else if ((c.tools.handover || c.handover.onBudget === 'handover' || c.handover.onProviderFailure === 'handover') && ctx.forPublish) issues.push({ nodeId: null, severity: 'warning', code: 'handover_target_invalid', path: 'handover.target', message: 'no handover target is set; a handover will end the call after the unavailable message' });
     } else {
       const need2 = [c.agentLanguage, c.partyLanguage.mode === 'fixed' ? c.partyLanguage.lang : c.partyLanguage.default];
@@ -266,7 +266,7 @@ export class AgentService {
     return { ...c, disclosure: t.texts } as AgentConfig;
   }
 
-  private async checkTarget(t: NonNullable<VoiceAgentConfig['handover']['target']>, appId: string | null): Promise<Issue[]> {
+  private async checkTarget(t: NonNullable<VoiceAgentConfig['handover']['target']>, appId: string | null, tenantId: string | null = null): Promise<Issue[]> {
     const bad = (code: string, message: string): Issue[] => [{ nodeId: null, severity: 'error', code, path: 'handover.target', message }];
     if (t.kind === 'external') {
       if (appId) return bad('target_not_allowed', 'an application agent cannot hand over to an external number');
@@ -284,9 +284,10 @@ export class AgentService {
       return [];
     }
     if (t.kind === 'voice_account') {
-      const va = await aiCol<{ _id: string; app_id: string }>(this.store, 'voice_accounts').findOne({ _id: t.voiceAccountId });
+      const va = await aiCol<{ _id: string; app_id: string; tenant_id?: string | null }>(this.store, 'voice_accounts').findOne({ _id: t.voiceAccountId });
       if (!va) return bad('handover_target_invalid', 'the voice account does not exist');
       if (appId && va.app_id !== appId) return bad('target_not_allowed', 'the voice account belongs to another application');
+      if (tenantId && va.tenant_id !== tenantId) return bad('target_not_allowed', 'the voice account belongs to another tenant');
       return [];
     }
     const flow = await aiCol<{ _id: string; app_id: string | null; published_version: number | null; archived_at: Date | null }>(this.store, 'ivr_flows').findOne({ _id: t.flowId });
@@ -303,7 +304,7 @@ export class AgentService {
     const doc = await this.getDoc(id, scope);
     if (doc.archived_at) throw new AiError('conflict', 'the agent is archived');
     if (doc.draft_rev !== draftRev) throw new AiError('draft_conflict', 'the draft was changed elsewhere', { draftRev: doc.draft_rev });
-    const issues = await this.validate(doc.draft, { appId: doc.app_id, kind: doc.kind, forPublish: true });
+    const issues = await this.validate(doc.draft, { appId: doc.app_id, tenantId: doc.tenant_id, kind: doc.kind, forPublish: true });
     const errors = issues.filter((i) => i.severity === 'error');
     if (errors.length) {
       const tplIssue = errors.find((i) => i.code.startsWith('disclosure_template'));

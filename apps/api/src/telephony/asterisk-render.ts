@@ -91,6 +91,8 @@ export interface RenderInput {
   metaTls?: { host: string } | null;
   /** Phase 11: WhatsApp trunks that exist but are not rendered yet, with the reason (written as comment lines). */
   metaSkipped?: { name: string; reason: string }[];
+  /** WP2 (ADR-96): at least one carrier trunk uses TLS: render the shared TLS transport (also when no WhatsApp trunk exists). */
+  tlsTransport?: boolean;
 }
 
 /** Phase 11: what the renderer needs for one WhatsApp (Meta) trunk. */
@@ -150,7 +152,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
   // SIP over WebSocket (TLS is terminated by nginx; Asterisk sees plain ws on loopback). Only when a WebRTC endpoint
   // exists, so installations without WebRTC endpoints keep byte-identical output.
   if (input.endpoints.some((e) => e.webrtc)) L.push('[transport-ws]', 'type = transport', 'protocol = ws', 'allow_reload = yes', '');
-  if (input.metaTls && input.trunks.some((t) => t.meta)) L.push(...renderMetaTransport()); // Phase 11
+  if ((input.metaTls && input.trunks.some((t) => t.meta)) || input.tlsTransport) L.push(...renderMetaTransport()); // Phase 11, WP2
   if (input.metaSkipped?.length) L.push(...input.metaSkipped.map((x) => `; WhatsApp trunk ${x.name} not rendered: ${x.reason}`), ''); // Phase 11
 
   // Phase 5: carrier transports bound to the VPS tunnel address (never 0.0.0.0).
@@ -220,7 +222,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       `[${id}]`,
       'type = endpoint',
       `context = bz-in-${t.name}`,
-      `transport = ${carrierTransportOf.get(t.name) ?? `transport-${t.transport}`}`,
+      `transport = ${t.transport === 'tls' ? 'transport-tls' : (carrierTransportOf.get(t.name) ?? `transport-${t.transport}`)}`,
       'disallow = all',
       `allow = ${t.codecs.join(',')}`,
       `aors = ${id}`,
@@ -250,7 +252,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
         '',
         `[${id}-reg]`,
         'type = registration',
-        `transport = ${carrierTransportOf.get(t.name) ?? `transport-${t.transport}`}`,
+        `transport = ${t.transport === 'tls' ? 'transport-tls' : (carrierTransportOf.get(t.name) ?? `transport-${t.transport}`)}`,
         `outbound_auth = ${id}-auth`,
         `server_uri = ${peer}`,
         `client_uri = sip:${t.username}@${t.host}:${t.port}`,

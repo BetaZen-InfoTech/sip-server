@@ -1,13 +1,15 @@
 import type { DialTarget } from './contracts';
 import { isOpen } from './hours';
-import type { IvrCondition, IvrGraph, IvrNode } from './ivr-model';
+import { dialTargetsOf, isDialNode, type DialNode, type IvrCondition, type IvrGraph, type IvrNode } from './ivr-model';
 
 /**
  * The pure IVR step engine (design §5.5). `step(state, input, env)` returns a new state and a list of
  * actions; it performs no I/O and reads no clock (the clock is `env.nowMs`), so the live runner and the
  * simulator execute exactly the same logic. Collected digits live only in `state.vars` and
  * `state.collected` in memory: they never appear in an action, so they can never reach the database,
- * a log or an event.
+ * a log or an event. The one exception is an `api_tool` node: the values of the flow variables it names
+ * (never a variable collected as `sensitive`, the validator refuses that) travel in its action to the
+ * application that owns the flow.
  */
 
 export type EngineInput =
@@ -17,6 +19,8 @@ export type EngineInput =
   | { t: 'playback'; id: number; ok: boolean }
   | { t: 'dial'; result: 'answered' | 'failed' }
   | { t: 'mode'; outcome: 'handover' | 'failed' | 'completed' }
+  /** Result of an asynchronous node task (api_tool, callback, voicemail stop); `id` is the action's id. */
+  | { t: 'task'; id: number; ok: boolean; vars?: Record<string, string> }
   /** The runtime restarted: resume at the fallback node. */
   | { t: 'recover' };
 
@@ -29,6 +33,12 @@ export type EngineAction =
   | { a: 'clearTimer'; token: string }
   | { a: 'ringback'; on: boolean; kind: 'tone' | 'moh' }
   | { a: 'dial'; target: DialTarget; timeoutSec: number }
+  /** conference: everybody who answers joins; queue: the first to answer wins and the others stop ringing. */
+  | { a: 'dialGroup'; targets: DialTarget[]; timeoutSec: number; mode: 'all' | 'first' }
+  | { a: 'apiTool'; id: number; node: string; endpointId: string; tool: string; params: Record<string, string>; outputs: string[]; timeoutSec: number }
+  | { a: 'callback'; id: number; delayMinutes: number }
+  | { a: 'voicemailStart'; maxSec: number }
+  | { a: 'voicemailStop'; id: number }
   | { a: 'startAi'; agentId: string; lang: string }
   | { a: 'startTranslation'; translatorId: string }
   | { a: 'setMode'; mode: 'human' }
@@ -48,7 +58,7 @@ export interface EngineEnv {
 
 export interface EngineState {
   node: string | null;
-  phase: '' | 'prompt' | 'wait' | 'first' | 'inter' | 'play' | 'announce' | 'dial' | 'ai' | 'bye';
+  phase: '' | 'prompt' | 'wait' | 'first' | 'inter' | 'play' | 'announce' | 'dial' | 'ai' | 'bye' | 'greet' | 'record' | 'task';
   lang: string;
   vars: Record<string, string>;
   steps: number;
@@ -67,6 +77,9 @@ export interface EngineState {
   interruptible: boolean;
   ended: boolean;
   transferTo: string | null;
+  taskSeq: number;
+  /** The id of the task the node waits for. */
+  task: number | null;
 }
 
 export function initialState(env: Pick<EngineEnv, 'graph' | 'nowMs'>): EngineState {
@@ -90,6 +103,8 @@ export function initialState(env: Pick<EngineEnv, 'graph' | 'nowMs'>): EngineSta
     interruptible: false,
     ended: false,
     transferTo: null,
+    taskSeq: 0,
+    task: null,
   };
 }
 
@@ -101,6 +116,9 @@ interface Ctx {
 
 const MAX_BUFFER = 32;
 const HANGUP_WAIT_MS = 15_000;
+const TASK_GRACE_MS = 5_000;
+const VOICEMAIL_DEFAULT_SEC = 120;
+const MAX_VAR_VALUE = 64;
 
 export function step(state: EngineState, input: EngineInput, env: EngineEnv): { state: EngineState; actions: EngineAction[] } {
   const s = structuredClone(state);
@@ -225,12 +243,38 @@ function enter(c: Ctx, id: string): void {
     case 'hours':
       return enter(c, isOpen(new Date(c.env.nowMs), n.timezone, n.weekly, n.holidays ?? []) ? n.open : n.closed);
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       if (n.announcePrompt) {
         if (!play(c, [n.announcePrompt], false)) return fail(c);
         s.phase = 'announce';
         return;
       }
       return startDial(c, n);
+    case 'api_tool': {
+      const params: Record<string, string> = {};
+      for (const [k, v] of Object.entries(n.params ?? {})) {
+        const val = s.vars[v];
+        if (val !== undefined) params[k] = val;
+      }
+      const timeoutSec = n.timeoutSec ?? 5;
+      const id = beginTask(c, (timeoutSec + 5) * 1000);
+      c.out.push({ a: 'apiTool', id, node: id_(c), endpointId: n.endpointId, tool: n.tool, params, outputs: n.outputs ?? [], timeoutSec });
+      return;
+    }
+    case 'callback': {
+      const id = beginTask(c, 15_000);
+      c.out.push({ a: 'callback', id, delayMinutes: n.delayMinutes ?? 15 });
+      return;
+    }
+    case 'voicemail':
+      if (n.greetingPrompt) {
+        if (!play(c, [n.greetingPrompt], false)) return fail(c);
+        s.phase = 'greet';
+        return;
+      }
+      return startVoicemail(c, n);
     case 'ai_agent':
       s.phase = 'ai';
       c.out.push({ a: 'startAi', agentId: n.agentId, lang: s.lang });
@@ -373,13 +417,66 @@ function languageDigit(c: Ctx, n: Extract<IvrNode, { type: 'language' }>, d: str
   c.s.phase = 'prompt';
 }
 
-// ------------------------------------------------------------------------------------------ transfer
+// ------------------------------------------------------------------------------------------ transfer, translation, conference, queue
 
-function startDial(c: Ctx, n: Extract<IvrNode, { type: 'transfer' }>): void {
+function startDial(c: Ctx, n: DialNode): void {
   const kind = n.ringback ?? 'tone';
+  const timeoutSec = n.ringTimeoutSec ?? 30;
   c.s.phase = 'dial';
   c.out.push({ a: 'ringback', on: true, kind });
-  c.out.push({ a: 'dial', target: n.target, timeoutSec: n.ringTimeoutSec ?? 30 });
+  if (n.type === 'conference' || n.type === 'queue') c.out.push({ a: 'dialGroup', targets: dialTargetsOf(n), timeoutSec, mode: n.type === 'conference' ? 'all' : 'first' });
+  else c.out.push({ a: 'dial', target: n.target, timeoutSec });
+}
+
+// ------------------------------------------------------------------------------------------ tasks and voicemail
+
+const id_ = (c: Ctx): string => c.s.node ?? '';
+
+/** An asynchronous step (API call, callback request, voicemail stop): the node waits for `task` with this id, or for the safety timer. */
+function beginTask(c: Ctx, safetyMs: number): number {
+  const id = ++c.s.taskSeq;
+  c.s.task = id;
+  c.s.phase = 'task';
+  setTimer(c, safetyMs);
+  return id;
+}
+
+function startVoicemail(c: Ctx, n: Extract<IvrNode, { type: 'voicemail' }>): void {
+  const maxSec = n.maxSeconds ?? VOICEMAIL_DEFAULT_SEC;
+  c.s.phase = 'record';
+  c.out.push({ a: 'voicemailStart', maxSec });
+  setTimer(c, maxSec * 1000);
+}
+
+function stopVoicemail(c: Ctx): void {
+  stopPlayback(c);
+  const id = beginTask(c, 20_000);
+  c.out.push({ a: 'voicemailStop', id });
+}
+
+function onTask(c: Ctx, i: { id: number; ok: boolean; vars?: Record<string, string> }): void {
+  const s = c.s;
+  const n = node(c, s.node);
+  if (!n) return;
+  // A voicemail whose recording could not start answers while still in the record phase.
+  if (n.type === 'voicemail' && s.phase === 'record') {
+    clearTimer(c);
+    return enter(c, n.onFailure);
+  }
+  if (s.phase !== 'task' || i.id !== s.task) return; // stale
+  s.task = null;
+  clearTimer(c);
+  if (n.type !== 'api_tool' && n.type !== 'callback' && n.type !== 'voicemail') return;
+  if (!i.ok) return enter(c, n.onFailure);
+  if (n.type === 'api_tool') {
+    // Only the declared outputs, only short plain strings: anything else makes the tool fail.
+    for (const name of n.outputs ?? []) {
+      const v = i.vars?.[name];
+      if (typeof v !== 'string' || v.length > MAX_VAR_VALUE) return enter(c, n.onFailure);
+    }
+    for (const name of n.outputs ?? []) s.vars[name] = i.vars![name]!;
+  }
+  enter(c, n.next);
 }
 
 // ------------------------------------------------------------------------------------------ inputs
@@ -415,6 +512,12 @@ function onDigit(c: Ctx, d: string): void {
     case 'language':
       if (s.phase === 'prompt' || s.phase === 'wait') languageDigit(c, n, d);
       return;
+    case 'voicemail':
+      if (s.phase === 'record' && d === '#') {
+        clearTimer(c);
+        stopVoicemail(c);
+      }
+      return;
     default:
       return; // digits are ignored while announcing, dialing, in the AI agent or hanging up
   }
@@ -446,6 +549,8 @@ function dispatch(c: Ctx, i: EngineInput): void {
       return onDial(c, i.result);
     case 'mode':
       return onMode(c, i.outcome);
+    case 'task':
+      return onTask(c, i);
   }
 }
 
@@ -478,6 +583,11 @@ function onTimer(c: Ctx): void {
     stopPlayback(c);
     return hangupNow(c, s.outcomeHint ?? 'hangup', n.cause);
   }
+  if (n.type === 'voicemail' && s.phase === 'record') return stopVoicemail(c); // the maximum length is reached
+  if (s.phase === 'task' && (n.type === 'api_tool' || n.type === 'callback' || n.type === 'voicemail')) {
+    s.task = null; // the answer came too late: it is ignored if it still arrives
+    return enter(c, n.onFailure);
+  }
 }
 
 function onPlaybackDone(c: Ctx): void {
@@ -507,7 +617,13 @@ function onPlaybackDone(c: Ctx): void {
       }
       return;
     case 'transfer':
+    case 'translation':
+    case 'conference':
+    case 'queue':
       if (s.phase === 'announce') startDial(c, n);
+      return;
+    case 'voicemail':
+      if (s.phase === 'greet') startVoicemail(c, n);
       return;
     case 'hangup':
       if (s.phase === 'bye') hangupNow(c, s.outcomeHint ?? 'hangup', n.cause);
@@ -520,12 +636,13 @@ function onPlaybackDone(c: Ctx): void {
 function onDial(c: Ctx, result: 'answered' | 'failed'): void {
   const s = c.s;
   const n = node(c, s.node);
-  if (!n || n.type !== 'transfer' || s.phase !== 'dial') return;
+  if (!n || !isDialNode(n) || s.phase !== 'dial') return;
   c.out.push({ a: 'ringback', on: false, kind: n.ringback ?? 'tone' });
   if (result === 'failed') return enter(c, n.onFailure);
   c.out.push({ a: 'setMode', mode: 'human' });
-  if (n.translation) {
-    c.out.push({ a: 'startTranslation', translatorId: n.translation.translatorId });
+  const translatorId = n.type === 'translation' ? n.translatorId : n.type === 'transfer' ? (n.translation?.translatorId ?? null) : null;
+  if (translatorId) {
+    c.out.push({ a: 'startTranslation', translatorId });
     return finish(c, 'translation');
   }
   finish(c, 'transferred');

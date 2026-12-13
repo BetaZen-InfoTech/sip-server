@@ -148,6 +148,12 @@ export class V1AiController {
       // Applications may hand over only to targets the orchestrator allows for their scope (never an external number).
       const target = b.handoverTo as { kind?: string } | null | undefined;
       if (target && target.kind === 'external') throw new AiError('target_not_allowed', 'an application cannot hand over to an external number');
+      const tenants = req.bindingScope?.tenantIds ?? null;
+      if (tenants && target && target.kind === 'voice_account') {
+        const vaId = (b.handoverTo as { voiceAccountId?: string }).voiceAccountId;
+        const va = await this.ctx.store.col('voice_accounts').findOne({ _id: vaId, app_id: this.appId(req) } as never, { projection: { tenant_id: 1 } }) as { tenant_id?: string | null } | null;
+        if (!va || !va.tenant_id || !tenants.includes(va.tenant_id)) throw new AiError('target_not_allowed', 'the voice account belongs to another tenant');
+      }
       await this.orch.stopAi(sid, { handoverTo: b.handoverTo ?? null }, this.actor(req), metaOf(req));
       return { ok: true as const };
     });

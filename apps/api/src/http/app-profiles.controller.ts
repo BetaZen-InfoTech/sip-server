@@ -62,10 +62,14 @@ export class AppProfilesController {
   async put(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
     const app = await this.app(id);
     const input = parseBody(SaveProfileInput, body);
-    if (app.kind === 'bizenly' && input.bizenly?.requireBinding === 'none') {
-      // Turning the binding requirement off weakens isolation: fresh MFA, like other loosening changes.
+    if (app.kind === 'bizenly' && input.bizenly) {
+      // Loosening isolation (binding off, tenant provisioning on, per-workstation cap raised or removed): fresh MFA.
       const current = (await this.ctx.profiles.exists(app._id)) ? await this.ctx.profiles.bizenly(app._id) : await this.ctx.profiles.ensureDefaults(app);
-      if (current.requireBinding === 'workstation' && !this.ctx.auth.isStepUpFresh(req.ownerSession!)) {
+      const next = input.bizenly;
+      const capLoosened = next.maxVoiceAccountsPerWorkstation !== undefined && current.maxVoiceAccountsPerWorkstation !== null && (next.maxVoiceAccountsPerWorkstation === null || next.maxVoiceAccountsPerWorkstation > current.maxVoiceAccountsPerWorkstation);
+      const loosened =
+        (next.requireBinding === 'none' && current.requireBinding === 'workstation') || (next.allowTenantProvisioning === true && !current.allowTenantProvisioning) || capLoosened;
+      if (loosened && !this.ctx.auth.isStepUpFresh(req.ownerSession!)) {
         throw new ApiError(403, 'step_up_required', 'confirm your identity again to continue');
       }
     }

@@ -74,7 +74,7 @@ sudo wg show wg-bzmgmt
 
 ## Rollback
 
-Every apply has a server-side timer. If you do not confirm, the previous configuration is restored. Manual stop if ever needed (runs on the VPS): `sudo systemctl stop wg-quick@wg-bzmgmt` or `wg-bzoffice`.
+Every apply has a server-side timer. If you do not confirm, the previous configuration is restored. If the server reboots while a change is unconfirmed, the rollback still happens at boot (or the timer is re-armed for the remaining time). A change that removes the peer you are connected through, or that routes a network the server already routes elsewhere, is refused. Manual stop if ever needed (runs on the VPS): `sudo systemctl stop wg-quick@wg-bzmgmt` or `wg-bzoffice`.
 
 ## Troubleshooting
 

@@ -129,7 +129,7 @@ Responses that carry a join token or TURN credentials are not stored by the idem
 
 ### Not in release 0.7.0
 
-These routes are **not registered** and answer 404, so nothing mocks them: other live call controls beyond answer, reject and rejoin; the `ai_agent` and `ivr` modes (Phase 10); `/v1/integrations/meta/provision` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
+These routes are **not registered** and answer 404, so nothing mocks them: other live call controls beyond answer, reject and rejoin; the `ai_agent` and `ivr` modes (Phase 10); `POST /v1/integrations/meta/connections` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
 
 ## Limits
 
@@ -153,7 +153,7 @@ These routes are **not registered** and answer 404, so nothing mocks them: other
 | `tenants:read` | List the application's tenants |
 | `calls:read` | Call state and history |
 | `calls:write` | Originate calls |
-| `calls:control` | Hang up calls (answer and reject arrive with Phase 9) |
+| `calls:control` | Hang up calls, answer, reject and rejoin ringing calls |
 | `numbers:read` | DIDs allocated to the application |
 | `recordings:read` | Recordings of the application's calls (Phase 12) |
 | `sip:endpoints` | Voice accounts (dedicated SIP endpoints) |
@@ -365,12 +365,12 @@ Scopes: `whatsapp:permissions` (request and read WhatsApp call permissions), `te
 
 | Operation | Route | Scope |
 |---|---|---|
-| `provisionMeta` | `POST /v1/integrations/meta/provision` (idempotent per application and phone number id) | `meta:provision` |
+| `provisionMeta` | `POST /v1/integrations/meta/connections` (idempotent per application and phone number id) | `meta:provision` |
 | `listMetaConnections`, `getMetaConnection` | `GET /v1/integrations/meta/connections[/:id]` | `meta:provision` |
-| `setMetaRoute` | `POST /v1/integrations/meta/connections/:id/route` | `numbers:route` |
+| `setMetaRoute` | `PATCH /v1/integrations/meta/connections/:id/route` | `numbers:route` |
 | `requestCallPermission` | `POST /v1/integrations/meta/connections/:id/permission-requests` (202) | `whatsapp:permissions` |
 | `getCallPermission` | `GET /v1/integrations/meta/connections/:id/permissions/:waId` (digits, no `+`) | `whatsapp:permissions` |
-| `createWhatsAppCall` | `POST /v1/integrations/meta/calls` (202, idempotent) | `calls:write` |
+| `createWhatsAppCall` | `POST /v1/whatsapp/calls` (202, idempotent) | `calls:write` |
 | `relayMetaWebhook` | `POST /v1/integrations/meta/webhook-relay` | `meta:provision` |
 
 `provision` body: `{ phoneNumberId, wabaId, businessNumber, tenantId? }` (for Meta and WAapi they must equal the mapping; a QR WAapi application gets `409 qr_session_not_supported`; Bizenly needs a workstation `tenantId`). The response has the connection (`id, phoneNumberId, wabaId, businessNumber, tenantId, state, blockers, callingDirection, outboundEnabled, route`), the SIP facts (`hostname`, port 5061, TLS, the endpoint identifier, a secret reference, never the password) and `ownerActionsRequired`. The application never receives the Meta token, the SIP password or server access; the owner finishes the setup in the panel.
@@ -438,8 +438,8 @@ Owner session and CSRF header on every mutation. "Confirm" means the call needs 
 | Method and path | Confirm | Purpose |
 |---|---|---|
 | `GET /setup/wizard`, `POST /setup/wizard/check` | | wizard state (stored) and a fresh check of all steps |
-| `GET /setup/steps/:id`, `POST /setup/steps/:id/check|defer|resume|attest` | | one step; defer needs a reason, attest records "confirmed by you" |
-| `GET /setup/report?format=json|md` | | readiness report download (no secrets) |
+| `GET /setup/steps/:id`, `POST /setup/steps/:id/check\|defer\|resume\|attest` | | one step; defer needs a reason, attest records "confirmed by you" |
+| `GET /setup/report?format=json\|md` | | readiness report download (no secrets) |
 | `GET /server/overview`, `GET /server/discovery`, `POST /server/discover` | | facts, the last privileged snapshot, a new snapshot job |
 | `POST /server/services/:unit/:action` | yes | allowed service action; `active_calls` (409) needs `{ force, confirm }` |
 | `POST /server/reboot`, `POST /server/reboot/cancel` | reboot yes | delayed reboot (`confirm: "REBOOT <hostname>"`), cancel |
@@ -450,15 +450,15 @@ Owner session and CSRF header on every mutation. "Confirm" means the call needs 
 | `POST /ssh/hardening/apply` | yes | `confirm: "HARDEN SSH"`, `acknowledgeConsoleRecovery: true` |
 | `POST /ssh/hardening/:id/confirm`, `POST /ssh/hardening/:id/rollback` | | confirm after a new login; roll back now |
 | `POST /ssh/hardening/revert` | yes | `confirm: "REVERT SSH HARDENING"` |
-| `GET /security/email-otp`, `POST /security/email-otp/activation/start|confirm`, `POST /security/email-otp/deactivate` | start, confirm, deactivate | email code activation (`confirm: "TURN OFF EMAIL OTP"`) |
-| `GET|PUT /security/alerts/settings`, `GET /security/alerts`, `POST /security/alerts/test` | PUT | alert mails |
-| `GET /security/webauthn`, `POST /security/webauthn/register/options|verify`, `PATCH|DELETE /security/webauthn/:id` | register, delete | security keys |
+| `GET /security/email-otp`, `POST /security/email-otp/activation/start\|confirm`, `POST /security/email-otp/deactivate` | start, confirm, deactivate | email code activation (`confirm: "TURN OFF EMAIL OTP"`) |
+| `GET\|PUT /security/alerts/settings`, `GET /security/alerts`, `POST /security/alerts/test` | PUT | alert mails |
+| `GET /security/webauthn`, `POST /security/webauthn/register/options\|verify`, `PATCH\|DELETE /security/webauthn/:id` | register, delete | security keys |
 | `POST /auth/webauthn/options`, `POST /auth/second-factor` (`method: "webauthn"`), `GET /auth/state` (`webauthnAvailable`) | | sign-in with a key |
 | `GET /config/sets`, `GET /config/sets/:id`, `GET /config/sets/:id/diff`, `GET /config/sets/:id/files/:fileId` | | configuration sets (secret files: 403 `secret_file`) |
-| `POST /config/sets/:id/validate|apply|rollback` | apply, rollback | validate; apply; rollback (typed confirmation) |
-| `GET /config/drift`, `POST /config/drift/scan`, `POST /config/drift/:fileId/accept|reconcile` | accept, reconcile | drift; `confirm: "ACCEPT <fileId>"` |
+| `POST /config/sets/:id/validate\|apply\|rollback` | apply, rollback | validate; apply; rollback (typed confirmation) |
+| `GET /config/drift`, `POST /config/drift/scan`, `POST /config/drift/:fileId/accept\|reconcile` | accept, reconcile | drift; `confirm: "ACCEPT <fileId>"` |
 | `GET /diagnostics/tests`, `POST /diagnostics/runs`, `GET /diagnostics/runs`, `GET /diagnostics/runs/:id`, `GET /diagnostics/runs/:id/report` | | diagnostics |
-| `GET|PUT /supervision/policy`, `GET /supervision/sessions`, `POST /supervision/calls/:callId/start`, `POST /supervision/sessions/:id/mode|stop` | PUT, start, mode | supervision |
+| `GET\|PUT /supervision/policy`, `GET /supervision/sessions`, `POST /supervision/calls/:callId/start`, `POST /supervision/sessions/:id/mode\|stop` | PUT, start, mode | supervision |
 
 New error codes: `step_not_found`, `step_not_deferrable`, `attestation_unknown`, `check_rate_limited`, `unit_not_allowed`, `action_not_allowed`, `active_calls`, `confirmation_mismatch`, `snapshot_missing`, `ssh_key_invalid`, `ssh_key_weak`, `ssh_user_not_allowed`, `ssh_key_exists`, `ssh_last_key`, `ssh_login_not_verified`, `ssh_verification_expired`, `ssh_no_login_yet`, `ssh_hardening_active`, `ssh_run_not_pending`, `ssh_no_new_login`, `ssh_root_lockout`, `smtp_not_configured`, `smtp_not_verified`, `delivery_failed`, `invalid_code`, `too_many_attempts`, `resend_cooldown`, `email_otp_active`, `webauthn_unavailable`, `webauthn_invalid`, `webauthn_challenge_expired`, `webauthn_credential_exists`, `webauthn_limit`, `config_set_unknown`, `drift_not_found`, `reconcile_unsupported`, `revision_not_kept`, `secret_file`, `diagnostics_running`, `rate_limited`, `supervision_disabled`, `supervision_mode_not_allowed`, `supervisor_endpoint_not_allowed`, `endpoint_offline`, `supervision_active`, `supervision_limit`, `notice_prompt_missing`, `app_call_not_allowed`, `mode_conflict`.
 
@@ -476,3 +476,20 @@ Owner-only, under `/admin/v1` (session cookie plus CSRF; step-up where noted). *
 | Downloads | `GET /artifacts`, `GET /artifacts/:id`, `POST /artifacts/:id/download` (POST on purpose), `DELETE /artifacts/:id`, `POST /artifacts/export-plan`, `/import-plan/preview` and `/apply`, `/netplan-secondary`, `/firewall-diff`, `/diagnostic-report` |
 
 Errors use the usual envelope. Network error codes include `cidr_overlap` (409), `change_pending` (409), `lockout_risk` (422), `protected_port` (422), `managed_elsewhere` (422), `carrier_fields_missing` (409), `carrier_overlap` (409), `routeros_unsupported` (422), `artifact_expired` (410) and `secret_consumed` (410).
+
+## Admin API additions in the gap round (owner routes under `/admin/v1`, not `/v1`)
+
+`/v1` and the SDK did not change for these routes, except the webhook event list (`voicemail.ready`, `callback.requested`) and the optional `ring.handover` field of `call.ringing`; the SDK is regenerated by the coordinator. All routes need the owner session; changes need step-up and are audited. `GET /admin/v1/openapi.json` lists every route found in the controllers (request schemas only where registered, others are marked `x-schema: not-registered`).
+
+| Route | Purpose |
+|---|---|
+| `GET /sip/trunks/from-handoff/:id`, `POST /sip/trunks/from-handoff/:id` | preview and create a disabled trunk from a carrier handoff (SIP-01) |
+| `POST /sip/dids/import` (dry run needs no step-up), `GET /sip/dids/export?trunkId=` | bulk numbers (SIP-03) |
+| `GET /did-routes/routing`, `GET /did-routes/:did/routing`, `PUT\|DELETE /did-routes/:did/schedule`, `PUT\|DELETE /did-routes/:did/fallback` | business hours and fallback (SIP-06) |
+| `GET /sip/channels` | channel usage against limits (DB-05) |
+| `GET /jobs?op=&status=&from=&to=&cursor=&limit=`, `GET /jobs/:id/events` (SSE, `Last-Event-ID`), `GET /jobs/:id/audit`, `GET /operations/runs?kind=`, `GET /operations/catalog`, `GET /operations/manual-commands` | Command Center (UI-14) |
+| `GET /config/sets/:id/files/:fileId/download`, `POST /config/secrets/rotate`, `POST /config/vault/key`, `POST /config/vault/reencrypt`, `GET /config/vault` | Configuration Center and secret operations (UI-13, AGT-02) |
+| `POST /domains/tls/renew`, `POST /domains/tls-test`, `GET\|PUT /domains/provider`, `POST /domains/provider/test\|plan\|apply` | TLS renewal and DNS provider (SSL-02, DNS-03) |
+| `GET /ivr/callbacks` | call-back requests of the IVR call-back node (503 when the service is not wired) |
+
+Headers (API-03): `Idempotency-Key` on job-starting mutations (a repeat returns the first response with `Idempotent-Replayed: true`; the same key with another request gives 422 `idempotency_key_reused`); `If-Match` with the `ETag` of `GET /config/sets/asterisk.generated` on its apply (a stale value gives 412 `precondition_failed`).

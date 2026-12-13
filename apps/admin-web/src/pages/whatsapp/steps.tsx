@@ -423,7 +423,7 @@ export function SipStep({ c, setConn, overview }: StepProps) {
         </div>
         <div>
           <dt className="text-xs text-slate-500">Opus in Asterisk</dt>
-          <dd>{c.capabilities?.opus_transcoder == null ? 'unknown' : c.capabilities.opus_transcoder ? 'available' : 'not installed, PCMA/PCMU are used'}</dd>
+          <dd>{c.capabilities?.opusTranscoder == null ? 'unknown' : c.capabilities.opusTranscoder ? 'available' : 'not installed, PCMA/PCMU are used'}</dd>
         </div>
         <div>
           <dt className="text-xs text-slate-500">SIP password</dt>
@@ -606,7 +606,7 @@ export function EnableStep({ c, setConn }: StepProps) {
         {busy && <Spinner />}Enable calling
       </button>
       <p className="mt-2 text-sm">
-        Calling at Meta: {c.capabilities?.calling_status ? <Badge tone={c.capabilities.calling_status === 'ENABLED' ? 'green' : 'gray'}>{c.capabilities.calling_status}</Badge> : <Badge tone="gray">unknown, run the checks</Badge>}
+        Calling at Meta: {c.capabilities?.callingStatus ? <Badge tone={c.capabilities.callingStatus === 'ENABLED' ? 'green' : 'gray'}>{c.capabilities.callingStatus}</Badge> : <Badge tone="gray">unknown, run the checks</Badge>}
       </p>
     </div>
   );

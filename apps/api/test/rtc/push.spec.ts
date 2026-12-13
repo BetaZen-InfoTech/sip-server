@@ -116,7 +116,7 @@ d('PushService', () => {
 
   describe('credentials', () => {
     it('stores FCM and APNs credentials encrypted in the vault and never returns or logs the private key', async () => {
-      expect(await svc.status(APP)).toEqual({ fcm: null, apns: null });
+      expect(await svc.status(APP)).toEqual({ fcm: null, apns: null, apnsTopicMismatch: 0 });
       expect(await svc.configured(APP)).toEqual({ fcm: false, apns: false });
       const s1 = await svc.setFcm(APP, { serviceAccountJson: serviceAccount() }, 'owner-1');
       expect(s1.fcm).toMatchObject({ configured: true, projectId: 'betazen-demo-1', clientEmail: 'push@betazen-demo-1.iam.gserviceaccount.com', updatedAt: NOW.toISOString() });
@@ -155,7 +155,7 @@ d('PushService', () => {
       expect(await vault.getByName(`push.fcm.${APP.replace(/-/g, "_")}`)).toBeNull();
       expect(await vault.getByName(`push.apns.${APP.replace(/-/g, "_")}`)).not.toBeNull();
       await db.transaction(async (tx) => svc.removeForApp(APP, tx));
-      expect(await svc.status(APP)).toEqual({ fcm: null, apns: null });
+      expect(await svc.status(APP)).toEqual({ fcm: null, apns: null, apnsTopicMismatch: 0 });
       expect(await vault.getByName(`push.apns.${APP.replace(/-/g, "_")}`)).toBeNull();
     });
   });

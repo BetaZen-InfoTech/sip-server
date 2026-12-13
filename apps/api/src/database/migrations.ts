@@ -5,6 +5,9 @@ import { up0010 } from './migration-0010'; // Phase 11
 import { up0011 } from './migration-0011';
 import { up0012 } from './migration-0012';
 import { up0013 } from './migration-0013';
+import { up0014 } from './migration-0014';
+import { up0015 } from './migration-0015';
+import { up0016 } from './migration-0016';
 
 /**
  * Ordered schema migrations (DB-01). Each one is idempotent: creating a collection, setting its
@@ -669,5 +672,20 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0013_setup_ops',
     description: 'Setup wizard, server discovery, SSH operations, WebAuthn, security alerts, configuration drift, diagnostics, call supervision',
     up: up0013,
+  },
+  {
+    id: '0014_did_routing',
+    description: 'DID-level business hours and fallback (did_routing); channel pool model documented, no new collection',
+    up: up0014,
+  },
+  {
+    id: '0015_transcript_crypto',
+    description: 'Transcript segments and summaries may hold their text encrypted (enc); existing rows are encrypted by the service at start, never rewritten here',
+    up: up0015,
+  },
+  {
+    id: '0016_ivr_nodes',
+    description: 'IVR callback requests (ivr_callbacks) for the callback node',
+    up: up0016,
   },
 ];

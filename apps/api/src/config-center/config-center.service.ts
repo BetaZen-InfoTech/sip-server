@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import type { Store } from '../database/mongo';
 import type { JobDoc, JobService, RequestMeta } from '../jobs/job.service';
@@ -10,6 +11,7 @@ import { ApiError } from '../http/http-support';
 import { p15col } from '../security/p15-security';
 import type { SipService } from '../telephony/sip.service';
 import { SipError } from '../telephony/sip.service';
+import { redactText } from '../jobs/redact';
 import { diffText, parseUnified, type FileDiff } from './diff';
 import { DriftService, readDriftFile, type DriftView } from './drift.service';
 import { allConfigSets, findConfigSet, findFileSet, type ConfigSetDef, type DriftState } from './sets';
@@ -34,6 +36,26 @@ export interface ConfigHistoryEntry {
   jobId: string | null;
   summary: string;
 }
+export interface ValidateView {
+  ok: boolean;
+  problems: string[];
+  preview: unknown;
+  /** Services that applying or restoring this set can reload or restart (informational). */
+  affectedServices: string[];
+  /** Calls in progress right now, or null when the call runtime cannot be asked. */
+  activeCalls: number | null;
+  callImpact: string;
+  /** Helper-side syntax check job (asterisk.generated only); poll it from the Command Center. */
+  helperCheck: { state: 'started'; jobId: string } | { state: 'unavailable'; reason: string } | null;
+}
+export interface FileDownload {
+  filename: string;
+  content: string;
+  /** 'redacted' = secret-looking lines removed; 'hash_only' = the file holds secrets, only its hash and metadata are exported. */
+  mode: 'full' | 'redacted' | 'hash_only';
+  sha256: string | null;
+}
+
 export interface DiffView {
   from: string;
   to: string;
@@ -47,6 +69,8 @@ export interface ConfigCenterDeps {
   sip: SipService;
   ops: OpsModule;
   rtc?: IceService;
+  /** Live call count for the Validate impact line (UI-13); absent means unknown. */
+  calls?: { status(): Promise<{ activeCalls: number }> };
   opsDir: string;
   now: () => Date;
   log: (l: 'warn' | 'error', m: string) => void;
@@ -61,14 +85,15 @@ interface VersionDoc {
   files: { pjsip: string; dialplan: string };
 }
 
-const SECRET_LINE = /(secret|password|passwd|token|key)\s*[=:]/i;
+const SECRET_LINE = /(secret|password|passwd|token|key)["']?\s*[=:]/i;
+const SECRET_DIRECTIVE = /\b(secret|password|passwd|token|api[_-]?key|authorization|bearer)\b["']?\s+["'\w]/i;
 const MAX_FILE_BYTES = 262_144;
 const READABLE_ROOTS = ['/etc/', '/usr/local/sbin/', '/lib/systemd/', '/usr/lib/systemd/'];
 
 function redactContent(text: string): string {
   return text
     .split('\n')
-    .map((l) => (SECRET_LINE.test(l) ? l.replace(/([=:])\s*.*$/, '$1 [REDACTED]') : l))
+    .map((l) => (SECRET_LINE.test(l) ? l.replace(/([=:])\s*.*$/, '$1 [REDACTED]') : SECRET_DIRECTIVE.test(l) || redactText(l) !== l ? l.replace(/^(\s*).*$/, '$1[REDACTED]') : l))
     .join('\n');
 }
 
@@ -240,16 +265,82 @@ export class ConfigCenterService {
     }
   }
 
+  /**
+   * One file as a download (UI-13): full text for non-secret generated content, secret-looking lines removed for installed files,
+   * hash and metadata only for files that hold secrets. Each export is audited; the controller sends it no-store.
+   */
+  async download(id: string, fileId: string, ref: string, actorId: string, meta: RequestMeta): Promise<FileDownload> {
+    const def = this.def(id);
+    if (!def.fileIds.includes(fileId)) throw new ApiError(404, 'not_found', 'unknown file in this set');
+    if (fileId === 'asterisk.betazen_dir') throw new ApiError(422, 'not_a_file', 'this entry is a directory');
+    const row = await this.driftSvc.row(fileId);
+    const base = (row?.path ?? '').split('/').pop() || `${fileId}.txt`;
+    const filename = base.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+    let out: FileDownload;
+    if (def.secretIds.includes(fileId)) {
+      const c = row?.current;
+      const lines = [
+        '# BetaZen SIP Controller: hash-only export',
+        `# file id: ${fileId}`,
+        `# path: ${row?.path ?? 'not scanned yet'}`,
+        `# sha256: ${c?.sha256 ?? 'unknown'}`,
+        `# size: ${c?.size ?? 'unknown'} bytes, mode: ${c?.mode ?? 'unknown'}, owner: ${c?.owner ?? 'unknown'}`,
+        `# last scan: ${row ? new Date(row.scanned_at).toISOString() : 'never'}`,
+        '# This file holds secrets, so its content is never exported. Compare the hash with: sha256sum <path>',
+      ];
+      out = { filename: `${filename}.hash.txt`, content: `${lines.join('\n')}\n`, mode: 'hash_only', sha256: c?.sha256 ?? null };
+    } else {
+      const f = await this.file(id, fileId, ref);
+      out = { filename, content: f.content, mode: f.redacted ? 'redacted' : 'full', sha256: createHash('sha256').update(f.content, 'utf8').digest('hex') };
+    }
+    await this.d.audit.append({ actorType: 'owner', actorId, action: 'config.file.downloaded', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'managed_file', targetId: fileId, details: { set: def.id, mode: out.mode, ref, sha256: out.sha256 } });
+    return out;
+  }
+
   // ------------------------------------------------------------------ actions
 
-  async validate(id: string, _actorId: string, _meta: RequestMeta): Promise<{ ok: boolean; problems: string[]; preview: unknown }> {
+  private async impact(def: ConfigSetDef): Promise<Pick<ValidateView, 'affectedServices' | 'activeCalls' | 'callImpact'>> {
+    const affectedServices = def.services ?? [];
+    let activeCalls: number | null = null;
+    try {
+      if (this.d.calls) activeCalls = (await this.d.calls.status()).activeCalls;
+    } catch {
+      activeCalls = null;
+    }
+    const touchesCalls = affectedServices.some((s) => ['asterisk', 'coturn', 'wireguard', 'ufw', 'nginx'].includes(s));
+    const callImpact =
+      activeCalls === null
+        ? 'The number of calls in progress could not be read.'
+        : activeCalls === 0
+          ? 'No calls are in progress.'
+          : touchesCalls
+            ? `${activeCalls} call(s) are in progress; applying a change here can interrupt or degrade them. Wait for a quiet moment or accept the risk.`
+            : `${activeCalls} call(s) are in progress; this set does not carry call media.`;
+    return { affectedServices, activeCalls, callImpact };
+  }
+
+  async validate(id: string, actorId: string, meta: RequestMeta): Promise<ValidateView> {
     const def = this.def(id);
+    const impact = await this.impact(def);
+    const done = async (v: Omit<ValidateView, 'affectedServices' | 'activeCalls' | 'callImpact'>): Promise<ValidateView> => {
+      await this.d.audit
+        .append({ actorType: 'owner', actorId, action: 'config.set.validated', result: v.ok ? 'success' : 'failure', ip: meta.ip, requestId: meta.requestId, targetType: 'config_set', targetId: def.id, details: { problems: v.problems.length, helperCheck: v.helperCheck?.state ?? null } })
+        .catch((e) => this.d.log('warn', `audit validate failed: ${String(e)}`));
+      return { ...v, ...impact };
+    };
     if (def.id === 'asterisk.generated') {
       try {
         const p = await this.d.sip.preview();
-        return { ok: true, problems: [], preview: { revision: p.revision, pendingChanges: p.pendingChanges, sha256: p.sha256, firewallCidrs: p.firewallCidrs } };
+        let helperCheck: ValidateView['helperCheck'] = null;
+        try {
+          const r = await this.d.sip.startValidation(actorId, meta);
+          helperCheck = { state: 'started', jobId: r.job._id };
+        } catch (e) {
+          helperCheck = { state: 'unavailable', reason: e instanceof JobError ? e.message : e instanceof Error ? e.message.slice(0, 160) : 'the helper check could not be started' };
+        }
+        return done({ ok: true, problems: [], preview: { revision: p.revision, pendingChanges: p.pendingChanges, sha256: p.sha256, firewallCidrs: p.firewallCidrs }, helperCheck });
       } catch (err) {
-        return { ok: false, problems: [err instanceof Error ? err.message : 'the configuration could not be rendered'], preview: null };
+        return done({ ok: false, problems: [err instanceof Error ? err.message : 'the configuration could not be rendered'], preview: null, helperCheck: null });
       }
     }
     // Other sets are validated by the helper when a baseline is restored; here only the recorded state is judged.
@@ -260,7 +351,7 @@ export class ConfigCenterService {
       if (!r) problems.push(`${f}: not scanned yet`);
       else if (r.state === 'missing' || r.state === 'unreadable') problems.push(`${f}: ${r.state}`);
     }
-    return { ok: problems.length === 0, problems, preview: { note: 'based on the last drift scan' } };
+    return done({ ok: problems.length === 0, problems, preview: { checked: 'recorded_state', note: 'Only the file state of the last drift scan was checked. The syntax check of this set (nginx -t, sshd -t and so on) runs when a baseline is restored; it is not run by Validate.' }, helperCheck: null });
   }
 
   async apply(id: string, actorId: string, meta: RequestMeta): Promise<{ job: JobDoc; revision?: number }> {

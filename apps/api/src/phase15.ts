@@ -3,6 +3,7 @@ import type { ApplicationService } from './apps/application.service';
 import type { OwnerAuthService } from './auth/owner-auth.service';
 import type { SmtpOtpMailer } from './auth/otp-mailer';
 import { ConfigCenterService } from './config-center/config-center.service';
+import { SecretOpsService } from './config-center/secret-ops.service';
 import type { AppConfig } from './config';
 import type { Store } from './database/mongo';
 import { classifyListeners as classify } from './server/exposure';
@@ -81,6 +82,7 @@ export interface Phase15Module {
   server: ServerModule;
   security: SecurityP15Module;
   config: ConfigCenterService;
+  secretOps: SecretOpsService;
   diagnostics: DiagnosticsService;
   supervision: SupervisionService;
   start(): void;
@@ -138,7 +140,8 @@ export function createPhase15(d: Phase15Deps): Phase15Module {
     log: (level, msg) => d.log(level, msg),
   });
 
-  const config = new ConfigCenterService({ store: d.store, audit: d.audit, jobs: d.jobs, sip: d.sip, ops: d.ops, rtc: d.rtc, opsDir, now: d.now, log: (l, m) => d.log(l, m) });
+  const config = new ConfigCenterService({ store: d.store, audit: d.audit, jobs: d.jobs, sip: d.sip, ops: d.ops, rtc: d.rtc, calls: d.calls, opsDir, now: d.now, log: (l, m) => d.log(l, m) });
+  const secretOps = new SecretOpsService({ audit: d.audit, jobs: d.jobs, vault: d.vault, keyring: d.keyring, keyFile: d.config.BETAZEN_MASTER_KEY_FILE, reloadCallCredentials: () => d.calls.reloadCredentials(), now: d.now, log: (l, m) => d.log(l, m) });
 
   const diagnostics = new DiagnosticsService({
     appConfig: d.config,
@@ -220,17 +223,24 @@ export function createPhase15(d: Phase15Deps): Phase15Module {
   const setup = new SetupWizardService({ store: d.store, audit: d.audit, nodeId, version: RELEASE_VERSION, now: d.now, makeContext, sources, log: (l, m) => d.log(l, m) });
 
   let started = false;
+  let driftTimer: NodeJS.Timeout | null = null;
   return {
     setup,
     server,
     security,
     config,
+    secretOps,
     diagnostics,
     supervision,
     start() {
       if (started) return;
       started = true;
       security.start();
+      // The hourly root timer rewrites drift.json; read it in so tampering between owner scans is audited and alerted.
+      const ingest = () => void config.driftSvc.ingest().catch((e) => d.log('warn', `drift ingest failed: ${String(e)}`));
+      driftTimer = setInterval(ingest, 5 * 60_000);
+      driftTimer.unref();
+      setTimeout(ingest, 20_000).unref();
       void d.store
         .col<{ _id: string; value: unknown }>('server_settings')
         .findOne({ _id: 'node.id' })
@@ -240,6 +250,7 @@ export function createPhase15(d: Phase15Deps): Phase15Module {
         .catch(() => undefined);
     },
     async stop() {
+      if (driftTimer) clearInterval(driftTimer);
       await security.stop().catch(() => undefined);
     },
   };

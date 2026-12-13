@@ -97,6 +97,15 @@ describe('FraudGuardService', () => {
     await expect(guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, spend: { ...DEFAULT_FRAUD_POLICY.spend, globalDailyMicros: 10_000_000 } }, 'owner-1')).rejects.toMatchObject({ status: 422, code: 'spend_needs_cost_card' });
   });
 
+  it('the rate-card gate also probes the international prefixes the policy allows (a +91-only card is not enough)', async () => {
+    await h.db.col('sip_trunks').updateOne({ name: 'jio-main' }, { $set: { enabled: true } });
+    await guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, international: 'allow_listed', internationalAllow: ['+44'] }, 'owner-1');
+    simulate.mockImplementation(async (q: { number: string }) => (q.number.startsWith('+91') ? { rated: { currency: 'INR', amountMicros: 1 } } : { unrated: true, reason: 'no rate' }));
+    expect(await guard.unratedTrunks()).toContain('jio-main');
+    simulate.mockResolvedValue({ rated: { currency: 'INR', amountMicros: 1 } });
+    expect(await guard.unratedTrunks()).not.toContain('jio-main');
+  });
+
   it('spend cap: refuses once the day total reaches the cap; unrated calls are refused while a cap is set', async () => {
     await guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, spend: { ...DEFAULT_FRAUD_POLICY.spend, appDailyMicros: 5_000_000 } }, 'owner-1');
     const a = { appId: 'app-1', endpointUsername: null };
@@ -124,6 +133,28 @@ describe('FraudGuardService', () => {
     for (const id of ['a', 'b', 'c']) expect((await adm({ ...a, sessionId: id })).ok).toBe(true);
     clock += 45_000; // past the 30 s refresh, far inside the time the rater needs
     expect(await adm({ ...a, sessionId: 'd' })).toMatchObject({ ok: false, reason: 'spend_cap_app' });
+  });
+
+  it('spend cap: a long call that has ended keeps its running cost counted until the rater books it, and is then counted once', async () => {
+    await guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, spend: { ...DEFAULT_FRAUD_POLICY.spend, appDailyMicros: 5_000_000 } }, 'owner-1');
+    const a = { appId: 'app-1', endpointUsername: null };
+    expect((await adm({ ...a, sessionId: 'long' })).ok).toBe(true); // reserves the 60 s estimate (2 units)
+    guard.spend.noteRunning('long', 'app-1', null, 6_000_000); // the watcher saw it run up to 6 units
+    clock += 200_000; // the call ended; the rater has not booked it yet (settle time 120 s + interval)
+    expect(await adm({ ...a, sessionId: 'next' })).toMatchObject({ ok: false, reason: 'spend_cap_app' });
+    // The rater books the leg: the snapshot has it, the reservation must stop counting.
+    await h.db.col('usage_records').insertOne({ _id: 'leg:long:c1', kind: 'call_leg', source: 'runtime', session_id: 'long', app_id: 'app-1', occurred_at: new Date(clock), period: '2026-12', quantity: 200, quantity_unit: 'second', status: 'provisional', rating_rev: 0, flags: [], created_at: new Date(clock), updated_at: new Date(clock), rating: { cost: { amount_micros: 6_000_000, currency: 'INR' } } } as never);
+    clock += 31_000;
+    await guard.spend.ensureFresh();
+    expect(guard.spend.spentApp('app-1')).toBe(6_000_000);
+    expect(guard.spend.spentApp('app-1', new Set(['x']))).toBe(6_000_000);
+  });
+
+  it('spend cap: the watcher excludes the live sessions it prices itself, so they are not counted twice', async () => {
+    await guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, spend: { ...DEFAULT_FRAUD_POLICY.spend, appDailyMicros: 50_000_000 } }, 'owner-1');
+    expect((await adm({ appId: 'app-1', endpointUsername: null, sessionId: 'live' })).ok).toBe(true);
+    expect(guard.spend.spentApp('app-1')).toBe(2_000_000);
+    expect(guard.spend.spentApp('app-1', new Set(['live']))).toBe(0);
   });
 
   it('a spend cap already reached also stops unrated destinations when unrated calls are allowed', async () => {

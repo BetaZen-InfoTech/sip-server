@@ -79,7 +79,8 @@ export class AiJobsService {
     const s = await this.settings.get();
     if (s.transcription.mode !== 'auto' || !s.compliance.acknowledged || !s.transcription.providerId) return;
     const rec = await aiCol<RecordingDoc>(this.store, 'recordings').findOne({ name, session_id: sid });
-    if (!rec) return;
+    // Translation track recordings (AI-06) are never sent to a provider automatically.
+    if (!rec || rec.kind === 'track') return;
     await this.enqueueTranscribe(sid, rec._id, null).catch((e) => {
       if (!(e instanceof AiError)) throw e;
     });
@@ -218,7 +219,7 @@ export class AiJobsService {
     const segs = await this.transcripts.segmentsOf(t._id);
     const text = segs.map((x) => `${x.speaker}: ${x.translation ? `${x.text} (${x.translation.text})` : x.text}`).join('\n').slice(0, 60_000);
     const language = t.languages[0] ?? 'en';
-    const model = prov.models.llm ?? (prov.kind === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash');
+    const model = prov.models.llm ?? (prov.kind === 'openai' ? 'gpt-4o-mini' : prov.kind === 'azure_openai' ? '' : 'gemini-2.5-flash');
     let out = '';
     for await (const c of stages.llm.chat(
       [

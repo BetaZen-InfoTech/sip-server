@@ -119,6 +119,16 @@ describe('WhatsApp (Meta) webhooks and call permissions', () => {
     await expect(w.h.ctx.meta.permissions.gate(c, WA_DIGITS)).rejects.toMatchObject({ code: 'call_rate_limited' });
   });
 
+  it('refuses a live temporary permission whose expiry is already past', async () => {
+    w.graph.state.perms.set(WA_DIGITS, { status: 'temporary', allowed: true, expired: true });
+    await expect(w.h.ctx.meta.permissions.gate(c, WA_DIGITS)).rejects.toMatchObject({ code: 'whatsapp_permission_required' });
+  });
+
+  it('treats a stored temporary permission without an expiry as expired', () => {
+    const p = { _id: 'x', status: 'temporary', expires_at: null } as never;
+    expect(w.h.ctx.meta.permissions.effective(p)).toBe('expired');
+  });
+
   it('sends permission requests within Meta limits and records them', async () => {
     const r = await w.h.ctx.meta.permissions.request(c, { to: WA_USER, kind: 'interactive' }, OWNER);
     expect(r).toMatchObject({ state: 'sent', metaMessageId: 'wamid.TESTMESSAGE' });

@@ -255,6 +255,7 @@ export class MetaController {
   }
 
   @Delete('connections/:id/permissions/:waId')
+  @RequireStepUp()
   @HttpCode(204)
   async removePermission(@Param('id') id: string, @Param('waId') waId: string, @Req() req: AppRequest) {
     const d = WaIdParam.safeParse(digitsOf(waId));

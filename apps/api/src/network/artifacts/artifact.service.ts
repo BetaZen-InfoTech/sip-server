@@ -202,13 +202,21 @@ export class ArtifactService {
     );
     if (!claimed) throw new NetError('secret_consumed', 'this file contained a key and was already downloaded once; create a new one');
     let text: string;
+    let keepSecret = false;
     try {
       const raw = await this.vault.getByName(claimed.secret_name!);
       if (raw === null || claimed.content_template === null) throw new NetError('artifact_expired', 'the secret for this file is gone; create a new one');
       const secrets = JSON.parse(raw) as Record<string, string>;
-      text = claimed.content_template.replace(SECRET_PLACEHOLDER, (_m, n: string) => secrets[n] ?? '');
+      const names = [...claimed.content_template.matchAll(SECRET_PLACEHOLDER)].map((m) => m[1]!);
+      if (names.some((n) => typeof secrets[n] !== 'string' || secrets[n] === '')) {
+        // Nothing was delivered: release the claim and keep the vault entry.
+        await this.col().updateOne({ _id: id }, { $set: { consumed_at: null }, $inc: { download_count: -1 } });
+        keepSecret = true;
+        throw new NetError('artifact_expired', 'a secret value of this file is missing; create a new one');
+      }
+      text = claimed.content_template.replace(SECRET_PLACEHOLDER, (_m, n: string) => secrets[n]!);
     } finally {
-      await this.vault.delete(claimed.secret_name!).catch(() => undefined);
+      if (!keepSecret) await this.vault.delete(claimed.secret_name!).catch(() => undefined);
     }
     // The rendered text is not stored; the template stays without values.
     await this.log(actor, 'artifact.downloaded', claimed, { once: true });

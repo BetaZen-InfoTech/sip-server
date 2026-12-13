@@ -15,7 +15,7 @@ export function SimulatorTab({ flow, dirty }: { flow: IvrFlowDetail; dirty: bool
   const [digit, setDigit] = useState('1');
   const [result, setResult] = useState<SimulationResult | null>(null);
 
-  const label = (i: SimulationInput) => ('digit' in i ? `press ${i.digit}` : 'timeout' in i ? 'no key pressed' : `transfer ${i.dial}`);
+  const label = (i: SimulationInput) => ('digit' in i ? `press ${i.digit}` : 'timeout' in i ? 'no key pressed' : 'task' in i ? `tool, voicemail or call-back ${i.task === 'ok' ? 'succeeds' : 'fails'}` : `transfer ${i.dial}`);
   const simulate = () =>
     run(async () => {
       setResult(
@@ -74,6 +74,12 @@ export function SimulatorTab({ flow, dirty }: { flow: IvrFlowDetail; dirty: bool
           </button>
           <button className="btn btn-secondary" disabled={inputs.length >= 100} onClick={() => setInputs([...inputs, { dial: 'failed' }])}>
             Transfer fails
+          </button>
+          <button className="btn btn-secondary" disabled={inputs.length >= 100} onClick={() => setInputs([...inputs, { task: 'ok' }])}>
+            Tool / voicemail / call-back succeeds
+          </button>
+          <button className="btn btn-secondary" disabled={inputs.length >= 100} onClick={() => setInputs([...inputs, { task: 'failed' }])}>
+            Tool / voicemail / call-back fails
           </button>
         </div>
       </div>

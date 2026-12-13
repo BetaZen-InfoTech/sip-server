@@ -3,6 +3,7 @@ import { AgentUnavailableError, type AgentClient } from '../agent/agent-client';
 import { OP_SCHEMAS, PAYLOAD_SCHEMAS, type OpName } from '../agent/ops';
 import { isDuplicateKey, type Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
+import { createLineRedactor, redactText } from './redact';
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
@@ -24,6 +25,8 @@ export interface JobDoc {
   exit_code?: number | null;
   error?: string | null;
   output: JobLine[];
+  /** Lines ever written (output keeps only the last MAX_LINES); absent on jobs recorded before 0.8.0. */
+  output_total?: number;
   /** Present (true) only while the job is unfinished. */
   active_lock?: true;
 }
@@ -46,6 +49,26 @@ type SuccessHook = (job: JobDoc) => Promise<void>;
 type FailureHook = (job: JobDoc, error: string | null) => Promise<void>;
 
 const MAX_LINES = 2000;
+
+export interface JobPageQuery {
+  op?: string;
+  status?: JobStatus;
+  from?: Date;
+  to?: Date;
+  cursor?: string;
+  limit: number;
+}
+
+export function encodeCursor(t: Date, id: string): string {
+  return Buffer.from(`${t.getTime()}|${id}`, 'utf8').toString('base64url');
+}
+
+export function decodeCursor(cursor: string): { t: Date; id: string } {
+  const [ms, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
+  const n = Number(ms);
+  if (!ms || !id || !Number.isInteger(n) || n < 0) throw new JobError('invalid_params', 'invalid cursor');
+  return { t: new Date(n), id };
+}
 
 /**
  * Privileged jobs: requested by the owner, executed by the agent, recorded with their full output.
@@ -149,9 +172,13 @@ export class JobService {
   /** The background part. Never throws: every outcome is written to the job and the audit log. */
   private async execute(job: JobDoc, actorId: string, payload?: unknown): Promise<void> {
     let writes: Promise<unknown> = Promise.resolve();
+    // Secrets that a tool echoed never reach the database (UI-14); PEM blocks are tracked across lines.
+    const redact = createLineRedactor();
     const append = (s: JobLine['s'], l: string) => {
-      const line: JobLine = { t: this.now(), s, l };
-      writes = writes.then(() => this.col().updateOne({ _id: job._id }, { $push: { output: { $each: [line], $slice: -MAX_LINES } } })).catch(() => undefined);
+      const line: JobLine = { t: this.now(), s, l: redact(l) };
+      writes = writes
+        .then(() => this.col().updateOne({ _id: job._id }, { $push: { output: { $each: [line], $slice: -MAX_LINES } }, $inc: { output_total: 1 } }))
+        .catch(() => undefined);
     };
     let ok = false;
     let exitCode: number | null = null;
@@ -169,6 +196,7 @@ export class JobService {
         exitCode = final.exitCode;
         error = final.error ?? null;
       }
+      if (error) error = redactText(error);
     } catch (err) {
       error = err instanceof AgentUnavailableError ? `${err.message}. Is betazen-agent running? (systemctl status betazen-agent)` : 'internal error while running the job';
     }
@@ -180,7 +208,7 @@ export class JobService {
           await hook(job);
         } catch (err) {
           ok = false;
-          error = `job succeeded but recording its result failed: ${err instanceof Error ? err.message : String(err)}`;
+          error = redactText(`job succeeded but recording its result failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }
@@ -213,6 +241,53 @@ export class JobService {
         await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
       }
     }
+  }
+
+  /**
+   * Filtered, cursor-paged list (newest first). The cursor is the opaque `created_at|_id` of the last
+   * row of the previous page; rows are ordered by (created_at, _id) so the order is total.
+   */
+  async page(q: JobPageQuery): Promise<{ jobs: Omit<JobDoc, 'output'>[]; nextCursor: string | null }> {
+    const filter: Record<string, unknown> = {};
+    if (q.op) filter.op = q.op.endsWith('.') ? { $regex: `^${q.op.replace(/\./g, '\\.')}` } : q.op;
+    if (q.status) filter.status = q.status;
+    const created: Record<string, Date> = {};
+    if (q.from) created.$gte = q.from;
+    if (q.to) created.$lte = q.to;
+    const and: Record<string, unknown>[] = [];
+    if (Object.keys(created).length) and.push({ created_at: created });
+    if (q.cursor) {
+      const c = decodeCursor(q.cursor);
+      and.push({ $or: [{ created_at: { $lt: c.t } }, { created_at: c.t, _id: { $lt: c.id } }] });
+    }
+    if (and.length) filter.$and = and;
+    const rows = await this.col()
+      .find(filter as never, { sort: { created_at: -1, _id: -1 }, limit: q.limit + 1, projection: { output: 0 } })
+      .toArray();
+    const more = rows.length > q.limit;
+    const jobs = more ? rows.slice(0, q.limit) : rows;
+    const last = jobs[jobs.length - 1];
+    return { jobs, nextCursor: more && last ? encodeCursor(last.created_at, last._id) : null };
+  }
+
+  /** Output lines with absolute sequence numbers greater than `after` (for the event stream). */
+  async linesAfter(id: string, after: number): Promise<{ status: JobStatus; lines: { seq: number; line: JobLine }[]; error: string | null; exitCode: number | null } | null> {
+    // Cheap poll first: the (up to 2 MB) output array is read only when it has new lines or the job has ended.
+    const light = await this.col().findOne({ _id: id }, { projection: { status: 1, output_total: 1, error: 1, exit_code: 1 } });
+    if (!light) return null;
+    const running = light.status !== 'succeeded' && light.status !== 'failed';
+    if (running && light.output_total !== undefined && light.output_total <= after) {
+      return { status: light.status, lines: [], error: light.error ?? null, exitCode: light.exit_code ?? null };
+    }
+    const j = await this.col().findOne({ _id: id }, { projection: { status: 1, output: 1, output_total: 1, error: 1, exit_code: 1 } });
+    if (!j) return null;
+    const total = j.output_total ?? j.output.length;
+    const first = total - j.output.length;
+    const lines: { seq: number; line: JobLine }[] = [];
+    j.output.forEach((line, i) => {
+      if (first + i >= after) lines.push({ seq: first + i, line });
+    });
+    return { status: j.status, lines, error: j.error ?? null, exitCode: j.exit_code ?? null };
   }
 
   async list(limit = 30) {

@@ -66,7 +66,7 @@ export class MetaPermissionService {
   /** The stored status with expiry applied. */
   effective(p: MetaPermissionDoc | null): MetaPermissionStatus {
     if (!p) return 'no_permission';
-    if (p.status === 'temporary' && p.expires_at && p.expires_at.getTime() <= this.d.now().getTime()) return 'expired';
+    if (p.status === 'temporary' && (!p.expires_at || p.expires_at.getTime() <= this.d.now().getTime())) return 'expired';
     return p.status;
   }
 
@@ -114,6 +114,7 @@ export class MetaPermissionService {
         const exhausted = live.startCall.limits.find((l) => l.used >= l.max);
         throw new MetaError(429, 'call_rate_limited', `Meta's call limit for this user is reached${exhausted ? ` (${exhausted.period})` : ''}`, { resetsAt: exhausted?.resetsAt?.toISOString() ?? null });
       }
+      if (live.status === 'temporary' && (!live.expiresAt || live.expiresAt.getTime() <= this.d.now().getTime())) throw new MetaError(403, 'whatsapp_permission_required', 'this WhatsApp user has not given call permission (or it expired)');
       return;
     }
     if (eff !== 'temporary' && eff !== 'permanent') throw new MetaError(403, 'whatsapp_permission_required', 'this WhatsApp user has not given call permission (or it expired)');
@@ -181,7 +182,7 @@ export class MetaPermissionService {
       updated_at: this.d.now(),
     };
     const prev = await this.perms().findOne({ _id });
-    if (prev && prev.event_at.getTime() > r.eventAt.getTime()) return;
+    if (prev && prev.event_at.getTime() >= r.eventAt.getTime() && (prev.status === 'revoked' || prev.event_at.getTime() > r.eventAt.getTime())) return;
     await this.perms().updateOne({ _id }, { $set: { ...doc, last_connected_call_at: prev?.last_connected_call_at ?? null } }, { upsert: true });
     try {
       await this.d.bus.publish({

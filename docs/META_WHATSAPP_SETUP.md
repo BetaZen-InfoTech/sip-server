@@ -83,6 +83,12 @@ concurrent calls 1000 versus 5000; header-based identification (`x-wa-meta-phone
    is audited). In the Meta App Dashboard (WhatsApp → Configuration) paste both, verify, and subscribe to `calls` and `messages`.
    If another backend already owns the app's callback, it forwards the raw body and signature to
    `POST /v1/integrations/meta/webhook-relay` (see [API_DOCUMENTATION.md](API_DOCUMENTATION.md)).
+
+   **The relayed `payload` must be Meta's exact request body as text.** The `payload` field is a UTF-8 string (not base64), and the HMAC
+   in `signature` (`X-Hub-Signature-256`) is verified over its bytes. Forward the raw body untouched: do not parse and re-serialise the JSON,
+   do not change whitespace, key order or escaping, do not add a BOM and do not re-encode it. Any byte-level change makes the signature
+   check fail and the relay is refused with 422 and the field `signature`. The same applies to apps that forward through a queue or a proxy:
+   keep the original body bytes (decode them as UTF-8 only to put them in the JSON string).
 6. **Network and TLS**: sip-meta hostname state, Meta IP ranges (fetch, review the diff, confirm), install the TLS certificate (job log).
 7. **SIP at Meta** (step-up): shows the exact JSON (no secrets), then configures Meta, vaults the password, enables the trunk. Then apply
    the SIP configuration (confirmation dialog, job log). If the number already has another SIP server, replacing it needs a typed
@@ -113,6 +119,11 @@ Blockers are shown as **BLOCKED** with a fix and who must act (you, Meta, server
 `sip_host_missing`, `api_host_missing`, `tls_not_ready`, `meta_ip_ranges_missing`, `runtime_direct_mode`, `sip_settings_missing`,
 `sip_password_missing`, `sip_server_owned_by_other_app`, `sip_apply_pending`, `calling_disabled_at_meta`, `can_receive_call_sip_blocked`,
 and the warnings `webhook_not_verified`, `route_missing`.
+
+`sip_apply_pending` is raised when the trunk is missing from the latest applied Asterisk revision, and also when the saved connection no longer matches what
+was applied: a SIP password reset, a changed hostname, channel limit, codec list, SRTP mode, username form or identify mode. The panel then shows
+that the running Asterisk configuration differs from the saved one until the next SIP apply. Connections applied before this check existed carry no
+signature and are not flagged until their next apply.
 
 ## Call permissions (business-initiated calls)
 

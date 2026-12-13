@@ -158,18 +158,18 @@ function StatusTab({ c, setConn, onDeleted }: StepProps & { onDeleted: () => voi
           <dl className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
             {(
               [
-                ['Display number', cap.display_phone_number],
-                ['Verified name', cap.verified_name],
-                ['Platform', cap.platform_type],
-                ['Quality rating', cap.quality_rating],
+                ['Display number', cap.displayPhoneNumber],
+                ['Verified name', cap.verifiedName],
+                ['Platform', cap.platformType],
+                ['Quality rating', cap.qualityRating],
                 ['Number status', cap.status],
-                ['Messaging limit', cap.messaging_limit ?? 'unknown, check WhatsApp Manager'],
-                ['Calling', cap.calling_status],
-                ['SIP', cap.sip_status],
-                ['Media key exchange', cap.srtp_key_exchange_protocol],
-                ['Can receive SIP calls', cap.can_receive_call_sip],
-                ['Webhook app subscribed', cap.waba_subscribed == null ? null : cap.waba_subscribed ? 'yes' : 'no'],
-                ['Opus in Asterisk', cap.opus_transcoder == null ? null : cap.opus_transcoder ? 'yes' : 'no'],
+                ['Messaging limit', cap.messagingLimit ?? 'unknown, check WhatsApp Manager'],
+                ['Calling', cap.callingStatus],
+                ['SIP', cap.sipStatus],
+                ['Media key exchange', cap.srtpKeyExchangeProtocol],
+                ['Can receive SIP calls', cap.canReceiveCallSip],
+                ['Webhook app subscribed', cap.wabaSubscribed == null ? null : cap.wabaSubscribed ? 'yes' : 'no'],
+                ['Opus in Asterisk', cap.opusTranscoder == null ? null : cap.opusTranscoder ? 'yes' : 'no'],
               ] as [string, string | null][]
             ).map(([k, v]) => (
               <div key={k}>
@@ -178,9 +178,9 @@ function StatusTab({ c, setConn, onDeleted }: StepProps & { onDeleted: () => voi
               </div>
             ))}
           </dl>
-          {cap.health_errors.length > 0 && (
+          {cap.healthErrors.length > 0 && (
             <ul className="mt-2 list-disc pl-5 text-sm text-rose-800">
-              {cap.health_errors.map((h) => (
+              {cap.healthErrors.map((h) => (
                 <li key={h.code}>
                   <span className="font-mono">{h.code}</span> {h.description}
                 </li>

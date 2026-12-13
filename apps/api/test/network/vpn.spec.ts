@@ -1,3 +1,4 @@
+import { DiagnoseInput } from '../../src/network/vpn/vpn-model';
 import { buildWireguardSpec } from '../../src/network/vpn/wg-spec';
 import { explain } from '../../src/network/vpn/vpn-diagnostics';
 import { generateWgKeyPair, publicKeyFromPrivate } from '../../src/network/vpn/wg-keys';
@@ -224,5 +225,12 @@ describe('VPN manager', () => {
 
   it('buildWireguardSpec leaves out revoked peers and unconfigured interfaces', () => {
     expect(buildWireguardSpec({ interfaces: [], peers: [], psks: new Map(), carrierCidrs: [], redact: true })).toBeNull();
+  });
+});
+
+describe('diagnose input', () => {
+  it('accepts only an IPv4 address as SIP target', () => {
+    expect(DiagnoseInput.safeParse({ sipTarget: { ip: '198.51.100.7', port: 5060 } }).success).toBe(true);
+    for (const ip of ['localhost', 'example.com', '::1', '1.2.3', '1.2.3.4 ', '999.1.1.1']) expect(DiagnoseInput.safeParse({ sipTarget: { ip } }).success).toBe(false);
   });
 });

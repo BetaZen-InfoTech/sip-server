@@ -112,6 +112,8 @@ describe('server SSH and service operations', () => {
     await expect(svc.control('asterisk', 'restart', {}, 'owner', meta)).rejects.toMatchObject({ code: 'active_calls' });
     await expect(svc.control('asterisk', 'restart', { force: true, confirm: 'wrong' }, 'owner', meta)).rejects.toMatchObject({ code: 'confirmation_mismatch' });
     await svc.control('asterisk', 'restart', { force: true, confirm: 'RESTART ASTERISK' }, 'owner', meta);
+    await expect(svc.control('betazen-api', 'restart', {}, 'owner', meta)).rejects.toMatchObject({ code: 'active_calls' });
+    await svc.control('betazen-api', 'restart', { force: true, confirm: 'RESTART API' }, 'owner', meta);
     await expect(svc.reboot({ confirm: 'REBOOT other' }, 'owner', meta)).rejects.toMatchObject({ code: 'confirmation_mismatch' });
     await expect(svc.reboot({ confirm: 'REBOOT host1' }, 'owner', meta)).rejects.toMatchObject({ code: 'active_calls' });
     await svc.reboot({ confirm: 'REBOOT host1', force: true, delaySeconds: 120 }, 'owner', meta);

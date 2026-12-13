@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { renderAsterisk, type RenderInput, type RenderTrunk } from '../../src/telephony/asterisk-render';
+import { passwordMd5, renderAsterisk, type RenderInput, type RenderTrunk } from '../../src/telephony/asterisk-render';
 
 /** The root helper's content validators against what the renderer emits for WhatsApp trunks, and against hostile variants. */
 const HELPER = join(__dirname, '..', '..', '..', '..', 'deploy', 'bz-helper');
@@ -60,5 +60,32 @@ d('bz-helper content validators, WhatsApp (Meta)', () => {
     expect(run('validate_dialplan', ok.replace('did,+919800012345', 'did,12345')).ok).toBe(false);
     expect(run('validate_dialplan', ok.replace('did,+919800012345', 'did,+9198;id')).ok).toBe(false);
     expect(run('validate_dialplan', ok.replace('did,+919800012345', 'did,${EXTEN}')).ok).toBe(false);
+  });
+
+  it('a configuration with a Meta trunk, a WebRTC endpoint and a fraud-limited endpoint passes the validators in both runtime modes (Phase 11 x 13)', () => {
+    const carrier: RenderTrunk = { name: 'jio-main', operator: 'jio', authMode: 'ip', host: '203.0.113.10', port: 5060, transport: 'udp', matchCidrs: ['203.0.113.0/28'], codecs: ['alaw'], dtmfMode: 'rfc4733', numberFormat: 'national0', maxChannels: 5, username: null, password: null, fromDomain: null, dids: [] };
+    const mix = (callRuntime: 'controlled' | 'direct'): RenderInput => ({
+      revision: 9,
+      callRuntime,
+      metaTls: { host: 'sip-meta.example.com' },
+      trunks: [trunk(), carrier],
+      endpoints: [
+        { username: 'alice', extension: '1001', displayName: 'Alice', codecs: ['alaw'], maxContacts: 1, passwordMd5: passwordMd5('alice', 'p'), outbound: { trunkName: 'jio-main', callerE164: '+911140000001', allowedPrefixes: ['+91'], maxConcurrent: 2 } },
+        { username: 'web1', extension: '1002', displayName: 'Web', codecs: ['ulaw'], maxContacts: 1, passwordMd5: passwordMd5('web1', 'p'), outbound: null, webrtc: true },
+      ],
+    });
+    for (const mode of ['controlled', 'direct'] as const) {
+      const r = renderAsterisk(mix(mode));
+      expect(r.pjsip).toContain('deny = 127.0.0.2/32'); // the non-WebRTC endpoint
+      expect(r.pjsip).toContain('webrtc = yes');
+      expect(run('validate_pjsip', r.pjsip)).toEqual({ ok: true, why: '' });
+      expect(run('validate_dialplan', r.dialplan)).toEqual({ ok: true, why: '' });
+      expect(run('validate_pjsip', r.pjsipRedacted)).toEqual({ ok: true, why: '' });
+    }
+    const direct = renderAsterisk(mix('direct')).dialplan;
+    expect(direct).toContain('[bz-eplimit]'); // direct mode: the guard limit is rendered and the validator accepts the bzep group
+    const controlled = renderAsterisk(mix('controlled')).dialplan;
+    expect(controlled).toContain('Stasis(bz-calls,did,+919800012345)'); // controlled mode: the Meta DID goes to the runtime
+    expect(controlled).not.toContain('[bz-eplimit]'); // the runtime enforces the limit there
   });
 });

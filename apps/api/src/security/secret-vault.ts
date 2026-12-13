@@ -60,6 +60,29 @@ export async function loadKeyringFile(path: string): Promise<MasterKeyring> {
 }
 
 /**
+ * Brings the in-memory keyring (shared by every holder) up to a keyring freshly read from the file after the
+ * privileged helper added a key version. Never loses a key: every version already held must be in the new
+ * keyring with the same bytes, and the current version may only move forward. Returns true when anything changed.
+ */
+export function adoptKeyring(target: MasterKeyring, fresh: MasterKeyring): boolean {
+  for (const [version, key] of target.keys) {
+    const other = fresh.keys.get(version);
+    if (!other || !other.equals(key)) throw new SecretVaultError(`the keyring file lost or changed key version ${version}; refusing to adopt it`);
+  }
+  if (fresh.current < target.current) throw new SecretVaultError('the keyring file moved the current key version backwards; refusing to adopt it');
+  let changed = fresh.current !== target.current;
+  const keys = target.keys as Map<number, Buffer>;
+  for (const [version, key] of fresh.keys) {
+    if (!keys.has(version)) {
+      keys.set(version, key);
+      changed = true;
+    }
+  }
+  target.current = fresh.current;
+  return changed;
+}
+
+/**
  * Derives a purpose-specific subkey for stored HMACs (recovery codes, application client
  * secrets, OTPs) from the OLDEST key in the keyring. Rotation adds newer keys and makes them
  * current, so the derived key, and every hash made with it, stays valid across rotation.
@@ -188,6 +211,11 @@ export class SecretVault {
 
   async delete(name: string, tx?: Tx): Promise<void> {
     await this.secrets.deleteOne({ name }, inTx(tx));
+  }
+
+  /** Secrets that hold at least one value not under the current master key version. */
+  async staleCount(): Promise<number> {
+    return this.secrets.countDocuments({ 'versions.key_version': { $ne: this.keyring.current } });
   }
 
   /**

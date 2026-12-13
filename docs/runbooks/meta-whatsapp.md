@@ -30,7 +30,7 @@ Setup Center step 12 shows the status honestly.
 
 | Error | What to do |
 |---|---|
-| Not installed yet | The Meta module arrives with its release; the wizard reports "not installed yet". |
+| Not installed yet | The wizard reports "not installed yet" for a part whose installer stage has not run (for example the sip-meta certificate); run the upgrade or issue the certificate from the panel. |
 
 ## Rollback
 

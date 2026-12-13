@@ -61,6 +61,7 @@ export const COLLECTIONS = [
   'voice_prompts',
   'did_routes',
   'ivr_runs',
+  'ivr_callbacks', // 0016
   'ai_providers',
   'ai_agents',
   'ai_agent_versions',
@@ -126,6 +127,8 @@ export const COLLECTIONS = [
   'configuration_drift',
   'diagnostic_runs',
   'supervision_sessions',
+  // 0014: DID-level business hours and fallback
+  'did_routing',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

@@ -123,8 +123,8 @@ export class RingService implements RingCoordinator {
     return va ? { va, ep } : null;
   }
 
-  async open(doc: CallSessionDoc, policy: RingPolicySnapshot): Promise<{ expiresAt: Date; targetVoiceAccountId: string }> {
-    const username = doc.endpoint_usernames[0] ?? '';
+  async open(doc: CallSessionDoc, policy: RingPolicySnapshot, targetUsername?: string): Promise<{ expiresAt: Date; targetVoiceAccountId: string }> {
+    const username = targetUsername ?? doc.endpoint_usernames[0] ?? '';
     const target = doc.app_id ? await this.targetOf(doc.app_id, username) : null;
     if (!doc.app_id || !target) throw new Error('the ring target is not a voice account of the call owner');
     const now = this.deps.now();
@@ -156,6 +156,14 @@ export class RingService implements RingCoordinator {
     } catch (err) {
       if (!isDuplicateKey(err)) throw err;
       const existing = await this.rings().findOne({ _id: doc._id });
+      // A handover may offer the same call again after an earlier offer ended unanswered: the finished row is replaced.
+      if (targetUsername && existing && !isRingActive(existing.state)) {
+        const swapped = await this.rings().replaceOne({ _id: doc._id, state: existing.state, version: existing.version }, row);
+        if (swapped.modifiedCount === 1) {
+          if (policy.directPush) void this.pushIncoming(row).catch((e) => this.warn(`direct push for ${row._id}: ${String(e)}`));
+          return { expiresAt: row.expires_at, targetVoiceAccountId: row.target_voice_account_id };
+        }
+      }
       return { expiresAt: existing?.expires_at ?? row.expires_at, targetVoiceAccountId: existing?.target_voice_account_id ?? row.target_voice_account_id };
     }
     if (policy.directPush) void this.pushIncoming(row).catch((e) => this.warn(`direct push for ${row._id}: ${String(e)}`));

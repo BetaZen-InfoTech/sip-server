@@ -21,7 +21,7 @@ export const storageTests: DiagTestDef[] = [
       if (seen.size === 0) return warn('Disk usage could not be read.');
       const worst = [...seen.values()].sort((a, b) => a.pct - b.pct)[0]!;
       const text = `${worst.pct.toFixed(0)}% free on the volume holding ${worst.path}`;
-      const fix = fixOf('Free space (old recordings, backups, logs) or enlarge the disk.', '#/recordings', 'runbooks/recording');
+      const fix = fixOf('Free space (old recordings, backups, logs) or enlarge the disk.', '#/calls', 'runbooks/recording');
       return worst.pct < 10 ? fail(text, fix) : worst.pct < 20 ? warn(text, fix) : pass(text);
     },
   },

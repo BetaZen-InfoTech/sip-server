@@ -26,6 +26,7 @@ export function ProviderForm({ kinds, existing, onClose, onSaved }: { kinds: Pro
   const info = kinds.find((k) => k.kind === kind);
   const [models, setModels] = useState<Partial<Record<AiCapability, string>>>(existing?.models ?? {});
   const [voice, setVoice] = useState(existing?.defaultVoice ?? '');
+  const [host, setHost] = useState(existing?.endpointHost ?? '');
   const [enabled, setEnabled] = useState(existing?.enabled ?? true);
   const [rates, setRates] = useState<ProviderRates>(existing?.rates ?? { currency: 'USD' });
   const [allowed, setAllowed] = useState<string[]>(existing?.allowedAppIds ?? []);
@@ -41,7 +42,7 @@ export function ProviderForm({ kinds, existing, onClose, onSaved }: { kinds: Pro
     await run(async () => {
       const cleanModels = Object.fromEntries(Object.entries(models).filter(([, v]) => v)) as Partial<Record<AiCapability, string>>;
       const cleanRates: ProviderRates | undefined = Object.entries(rates).some(([k, v]) => k !== 'currency' && v) ? { ...rates, currency: rates.currency.toUpperCase() } : undefined;
-      const body = { name: name.trim(), models: cleanModels, defaultVoice: voice.trim() || undefined, rates: cleanRates, allowedAppIds: allowed };
+      const body = { name: name.trim(), models: cleanModels, defaultVoice: voice.trim() || undefined, ...(info?.endpointHostExample ? { endpointHost: host.trim().toLowerCase() } : {}), rates: cleanRates, allowedAppIds: allowed };
       if (existing) await api('PATCH', `/ai/providers/${existing.id}`, { ...body, enabled });
       else await api('POST', '/ai/providers', { ...body, kind });
       await onSaved();
@@ -72,11 +73,17 @@ export function ProviderForm({ kinds, existing, onClose, onSaved }: { kinds: Pro
               Functions: <strong>{info.capabilities.join(', ')}</strong>. Verified against the provider documentation on {info.verifiedAt}.
             </div>
             <div className="mt-1">{info.keyHelp}</div>
+            {info.notes && <div className="mt-1 text-xs" data-testid="provider-kind-notes">{info.notes}</div>}
             <div className="mt-1 text-xs">
               Get a key in the provider console:{' '}
               <span className="font-mono">{info.consoleUrl}</span>. Documentation: <span className="font-mono">{info.docsUrl}</span>
             </div>
           </div>
+        )}
+        {info?.endpointHostExample && (
+          <Field label="Resource host" hint={`Only the host name, for example ${info.endpointHostExample}. Other hosts are refused.`}>
+            <input className="input font-mono" value={host} onChange={(e) => setHost(e.target.value)} maxLength={120} required data-testid="provider-endpoint-host" />
+          </Field>
         )}
         <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
           {(info?.capabilities ?? []).map((c) => (

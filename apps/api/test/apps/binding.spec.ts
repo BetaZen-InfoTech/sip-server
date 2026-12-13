@@ -132,3 +132,42 @@ describe('bound token behaviour on /v1/me and listings', () => {
     expect(all.body.items).toHaveLength(3);
   });
 });
+
+describe('event stream binding (streamFilter, the predicate behind the WebSocket)', () => {
+  const env = (tenantId: string | null, voiceAccountId?: string) => ({ tenantId, data: voiceAccountId ? { voiceAccountId } : {} });
+  const authOf = async (params?: Record<string, unknown>) => {
+    const t = await w.token(params);
+    return h.ctx.apps.authenticate(t.token);
+  };
+
+  it('a workstation token never receives another workstation or agency events, nor events without a tenant', async () => {
+    const a = await authOf({ workstation_id: 'wsA1' });
+    const f = (await h.ctx.binding.streamFilter({ app: a.app, binding: a.binding ?? null }))!;
+    expect(f(env(w.tenant.wsA1))).toBe(true);
+    expect(f(env(w.tenant.wsA2))).toBe(false);
+    expect(f(env(w.tenant.wsB1))).toBe(false);
+    expect(f(env(null))).toBe(false);
+  });
+
+  it('an agency token receives its workstations and nothing of the other agency; a voice-account token only its account', async () => {
+    const ag = await authOf({ agency_id: 'ag-A' });
+    const fa = (await h.ctx.binding.streamFilter({ app: ag.app, binding: ag.binding ?? null }))!;
+    expect([w.tenant.wsA1, w.tenant.wsA2].map((t) => fa(env(t)))).toEqual([true, true]);
+    expect(fa(env(w.tenant.wsB1))).toBe(false);
+    const v = await authOf({ voice_account_id: w.va.wsA1 });
+    const fv = (await h.ctx.binding.streamFilter({ app: v.app, binding: v.binding ?? null }))!;
+    expect(fv(env(w.tenant.wsA1, w.va.wsA1))).toBe(true);
+    expect(fv(env(w.tenant.wsA1, 'another-account'))).toBe(false);
+    expect(fv(env(w.tenant.wsA1))).toBe(false);
+    expect(fv(env(w.tenant.wsB1, w.va.wsA1))).toBe(false);
+  });
+
+  it('an unbound token of an application that requires binding is refused (403 binding_required); with require_binding none it keeps the whole stream', async () => {
+    const u = await authOf();
+    expect(await h.ctx.binding.streamFilter({ app: u.app, binding: null })).toBeNull();
+    await h.ctx.profiles.save(u.app, { bizenly: { requireBinding: 'workstation' } }, { id: 'owner-1' });
+    await expect(h.ctx.binding.streamFilter({ app: u.app, binding: null })).rejects.toMatchObject({ status: 403, code: 'binding_required' });
+    const bound = await authOf({ workstation_id: 'wsA1' });
+    expect(await h.ctx.binding.streamFilter({ app: bound.app, binding: bound.binding ?? null })).not.toBeNull();
+  });
+});

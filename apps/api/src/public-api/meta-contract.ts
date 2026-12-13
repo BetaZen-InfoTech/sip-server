@@ -146,7 +146,7 @@ export const META_ROUTES: readonly RouteSpec[] = [
     tag: 'WhatsApp',
     body: CreateWhatsAppCallInput,
     response: { status: 202, schema: z.object({ id: uuid, state: z.literal('originating'), to: z.string(), connectionId: uuid, voiceAccountId: uuid }) },
-    errors: common('not_found', 'validation_failed', 'meta_not_ready', 'business_initiated_unavailable', 'whatsapp_permission_required', 'call_rate_limited', 'opted_out', 'voice_account_not_ready', 'endpoint_offline', 'runtime_unavailable', 'outbound_blocked', 'idempotency_key_reused', 'idempotency_in_progress'),
+    errors: common('not_found', 'validation_failed', 'meta_not_ready', 'business_initiated_unavailable', 'whatsapp_permission_required', 'call_rate_limited', 'opted_out', 'voice_account_not_ready', 'endpoint_offline', 'runtime_unavailable', 'outbound_blocked', 'fraud_blocked', 'spend_cap_reached', 'idempotency_key_reused', 'idempotency_in_progress'),
     idempotent: true,
   },
   {

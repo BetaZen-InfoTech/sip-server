@@ -98,6 +98,8 @@ const CONFIG_OPS = new Set([
   'ssh.harden_revert',
   'config.restore_baseline',
   'config.baseline',
+  'secret.rotate',
+  'vault.key_add',
 ]);
 
 export interface SecurityAlertDeps {

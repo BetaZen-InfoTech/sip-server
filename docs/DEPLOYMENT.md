@@ -1,6 +1,6 @@
 # Deployment, releases and updates
 
-Release 0.7.x (Phase 12). Status: **IMPLEMENTED**, tests written; live checks pending (see [TESTING.md](TESTING.md)). The release signing key and the release hosting URL are **owner inputs**: until you provide them the Update Center stays BLOCKED.
+Release tooling and update flow (Phase 12, INS-11 pipeline of the gap round). Status: **IMPLEMENTED**; the signing and publishing scripts, the bootstrap and the installer signature chain are **TESTED** with a throwaway key over `file://` (`release-pipeline.spec.ts`); a run against a real HTTPS host and a real signing key has not been done. The release signing key and the release hosting URL are **owner inputs**: until you provide them the Update Center and the one-command install stay BLOCKED (see [TESTING.md](TESTING.md) for the live checks).
 
 ## 1. Build a release
 
@@ -11,9 +11,9 @@ bash scripts/build-release.sh          # builds the API, the panel and the relea
 Outputs in `dist-release/`:
 
 - `betazen-sip-<version>.tar.gz`: `install.sh` and the `release/` tree;
-- `release-manifest.json`: **unsigned** manifest (schema 1).
+- `betazen-sip-<version>/release-manifest.json`: **unsigned** manifest (schema 1), one per version (a copy with the same bytes is written to `dist-release/release-manifest.json`).
 
-The manifest names the version, channel, publish time, the oldest version it may upgrade from, supported OS and architecture (Ubuntu 24.04, x86_64), the artifact file with its size and sha256, the sha256 of `install.sh`, the migration ids it contains, which of them are irreversible, whether the upgrade is disruptive or restarts Asterisk, the changelog and rollback notes.
+The manifest names the version, channel, publish time, the oldest version it may upgrade from, supported OS and architecture (Ubuntu 24.04, x86_64), the artifact file with its size and sha256, the sha256 of `install.sh`, the sha256 of `release/MANIFEST` (`bundleManifestSha256`, INS-11), the migration ids it contains, which of them are irreversible, whether the upgrade is disruptive or restarts Asterisk, the changelog and rollback notes.
 
 ## 2. Sign it
 
@@ -22,13 +22,15 @@ You hold an Ed25519 key pair. The private key never goes on the server.
 ```bash
 openssl genpkey -algorithm ED25519 -out release-signing.key       # once; keep it offline
 openssl pkey -in release-signing.key -pubout -out release-signing.pub
-bash scripts/sign-release.sh dist-release/release-manifest.json release-signing.key
-# writes dist-release/release-manifest.json.sig  (base64 of the raw 64-byte signature)
+bash scripts/sign-release.sh dist-release/betazen-sip-<version>/release-manifest.json release-signing.key
+# writes dist-release/betazen-sip-<version>/release-manifest.json.sig  (base64 of the raw 64-byte signature)
 ```
 
 `sign-release.sh` never prints the key.
 
 ## 3. Host it
+
+`bash scripts/publish-release.sh --dist dist-release --version <v> --pubkey release-signing.pub --out site/` checks everything first (signature against your public key, tarball size and SHA-256, `installerSha256`, `bundleManifestSha256`, version, channel) and then writes the tree below plus `release-signing.pub`, `bootstrap.sh` and `SHA256SUMS`. A published `<version>/` is immutable. Upload `site/` unchanged; the HTTPS host and the key are yours (nothing is generated into the repository). The first install from this tree is described in [INSTALLATION.md](INSTALLATION.md) section 2a.
 
 Any static HTTPS host. Layout under your base address:
 
@@ -80,13 +82,13 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 | `--upgrade` | only on an existing installation; runs the idempotent path and prints `BZ-INSTALL-RESULT ok version=<v>` or `BZ-INSTALL-RESULT failed stage=<s>` |
 | `--rollback` | switch `current` to the previous release, restart, health check |
 
-`--repair` and `--uninstall` are still not available. The new stage `s150_ops` installs `age` and the MongoDB database tools and creates the ops directories and the backup units; a failed tool install is a warning (backups then report `tools_missing`), not a failed install.
+`--repair`, `--config=FILE`, `--allow-call-drop` and `--uninstall` were added later (see [INSTALLATION.md](INSTALLATION.md) sections 11 and 13). The stage `s150_ops` installs `age` and the MongoDB database tools and creates the ops directories and the backup units; a failed tool install is a warning (backups then report `tools_missing`), not a failed install.
 
 ## 8. Limits
 
 - One server. No staged or canary rollout.
 - Upgrades are signed-release only. There is no "update from git".
-- Release hosting and the signing key are yours; this repository ships the tooling only (INS-11 partial).
+- Release hosting and the signing key are yours; this repository ships the tooling and the tests (INS-11 is BLOCKED externally on the key and the HTTPS host). No signing key, public key or address is stored in the repository.
 
 ## 9. Phase 13: what changes for a deployment
 
@@ -96,3 +98,26 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 - **Client change.** WebRTC clients must send a ticket (`?bzt=...`) obtained from `POST /v1/webrtc/session` or `/v1/webrtc/ws-ticket`. For a rollout, switch the ticket mode to `monitor` (up to 7 days) in SIP security > WebSocket access, update the clients, watch the "without ticket" counter fall to zero, then return to `enforce`.
 - **Rolling back.** The code rollback of the Update Center works when migration `0011_hardening` was not applied; after it was applied use a restore of the pre-upgrade backup (the Update Center says which). The nginx and systemd changes are managed files that the previous release's installer rewrites.
 - **Checks after a deployment** are listed in [TESTING.md](TESTING.md) (Phase 13 live checks 1 to 13). Until they have run, none of the Phase 13 controls is VERIFIED.
+
+## 10. Release pipeline checks (INS-11, INS-13)
+
+- `apps/api/test/ops/release-pipeline.spec.ts` runs sign, publish, bootstrap and the installer chain check with a throwaway key and a tiny fake release, and shows that a tampered manifest, tarball or signature, a swapped key and a wrong fingerprint are refused. It does not replace a real release.
+- `scripts/live/ins13-drill.sh` is the **live drill** for a disposable clean Ubuntu 24.04 server: two clean installs, SIGKILL mid-stage and resume, repair, a signed upgrade from the inbox, a forced failed upgrade with rollback, a port scan, and an evidence JSON. It refuses to run when it finds a production marker (`/etc/betazen-sip/PRODUCTION`), an installation it did not create, active calls, or when the hostname is not given. It has **not been run**: INS-13 stays BLOCKED until it is, on a server you can wipe.
+
+## 11. Upgrading from 0.7.0 to the current main
+
+The real upgrade, stage by stage, with what each one changes and what you must do afterwards, is [INSTALLATION.md](INSTALLATION.md) section 15. In short:
+
+- Back up, then upgrade through the Update Center (signed release) or `install.sh --upgrade` on the console. Migrations **0010 to 0016** run in order; none drops or rewrites owner data.
+- Always-stages that are new since 0.7.0: `s147_meta_tls`, `s152_sip_guard`, `s155_network`, `s155_setup_ops`, `s155_hardening` (and `s150_ops` gains a backup hold directory). No new public port.
+- Behaviour that starts **off or in monitor mode** so nothing existing breaks: WebSocket ticket (monitor, 7 days), the fail2ban SIP jail (disabled), loose endpoint limits, AI disclosure templates not required for existing application agents.
+- **Rollback.** After migration 0011 (and later) a code-only rollback is refused; use "code and restore" (data created after the upgrade is lost, it stays in the pre-restore snapshot).
+- **You do afterwards:** approve an AI disclosure template if you use application agents, review SIP security and enable the SIP jail, move WebRTC clients to tickets and then enforce, run the Diagnostics and the Configuration Center drift scan, and open the setup wizard to see which steps still need your input.
+- **Owner input still needed for the release pipeline itself:** your Ed25519 signing key, an HTTPS host, and (for the drill in section 10) a disposable clean Ubuntu 24.04 server.
+
+### Details of the pipeline that are easy to miss
+
+- **Channel pointer.** `publish-release.sh` never moves `<channel>/release-manifest.json` back to an older version: it prints "left unchanged" and still publishes `<version>/`. Pass `--allow-downgrade` to move the pointer back on purpose.
+- **Optional `bundleManifestSha256`.** Manifests signed for 0.7.0 do not have it and stay valid in the helper and the Update Center. When the signed manifest has it, the helper (`update-stage`) checks it against the staged `release/MANIFEST`, and `install.sh` (when `release-manifest.json` and its `.sig` sit next to it, as `bootstrap.sh` places them) checks signature, `installerSha256`, `bundleManifestSha256` and the per-file manifest, and fails closed when a manifest is present but no key is pinned.
+- **Bootstrap hand-over.** `bootstrap.sh` runs `install.sh` as a child and exits with its status (it does not `exec`), so its temporary directory is removed. It does not detach from your SSH session: run it inside `tmux`/`screen`, or, if the session drops, run `install.sh` from `/root/betazen-sip-<v>/` again (it resumes).
+- **The drill** (`scripts/live/ins13-drill.sh`) needs `--bootstrap-sha256` (the downloaded `bootstrap.sh` is checked before it runs as root) and a `--from` release that already ships `--repair`; `--from` and `--to` must be adjacent releases. It places an empty placeholder backup file so the uninstaller's "fresh backup" guard lets the wipe through: acceptable only on a disposable server.

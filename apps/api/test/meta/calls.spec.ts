@@ -32,7 +32,7 @@ describe('WhatsApp (Meta) calls through the call runtime', () => {
       args: ['did', BIZ],
       caller: WA_USER,
       id: `a-${Math.random().toString(16).slice(2, 10)}`,
-      variables: { 'PJSIP_HEADER(read,X-WA-Meta-Phone-Number-Id)': over.pnid ?? PNID, 'PJSIP_HEADER(read,Call-ID)': over.callId ?? 'wacid.INBOUND1' },
+      variables: { 'PJSIP_HEADER(read,X-WA-Meta-Phone-Number-Id)': over.pnid ?? PNID, 'PJSIP_HEADER(read,X-WA-Meta-WACID)': over.callId ?? 'wacid.INBOUND1' },
     });
 
   it('refuses an inbound WhatsApp call while no route is set, and records it as a refused WhatsApp call', async () => {
@@ -40,6 +40,19 @@ describe('WhatsApp (Meta) calls through the call runtime', () => {
     const doc = await until(() => session(a));
     expect(doc).toMatchObject({ state: 'failed', channel: 'whatsapp', app_id: w.a.app._id, end_reason: 'rejected' });
     expect(doc.wa).toMatchObject({ connection_id: c._id, phone_number_id: PNID, wacid: 'wacid.INBOUND1' });
+  });
+
+  it('refuses a repeated INVITE of the same WhatsApp call: one session per call id', async () => {
+    await w.h.ctx.meta.connections.setRoute(c._id, { kind: 'voice_account', voiceAccountId: vaId }, OWNER);
+    const first = inbound({ callId: 'wacid.DUP0001' });
+    await until(async () => {
+      const d = await session(first);
+      return d && d.legs.length >= 2 ? d : null;
+    });
+    const second = inbound({ callId: 'wacid.DUP0001' });
+    const doc = await until(() => session(second));
+    expect(doc).toMatchObject({ state: 'failed', end_reason: 'rejected' });
+    expect(doc.legs.length).toBeLessThan(2);
   });
 
   it('rings the routed voice account, stamps ownership from the connection and moves the connection to tested on answer', async () => {

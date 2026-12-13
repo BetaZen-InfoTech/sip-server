@@ -64,6 +64,8 @@ const FAIL_LIMIT = 10;
 const LOCK_MS = 15 * 60_000;
 const MAX_KEYS = 20_000;
 const SETTINGS_CACHE_MS = 5_000;
+/** Tickets one voice account or owner endpoint may be issued per minute (reconnects need one each). */
+const SUBJECT_BURST_PER_MINUTE = 6;
 const HOUR_MS = 3_600_000;
 
 export const sha256hex = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
@@ -199,6 +201,9 @@ export class WsTicketService {
     const issued = await this.tickets().countDocuments({ app_id: subj.appId, issued_at: { $gte: since } });
     const cap = subj.appId ? s.perAppPerHour : s.ownerPerHour;
     if (issued >= cap) throw new RtcError(429, 'rate_limited', 'too many WebSocket tickets were issued in the last hour', { retryAfter: 60 });
+    // One identity needs one connection at a time: a burst cap per subject stops a single voice account from hoarding the shared connection slots.
+    const burst = await this.tickets().countDocuments({ subject_id: subj.subjectId, issued_at: { $gte: new Date(now.getTime() - 60_000) } });
+    if (burst >= SUBJECT_BURST_PER_MINUTE) throw new RtcError(429, 'rate_limited', 'too many WebSocket tickets for this account in the last minute', { retryAfter: 30 });
     const ticket = newWsTicket();
     const expires = new Date(now.getTime() + s.ttlSeconds * 1000);
     await this.tickets().insertOne({

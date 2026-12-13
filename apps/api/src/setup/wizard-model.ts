@@ -212,7 +212,7 @@ export const STEP_CATALOG: readonly StepDef[] = [
   },
   {
     id: 'ai_meta', number: 12, title: 'AI and Meta', purpose: 'AI providers have keys; the official Meta WhatsApp calling integration is configured when it is used.',
-    ownerPhase: 10, required: false, deferrable: true, links: [L('AI providers', '#/ai-providers'), L('Meta', '#/meta')], prerequisites: ['sip_runtime'],
+    ownerPhase: 10, required: false, deferrable: true, links: [L('AI providers', '#/ai-providers'), L('Meta', '#/whatsapp')], prerequisites: ['sip_runtime'],
     automatic: ['Stores provider keys encrypted and tests them with a real request'],
     external: [{ id: 'meta.approval', label: 'Meta approved WhatsApp Business Calling for my account', who: 'provider' }],
   },

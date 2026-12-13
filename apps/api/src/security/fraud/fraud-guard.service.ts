@@ -140,9 +140,19 @@ export class FraudGuardService implements FraudGuard {
   async unratedTrunks(): Promise<string[]> {
     const trunks = await this.d.store.col<{ name: string; enabled: boolean }>('sip_trunks').find({ enabled: true }).toArray();
     const out: string[] = [];
+    // Probe the national destination and every international prefix the policy allows: a card that prices only +91 is not enough.
+    const intl = (await this.policy().catch(() => null))?.internationalAllow ?? [];
+    const numbers = ['+919876543210', ...intl.filter((p) => /^\+\d{1,6}$/.test(p)).slice(0, 20).map((p) => `${p}${'9876543210'.slice(0, Math.max(4, 12 - p.length))}`)];
     for (const t of trunks) {
-      const r = await this.d.simulate({ kind: 'cost', scopeKey: `trunk:${t.name}`, usageKind: 'call_leg', direction: 'outbound', leg: 'trunk', number: '+919876543210', quantity: 60 }).catch(() => null);
-      if (!r || 'unrated' in r) out.push(t.name);
+      let unrated = false;
+      for (const number of numbers) {
+        const r = await this.d.simulate({ kind: 'cost', scopeKey: `trunk:${t.name}`, usageKind: 'call_leg', direction: 'outbound', leg: 'trunk', number, quantity: 60 }).catch(() => null);
+        if (!r || 'unrated' in r) {
+          unrated = true;
+          break;
+        }
+      }
+      if (unrated) out.push(t.name);
     }
     return out;
   }
@@ -254,7 +264,7 @@ export class FraudGuardService implements FraudGuard {
         if ('unrated' in r || r.rated.currency !== currency) {
           if (policy.spend.refuseUnrated) return refuse('spend_unrated');
         } else {
-          this.spend.addPending(a.appId, a.endpointUsername, r.rated.amountMicros);
+          this.spend.addPending(a.appId, a.endpointUsername, r.rated.amountMicros, a.sessionId);
         }
       }
       return { ok: true, limits: { endpointMaxConcurrent: epo?.max_concurrent ?? policy.endpointDefaults.maxConcurrent, appMaxConcurrent: appo?.max_concurrent ?? policy.appDefaults.maxConcurrent } };

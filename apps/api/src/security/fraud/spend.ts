@@ -35,7 +35,7 @@ const dayStart = (d: Date) => new Date(`${utcDay(d)}T00:00:00.000Z`);
 export class SpendTracker {
   private snap: SpendSnapshot;
   /** Estimates of admitted calls that the rater may not have booked yet; kept until SPEND_PENDING_TTL_MS, so a refresh never drops them early. */
-  private pending: { at: number; app: string | null; endpoint: string | null; micros: number }[] = [];
+  private pending: { at: number; app: string | null; endpoint: string | null; micros: number; sessionId: string | null }[] = [];
   private inflight: Promise<void> | null = null;
 
   constructor(private readonly d: { store: Store; now: () => Date; currency: () => Promise<string> }) {
@@ -51,25 +51,40 @@ export class SpendTracker {
     const min = this.d.now().getTime() - SPEND_PENDING_TTL_MS;
     if (this.pending.length && this.pending[0]!.at < min) this.pending = this.pending.filter((p) => p.at >= min);
   }
-  private sumPending(pred: (p: { app: string | null; endpoint: string | null }) => boolean): number {
+  /** `exclude`: live sessions the caller prices itself (the watcher adds their running estimate), so they are not counted twice. */
+  private sumPending(pred: (p: { app: string | null; endpoint: string | null }) => boolean, exclude?: ReadonlySet<string>): number {
     this.prune();
     let t = 0;
-    for (const p of this.pending) if (pred(p)) t += p.micros;
+    for (const p of this.pending) if (pred(p) && !(exclude && p.sessionId && exclude.has(p.sessionId))) t += p.micros;
     return t;
   }
-  spentGlobal(): number {
-    return this.snap.global + this.sumPending(() => true);
+  spentGlobal(exclude?: ReadonlySet<string>): number {
+    return this.snap.global + this.sumPending(() => true, exclude);
   }
-  spentApp(id: string): number {
-    return (this.snap.apps.get(id) ?? 0) + this.sumPending((p) => p.app === id);
+  spentApp(id: string, exclude?: ReadonlySet<string>): number {
+    return (this.snap.apps.get(id) ?? 0) + this.sumPending((p) => p.app === id, exclude);
   }
-  spentEndpoint(name: string): number {
-    return (this.snap.endpoints.get(name) ?? 0) + this.sumPending((p) => p.endpoint === name);
+  spentEndpoint(name: string, exclude?: ReadonlySet<string>): number {
+    return (this.snap.endpoints.get(name) ?? 0) + this.sumPending((p) => p.endpoint === name, exclude);
   }
 
-  addPending(appId: string | null, endpoint: string | null, micros: number): void {
+  addPending(appId: string | null, endpoint: string | null, micros: number, sessionId: string | null = null): void {
     if (!(micros > 0)) return;
-    this.pending.push({ at: this.d.now().getTime(), app: appId, endpoint, micros });
+    this.pending.push({ at: this.d.now().getTime(), app: appId, endpoint, micros, sessionId });
+  }
+
+  /**
+   * The watcher's running estimate of a live call replaces the 60 s admission estimate of that session and keeps it for another
+   * SPEND_PENDING_TTL_MS after the last tick, so the cost of a long call that has just ended still counts until the rater has booked it.
+   */
+  noteRunning(sessionId: string, appId: string | null, endpoint: string | null, micros: number): void {
+    if (!(micros > 0)) return;
+    const now = this.d.now().getTime();
+    const cur = this.pending.find((p) => p.sessionId === sessionId);
+    if (cur) {
+      cur.micros = Math.max(cur.micros, micros);
+      cur.at = now;
+    } else this.pending.push({ at: now, app: appId, endpoint, micros, sessionId });
   }
 
   async ensureFresh(): Promise<void> {
@@ -111,7 +126,22 @@ export class SpendTracker {
       if (r._id.endpoint) next.endpoints.set(r._id.endpoint, (next.endpoints.get(r._id.endpoint) ?? 0) + r.micros);
     }
     this.snap = next;
+    await this.dropBooked();
     this.prune();
+  }
+
+  /** A call the rater has booked is in the snapshot now: its estimate must stop counting (it would be counted twice). */
+  private async dropBooked(): Promise<void> {
+    const ids = [...new Set(this.pending.map((p) => p.sessionId).filter((x): x is string => !!x))];
+    if (!ids.length) return;
+    const booked = await this.d.store
+      .col<{ session_id: string }>('usage_records')
+      .find({ kind: 'call_leg', session_id: { $in: ids }, status: { $in: ['provisional', 'final'] }, 'rating.cost.amount_micros': { $exists: true, $ne: null } } as never, { projection: { session_id: 1 } })
+      .toArray()
+      .catch(() => []);
+    if (!booked.length) return;
+    const done = new Set(booked.map((b) => b.session_id));
+    this.pending = this.pending.filter((p) => !(p.sessionId && done.has(p.sessionId)));
   }
 }
 
@@ -173,6 +203,12 @@ export class SpendWatcher {
         const r = await this.d.simulate({ kind: 'cost', scopeKey: `trunk:${s.trunk_name}`, usageKind: 'call_leg', direction: 'outbound', leg: 'trunk', number: s.to, quantity: Math.max(0, Math.round((now - s.answered_at!.getTime()) / 1000)) }).catch(() => null);
         if (r && 'rated' in r) est.set(s._id, r.rated.amountMicros);
       }
+      // The running estimate replaces whatever the guard reserved for a live session (and survives its end, see noteRunning).
+      const live = new Set(calls.map((s) => s._id));
+      for (const s of calls) {
+        const m = est.get(s._id);
+        if (m !== undefined) this.d.tracker.noteRunning(s._id, s.app_id ?? null, s.endpoint_usernames[0] ?? null, m);
+      }
       const cut = new Map<string, { reason: string; subject: string }>();
       // Newest first, until the subject is back under its cap; calls already cut for another subject no longer count.
       const cutNewest = (subjectCalls: ActiveSessionSnapshot[], spent: number, cap: number, reason: string, subject: string) => {
@@ -184,14 +220,14 @@ export class SpendWatcher {
           total -= est.get(s._id) ?? 0;
         }
       };
-      if (caps.global !== null) cutNewest(calls, this.d.tracker.spentGlobal(), caps.global, 'spend_cap_global', 'global');
+      if (caps.global !== null) cutNewest(calls, this.d.tracker.spentGlobal(live), caps.global, 'spend_cap_global', 'global');
       for (const appId of new Set(calls.map((s) => s.app_id).filter((x): x is string => !!x))) {
         const cap = caps.app(appId);
-        if (cap !== null && cap !== undefined) cutNewest(calls.filter((x) => x.app_id === appId), this.d.tracker.spentApp(appId), cap, 'spend_cap_app', `app:${appId}`);
+        if (cap !== null && cap !== undefined) cutNewest(calls.filter((x) => x.app_id === appId), this.d.tracker.spentApp(appId, live), cap, 'spend_cap_app', `app:${appId}`);
       }
       for (const name of new Set(calls.map((s) => s.endpoint_usernames[0]).filter((x): x is string => !!x))) {
         const cap = caps.endpoint(name);
-        if (cap !== null && cap !== undefined) cutNewest(calls.filter((x) => x.endpoint_usernames[0] === name), this.d.tracker.spentEndpoint(name), cap, 'spend_cap_endpoint', `endpoint:${name}`);
+        if (cap !== null && cap !== undefined) cutNewest(calls.filter((x) => x.endpoint_usernames[0] === name), this.d.tracker.spentEndpoint(name, live), cap, 'spend_cap_endpoint', `endpoint:${name}`);
       }
       const ended: string[] = [];
       // Newest first.

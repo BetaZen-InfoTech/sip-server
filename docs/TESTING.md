@@ -94,17 +94,17 @@ Status: written, **not run** (this section was written together with the panel; 
 
 ### Unit and integration tests (API, jest)
 
-Run one jest process at a time: `cd apps/api && NODE_OPTIONS=--experimental-vm-modules npx jest test/voice test/ai test/database/migration-0008.spec.ts test/http/ivr-api.spec.ts test/http/ai-api.spec.ts test/http/public-v1-ivr.spec.ts test/http/public-v1-ai.spec.ts`.
+Run one jest process at a time: `cd apps/api && NODE_OPTIONS=--experimental-vm-modules npx jest test/voice test/ai test/database/migration-0008.spec.ts test/http/ivr-api.spec.ts test/http/ai-hardening-api.spec.ts test/http/public-v1-ivr.spec.ts test/http/public-v1.spec.ts`.
 
 | Area | Files |
 |---|---|
 | IVR graph, validator, engine, versions, prompts, runner, DID routes | `test/voice/ivr-graph.spec.ts`, `ivr-engine.spec.ts`, `ivr-versions.spec.ts`, `prompts.spec.ts`, `ivr-runner.spec.ts` (ARI stub), `did-routes.spec.ts` |
 | Runtime hooks (managed originate parity with outbound, `auto` and aux channels, `mode_conflict`, trunk counting) | `test/voice/runtime-hooks.spec.ts` |
 | Migration `0008_ai_ivr` (idempotent, settings kept, insert-only roles) | `test/database/migration-0008.spec.ts` |
-| Audio engine (resampling, WAV, RTP, VAD, pacer, self-test) | `test/ai/dsp.spec.ts`, `rtp.spec.ts`, `vad.spec.ts`, `pacer.spec.ts`, `media-selftest.spec.ts` |
+| Audio engine (resampling, WAV, RTP, VAD, pacer, self-test) | `test/ai/dsp.spec.ts`, `rtp.spec.ts`, `vad-pacer.spec.ts`, `test/ai/media-engine.spec.ts` |
 | Providers (fake HTTPS and WebSocket servers with a test CA), service, usage and budgets | `test/ai/providers.spec.ts`, `provider-service.spec.ts`, `usage-budgets.spec.ts` |
-| Agents, sessions, translation isolation, transcripts and jobs, event mapping | `test/ai/agent-config.spec.ts`, `agent-session.spec.ts`, `translation.spec.ts`, `transcripts-jobs.spec.ts`, `event-mapping.spec.ts` |
-| HTTP: admin and `/v1` (scopes, step-up, isolation, body limits, OpenAPI) | `test/http/ivr-api.spec.ts`, `ai-api.spec.ts`, `public-v1-ivr.spec.ts`, `public-v1-ai.spec.ts` |
+| Agents, sessions, translation isolation, transcripts and jobs, event mapping | `test/ai/agent-config.spec.ts`, `test/ai/agent-config.spec.ts`, `test/ai/translation-tracks.spec.ts`, `test/ai/transcript-policy.spec.ts`, `event-mapping.spec.ts` |
+| HTTP: admin and `/v1` (scopes, step-up, isolation, body limits, OpenAPI) | `test/http/ivr-api.spec.ts`, `test/http/ai-hardening-api.spec.ts`, `public-v1-ivr.spec.ts`, `test/http/public-v1.spec.ts` |
 
 Test fixtures use obviously fake keys (for example `sk-test-not-a-key`). No test calls a real provider.
 
@@ -124,7 +124,7 @@ Not covered by a browser test: the Calls page AI controls disabled state needs a
 
 Run result: _not run yet (needs the merged API)._
 
-### Live checks on a server (after the merge and deploy)
+### Live checks on a server (after deploy)
 
 `scripts/live/p10-live.sh` (root, no keys, no calls) automates the prerequisite checks of items 1, 2 (ports) and 10. The rest are done in the panel.
 
@@ -148,17 +148,17 @@ Live run result: _not run yet._
 
 ## Phase 12 tests and live checks
 
-Automated tests written for release 0.7.x (not yet run together; the integration run decides TESTED):
+Automated tests for release 0.7.x (targeted runs are listed under "Reported targeted runs"; no full run is recorded):
 
 | Area | Test files |
 |---|---|
 | Monitoring, Prometheus, RTP, alerts | `apps/api/test/monitoring/*.spec.ts` |
-| SMTP client | `apps/api/test/notify/smtp-client.spec.ts` |
+| SMTP client | (no spec file exists for this) |
 | Billing money, rating, rater, invoices | `apps/api/test/billing/*.spec.ts` |
 | Migration 0009 and role limits | `apps/api/test/database/migration-0009.spec.ts` |
-| Admin monitoring and billing API, `/v1/billing` | `apps/api/test/http/monitoring-billing-api.spec.ts`, `apps/api/test/public-api/v1-billing.spec.ts` |
-| Backups, restore, updates, drain, compliance | `apps/api/test/ops/*.spec.ts`, `apps/api/test/agent/ops-phase12.spec.ts`, `helper-ops.spec.ts`, `apps/api/test/http/ops-api.spec.ts`, `apps/api/test/public-api/v1-compliance.spec.ts` |
-| Panel (browser) | `e2e/admin-panel.spec.ts`: Phase 12 tests and the extended "every page loads" test (written, **not run**; they run after the merge) |
+| Admin monitoring and billing API, `/v1/billing` | (no spec file exists for this) |
+| Backups, restore, updates, drain, compliance | `apps/api/test/ops/*.spec.ts`, `apps/api/test/agent/ops-phase12.spec.ts`, `helper-ops.spec.ts`, (no spec file exists for this) |
+| Panel (browser) | `e2e/admin-panel.spec.ts`: Phase 12 tests and the extended "every page loads" test (written, **not run**: Playwright has not been run since the merge) |
 
 ### Phase 12 live checks (to run on the dev server; none has run)
 
@@ -179,13 +179,13 @@ Blocked until the owner provides input: SMTP account (alert email), S3-compatibl
 
 ## Phase 11 tests and live checks
 
-Automated (written; the integration run after the merge decides TESTED):
+Automated (targeted runs are listed under "Reported targeted runs"; no full run is recorded):
 
 - `apps/api/test/meta/`: `graph-client` (URL, headers, `appsecret_proof`, error scrubbing, size and time limits), `ip-ranges` (RADB parsing, merge, limits, confirmation), `connection` (rules per application kind, write-only credentials, state machine, configuration order), `webhook` (handshake, signatures over raw bytes, dedupe, minimisation, relay), `permissions` (gate matrix, request limits, revocation, country list), `render` (SDES/DTLS, header and IP identify, redaction, byte-identical output without Meta), `runtime` (inbound to a number that is also a PSTN DID, claim, IVR, header mismatch, outbound only when pre-authorized, revoked between request and dial), `v1-meta`, `admin-meta`.
 - `test/agent/helper-validator-meta.spec.ts`, `test/database/migration-0010.spec.ts`, Bizenly specs (`test/apps/binding.spec.ts`, `bizenly-mapping.spec.ts`, `profiles.spec.ts`, `test/public-api/binding-rules.spec.ts`, `test/http/bizenly-isolation.spec.ts`, `waapi-status.spec.ts`).
-- Browser (`e2e/admin-panel.spec.ts`, written, not run before the merge): WhatsApp calling page with honest BLOCKED states, wizard validation, QR WAapi cannot be chosen, credentials and IP ranges need step-up, the SIP page shows the Meta trunk as managed, Bizenly mapping validation and binding tester.
+- Browser (`e2e/admin-panel.spec.ts`, written, not run): WhatsApp calling page with honest BLOCKED states, wizard validation, QR WAapi cannot be chosen, credentials and IP ranges need step-up, the SIP page shows the Meta trunk as managed, Bizenly mapping validation and binding tester.
 
-Live checks after the merge on the dev server (each with the expected result; **none has been run**):
+Live checks on the dev server (each with the expected result; **none has been run**):
 
 1. `apply` with an IVR-routed DID passes the helper (the `Stasis(bz-calls,did,...)` fix).
 2. sip-meta A record; `meta-tls-sync` issues or extends the certificate; files in `/etc/asterisk/betazen-tls`; `META_SIP_TLS_HOST` set; `openssl s_client -verify_hostname <host> -connect <host>:5061` succeeds.
@@ -206,7 +206,7 @@ Blocked until the owner provides input: Meta Business account, WABA, Cloud API n
 
 Status: the tests below are **written**. Which of them pass is recorded in "Recorded runs" at the end of this section; anything not recorded there has not been run. Nothing in Phase 13 is VERIFIED.
 
-### Security test suite (builder C)
+### Security test suite
 
 | File | Covers |
 |---|---|
@@ -275,8 +275,8 @@ After a measured run set `calls.limits` (`cpsPerTrunk`, `maxActiveCalls`) and th
 | WebSocket tickets, ws-auth listener, TURN quotas, ticket and quota routes | `test/security/ws-ticket.spec.ts`, `test/http/ws-auth-listener.spec.ts`, `test/http/rtc-hardening-api.spec.ts`, `test/rtc/turn-quotas.spec.ts` |
 | Fraud guard, runtime hooks, rendering, helper validators | `test/security/fraud-guard.spec.ts`, `test/telephony/fraud-runtime.spec.ts`, `test/telephony/render-hardening.spec.ts`, `test/agent/helper-sipguard.spec.ts` |
 | Suspension, orphans, migration 0011, SIP security routes | `test/apps/app-suspension.spec.ts`, `test/security/orphan-sweeper.spec.ts`, `test/database/migration-0011.spec.ts`, `test/http/sip-security-api.spec.ts` |
-| Backups (HMAC, holds, prompts), AI breaker, transcript policy, disclosure, APNs topic, gauges | the builder B specs named in the design (`test/ops/*`, `test/ai/*`, `test/rtc/*`, `test/monitoring/*`) |
-| Panel (browser) | `e2e/admin-panel.spec.ts`: the Security and testing guide test and the extended "every page loads" test (written, **not run**; they run after the merge, five browsers) |
+| Backups (HMAC, holds, prompts), AI breaker, transcript policy, disclosure, APNs topic, gauges | the specs under (`test/ops/*`, `test/ai/*`, `test/rtc/*`, `test/monitoring/*`) |
+| Panel (browser) | `e2e/admin-panel.spec.ts`: the Security and testing guide test and the extended "every page loads" test (written, **not run**: Playwright has not been run since the merge; five browsers) |
 
 ### Phase 13 live checks (dev server only; none has run)
 
@@ -298,33 +298,32 @@ Blocked until the owner provides input: cost rate cards (spend caps), AI provide
 
 ### Recorded runs
 
-| Date | What | Result |
-|---|---|---|
-| (filled in below by the integration run) | | |
+See the section **Recorded runs** at the end of this document (PENDING: the coordinator records the full-suite and browser runs there).
 
 ## Phase 15 tests and live checks
 
-Status: IMPLEMENTED. Specs are written; nothing is TESTED or VERIFIED until the integration run and the live checks below.
+Status: IMPLEMENTED. Targeted specs passed (see "Reported targeted runs"); nothing is VERIFIED until the live checks below.
 
 | Area | Specs |
 |---|---|
 | Setup wizard, readiness report | `apps/api/test/setup/wizard.spec.ts`, `report.spec.ts` |
-| Server discovery, exposure, services | `apps/api/test/server/discovery.spec.ts`, `exposure.spec.ts`, `services.spec.ts` |
+| Server discovery, exposure, services | `apps/api/test/server/discovery.spec.ts`, `exposure.spec.ts`, (no spec file exists for this) |
 | SSH keys and hardening | `apps/api/test/server/ssh-keys.spec.ts`, `ssh-service.spec.ts`, `apps/api/test/agent/ops-p15.spec.ts`, `helper-p15.spec.ts` |
 | Logging, `.env.example`, migration 0013 | `apps/api/test/logging/json-console.spec.ts`, `test/system/env-example.spec.ts`, `test/database/migration-0013.spec.ts` |
 | Admin API (setup, server, SSH) | `apps/api/test/http/setup-server-ssh-api.spec.ts` |
-| Email OTP and fallback, alerts | `apps/api/test/auth/email-otp.spec.ts`, `otp-fallback.spec.ts`, `test/security/security-alerts.spec.ts`, `test/http/security-p15-api.spec.ts` |
+| Email OTP and fallback, alerts | `apps/api/test/auth/email-otp.spec.ts`, `otp-fallback.spec.ts`, `test/http/config-diagnostics-supervision-api.spec.ts` (default state only; the alert service itself has no spec file), (no spec file exists for this) |
 | WebAuthn | `apps/api/test/auth/webauthn.spec.ts`, `cbor-cose.spec.ts` (software authenticator in `test/support/soft-authenticator.ts`) |
 | Configuration Center and drift | `apps/api/test/config-center/diff.spec.ts`, `drift.spec.ts`, `config-center.spec.ts`, `test/http/config-diagnostics-api.spec.ts` |
-| Diagnostics | `apps/api/test/diagnostics/sip-options.spec.ts`, `diagnostics.spec.ts` |
-| Supervision | `apps/api/test/telephony/supervision.spec.ts`, `test/http/supervision-api.spec.ts` |
-| Panel (browser) | `e2e/admin-panel.spec.ts`: the Phase 15 tests and the extended "every page loads" test (written, **not run**; they run after the merge) |
+| Secret rotation, master-key versions, validate-only Asterisk check (AGT-02) | `apps/api/test/config-center/secret-ops.spec.ts` (key add and re-encryption interrupted at every step, nothing unreadable), `test/agent/helper-agt02.spec.ts` (real helper functions in bash, argv mapping, no secret in output), `test/http/config-diagnostics-api.spec.ts` (step-up, typed phrase, no secret in the job parameters) |
+| Diagnostics | `apps/api/test/diagnostics/sip-options.spec.ts`, `diagnostics.spec.ts` (catalog invariants and the runner's time limits) |
+| Supervision | `test/http/config-diagnostics-supervision-api.spec.ts` (settings only; the supervision actions have no spec file), `test/http/config-diagnostics-supervision-api.spec.ts` (settings only; the supervision actions have no spec file) |
+| Panel (browser) | `e2e/admin-panel.spec.ts`: the Phase 15 tests and the extended "every page loads" test (written, **not run**: Playwright has not been run since the merge) |
 
 The panel is checked in this phase by `npm run build -w @betazen/admin-web` (type check and bundle) only. There is no unit test runner for the panel code; the Markdown renderer and the search are exercised by the browser tests.
 
 How to run: `cd apps/api && NODE_OPTIONS=--experimental-vm-modules npx jest --maxWorkers=3`; browser tests as described above for the other phases. One jest run at a time.
 
-### Phase 15 live checks (dev server only, after the merge; none has run)
+### Phase 15 live checks (dev server only; none has run)
 
 1. Migration 0013 applies twice; the service role cannot remove `security_alerts`.
 2. Setup wizard "Check all" on the real server: evidence matches reality (OS, NTP, services, DNS, TLS, SIP runtime); the readiness report contains no secrets.
@@ -345,7 +344,7 @@ Blocked until the owner provides input: SMTP account, production admin hostname,
 
 ## Phase 5 tests and live checks
 
-Status: tests written; **run pending** (the integration run decides TESTED). Nothing below is VERIFIED.
+Status: targeted runs reported (see "Reported targeted runs"); no full run recorded. Nothing below is VERIFIED.
 
 Automated (jest, full suite once by the integrator with `--maxWorkers=3`): `test/network/{cidr,planner,discovery,changes,firewall,admin-access,wg-keys,vpn,sip-probe,hardware,handoff,routeros-gen,routeros-parse,routeros-api,artifacts,carrier-transport}.spec.ts`, `test/agent/{ops-network,helper-network}.spec.ts`, `test/database/migration-0012.spec.ts`, `test/http/{network-api,infra-api}.spec.ts`, `test/public-api/no-network-routes.spec.ts`.
 Browser (Playwright, in `e2e/admin-panel.spec.ts`, not run yet): the network pages are in "every page loads" (no console error, no sideways scroll); one test for Network & VPN, Planner and Firewall (empty states, host-bits message, overlap refusal, deny-without-source, SSH and never-public guards); one for Hardware, MikroTik, VPN and Downloads (carrier fields start empty and marked, generated file shows "Runs on: MikroTik Terminal" and the `/import` command, API card BLOCKED, public key validation).
@@ -367,3 +366,82 @@ Live checks on the dev server (none run yet):
 12. Backup note: WireGuard keys are not in backups; after a restore onto a new server, re-apply the VPN and re-issue the peer files.
 
 Blocked until the owner or others provide input: operator handoff sheets and written VPN-carriage permission, the physical CRS326/CCR2004 (or a RouterOS CHR), dedicated read-only router credentials, an authorized test number for the bidirectional RTP test.
+
+## Spec inventory (generated from the tree)
+
+This list is the content of `apps/api/test/**/*.spec.ts` on `main` when this section was written (210 spec files in 25 folders), plus the browser file `e2e/admin-panel.spec.ts`, the helper tests (bash functions extracted from `deploy/bz-helper`, in `test/agent/helper-*.spec.ts`), the SDK tests (`sdk/typescript/test`, `sdk/dart/test`) and the shell tests (`scripts/test-installer-flags.sh`). A spec file named elsewhere in the documents that is not in this list does not exist; earlier versions of the documents named several that were never created (for example specs for the SMTP client, the supervision actions, the security alert service, the `/v1/billing` and `/v1/compliance` routes, the admin monitoring and billing API, and the barge-in logic). Those areas are listed as not covered by a dedicated spec in the tracker.
+
+| Folder | Specs |
+|---|---|
+| `test/agent` (14) | `agent`, `helper-agt02`, `helper-backup-hardening`, `helper-installer-bughunt`, `helper-network`, `helper-network-lockout`, `helper-ops`, `helper-p15`, `helper-sipguard`, `helper-validator`, `helper-validator-meta`, `ops-network`, `ops-p15`, `ops-phase12` |
+| `test/ai` (15) | `agent-config`, `circuit-breaker`, `disclosure-templates`, `dsp`, `event-mapping`, `media-engine`, `provider-service`, `providers`, `providers-azure-google`, `rtp`, `transcript-crypto`, `transcript-policy`, `translation-tracks`, `usage-budgets`, `vad-pacer` |
+| `test/apps` (10) | `app-suspension`, `applications`, `binding`, `bizenly-mapping`, `profiles`, `rate-limit`, `review-fixes`, `safe-post-total-timeout`, `tenancy`, `usage` |
+| `test/auth` (5) | `cbor-cose`, `email-otp`, `otp-fallback`, `owner-auth`, `webauthn` |
+| `test/billing` (3) | `money`, `rating`, `review-fixes` |
+| `test/config-center` (4) | `config-center`, `diff`, `drift`, `secret-ops` |
+| `test/database` (9) | `legacy-import`, `migration-0008`, `migration-0009`, `migration-0010`, `migration-0011`, `migration-0012`, `migration-0013`, `migration-0014`, `migrator` |
+| `test/diagnostics` (2) | `diagnostics`, `sip-options` |
+| `test/domains` (7) | `collector-tls`, `dns-check`, `dns-provider`, `dns-provider-powerdns`, `domain-service`, `tls-renew`, `tls-test` |
+| `test/events` (6) | `backoff`, `call-event-router`, `event-stream`, `outbox`, `signing`, `webhook-worker` |
+| `test/http` (25) | `admin-api`, `ai-hardening-api`, `bizenly-isolation`, `calls-api`, `command-center-api`, `config-diagnostics-api`, `config-diagnostics-supervision-api`, `events-admin-api`, `hardening`, `infra-api`, `integrations-api`, `ivr-api`, `network-api`, `public-v1`, `public-v1-ivr`, `public-v1-rtc`, `rtc-api`, `rtc-hardening-api`, `setup-server-ssh-api`, `sip-api`, `sip-security-api`, `sip-wp2-api`, `tenancy-admin-api`, `waapi-status`, `ws-auth-listener` |
+| `test/jobs` (3) | `job-service-page`, `op-labels`, `redact` |
+| `test/logging` (1) | `json-console` |
+| `test/meta` (10) | `calls`, `connection`, `followup`, `fraud-seam`, `model`, `ops-meta`, `render`, `route-scope`, `v1-meta`, `webhook-permissions` |
+| `test/monitoring` (5) | `hardening-gauges`, `host-metrics`, `metrics-server`, `prometheus`, `rtp-quality` |
+| `test/network` (19) | `admin-access`, `artifacts`, `carrier-transport`, `changes`, `cidr`, `discovery`, `firewall`, `handoff`, `hardware`, `lockout`, `mikrotik-service`, `planner`, `routeros-api`, `routeros-gen`, `routeros-parse`, `sip-probe`, `vpn`, `vpn-lockout`, `wg-keys` |
+| `test/ops` (14) | `age-keys`, `backup`, `backup-hardening`, `compliance`, `drain`, `import-setting-key`, `optout-enforcement`, `recovery`, `release-manifest`, `release-pipeline`, `restore`, `review-fixes`, `s3-client`, `update` |
+| `test/public-api` (4) | `binding-rules`, `idempotency`, `no-network-routes`, `openapi` |
+| `test/rtc` (7) | `apns-topic`, `devices`, `ice`, `push`, `ring-runtime`, `turn-probe`, `turn-quotas` |
+| `test/security` (12) | `authz-matrix`, `csrf-headers`, `fraud-guard`, `fuzz-schemas`, `orphan-sweeper`, `primitives`, `rate-limits`, `secret-leak`, `spend-watcher-managed`, `storage`, `webhook-replay`, `ws-ticket` |
+| `test/server` (4) | `discovery`, `exposure`, `ssh-keys`, `ssh-service` |
+| `test/setup` (2) | `report`, `wizard` |
+| `test/system` (4) | `env-example`, `install-hardening`, `self-test`, `system-info` |
+| `test/telephony` (11) | `ari-client`, `call-model`, `call-runtime`, `cdr-ingest`, `did-policy-runtime`, `fraud-runtime`, `recording`, `render`, `render-hardening`, `sip-service`, `sip-wp2` |
+| `test/voice` (14) | `did-routes`, `did-routing`, `ivr-engine`, `ivr-graph`, `ivr-nodes`, `ivr-nodes-live`, `ivr-runner`, `ivr-tasks`, `ivr-versions`, `orchestrator-fixes`, `prompts`, `review-fixes`, `ring-handover`, `runtime-hooks` |
+
+### Specs added in the gap round (0.7.0 to the next release)
+
+| Area | Specs |
+|---|---|
+| Release pipeline (INS-11) | `test/ops/release-pipeline.spec.ts` (throwaway key, sign, publish, bootstrap over file://, the installer chain, traversal, link and tamper refusals, channel pointer), `test/ops/release-manifest.spec.ts`, `test/ops/update.spec.ts` |
+| Installer flags (INS-08) | `scripts/test-installer-flags.sh` (bash only, no root; 33 cases at the last report) |
+| Trunks, numbers, routing, channels | `test/telephony/sip-wp2.spec.ts`, `test/http/sip-wp2-api.spec.ts`, `test/voice/did-routing.spec.ts`, `test/telephony/did-policy-runtime.spec.ts`, `test/database/migration-0014.spec.ts` |
+| IVR nodes, handover | `test/voice/ivr-nodes.spec.ts`, `ivr-nodes-live.spec.ts`, `ivr-tasks.spec.ts`, `ring-handover.spec.ts`, `test/apps/safe-post-total-timeout.spec.ts` |
+| Command Center, admin contract | `test/jobs/*.spec.ts`, `test/http/command-center-api.spec.ts` |
+| Configuration Center, secrets | `test/config-center/*.spec.ts`, `test/http/config-diagnostics-api.spec.ts`, `test/agent/helper-agt02.spec.ts`, `test/diagnostics/diagnostics.spec.ts` |
+| TLS and DNS | `test/domains/tls-renew.spec.ts`, `tls-test.spec.ts` (a real handshake against a local TLS server; skipped when `openssl` is missing), `dns-provider-powerdns.spec.ts`, `collector-tls.spec.ts` |
+| AI | `test/ai/providers-azure-google.spec.ts`, `translation-tracks.spec.ts`, `transcript-crypto.spec.ts` |
+
+### Reported targeted runs (from the work reports; not a recorded full run)
+
+All runs went through the shared locked runner on a heavily loaded machine; several suites needed a long `--testTimeout` because the in-memory MongoDB did not start within the 60 s hook limit. Counts are as the reporting agent gave them. None of them is a full-suite run.
+
+| Run | Result |
+|---|---|
+| `test/database/migration-0008, 0012, 0013, 0014` (documentation work, 2026-12-13) | 4 suites passed, 17 tests passed |
+| Phase 13 fix: `ws-ticket` and `fraud-guard` | 2 suites, 31 tests passed |
+| Phase 5: `migration-0012` + `admin-access` | 13 of 13; `planner` + `changes` 22 of 22; `handoff`, `vpn`, `hardware`, `artifacts`, `mikrotik-service` 5 suites, 69 tests (after the fix 68 of 69 passed in the last Phase 5 fix run; one failure was open) |
+| Phase 11: `fraud-seam`, `binding-rules`, `helper-validator-meta` | 3 suites, 25 tests passed; `test/meta` + `binding.spec` 77 of 79 before the last stub fix, then `calls` + `fraud-seam` 14 of 14; six application suites 67 of 67 |
+| Phase 15: `helper-p15` + `ssh-service` | 2 suites, 14 tests passed (final); broad run 13 suites, 75 tests, 70 passed before the fixes |
+| Release pipeline: `release-pipeline`, `update`, `release-manifest` | 3 suites, 31 tests passed (final); `scripts/test-installer-flags.sh` 33 passed |
+| SIP: `did-routing` 8, `sip-wp2` 15, `migration-0014` 1, `did-policy-runtime` 9, `sip-wp2-api` 5; after the fix run 4 suites, 50 tests | passed. `sip-api.spec` had one failure at the time (job output redaction changed a line the test expected; reported to the owner of that work) |
+| IVR and handover: `ivr-nodes` 17, graph + engine + tasks 33, `ring-runtime` + `ivr-runner` 36, `ivr-nodes-live` + `ring-handover` passed | passed. `runtime-hooks` had one failure (`fraud_blocked` instead of `conflict`) that was not resolved in the reports |
+| Command Center: `test/jobs` 12 tests, `command-center-api` 10 tests | passed |
+| Configuration Center and agent ops: `config-center`, `helper-p15`, `helper-agt02`, `ops-p15`, `jobs` | 10 suites, 69 tests passed; the fix round ran 17 suites, 148 passed, 2 skipped, 0 failed (`jobs`, `command-center-api`, `config-center`, `domains`, `helper-agt02`, `agent`) |
+| TLS: `tls-renew` 6, plus `dns-provider-powerdns`, `tls-test`, `collector-tls` | passed (24 passed, 0 skipped in the combined run after the fake was fixed) |
+| AI: `transcript-crypto` 4, `providers-azure-google` + `providers` 30, `translation-tracks` 6, `recording` | passed; the `providers` retry change and the later recording changes were not all re-run |
+
+Typecheck: the reports show `tsc` clean for `apps/api` and `apps/admin-web` at the end of each package; the integrator re-runs both.
+
+**Not run (all pending, no result exists):** the full jest suite, Playwright (any browser, including every test added to `e2e/admin-panel.spec.ts` by the gap round), every live check listed in this document, `scripts/live/ins13-drill.sh`, the helper tests that need `jq` and `flock` (skipped on the Windows build machine), and the load scripts.
+
+## Recorded runs
+
+**PENDING.** The coordinator records here, with date, command and result: three consecutive green full runs with `--maxWorkers=3` (TST-05), the five-browser Playwright run (chromium, firefox, webkit, mobile-chrome, mobile-safari), the `typecheck` runs, and the live drill. Nothing in this section has been run yet; no row in the tracker is VERIFIED.
+
+| Date | What | Result |
+|---|---|---|
+| (pending) | full jest suite, run 1 of 3 | not run |
+| (pending) | full jest suite, run 2 of 3 | not run |
+| (pending) | full jest suite, run 3 of 3 | not run |
+| (pending) | Playwright, five projects | not run |

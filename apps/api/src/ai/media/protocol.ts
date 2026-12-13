@@ -3,7 +3,7 @@ import type { ChatMessage } from '../providers/types';
 
 /** Messages between the main thread and the media worker (everything here is structured-clone safe; keys travel only in memory). */
 
-export interface ProviderRef { providerId: string; kind: ProviderKind; apiKey: string; model?: string; voice?: string }
+export interface ProviderRef { providerId: string; kind: ProviderKind; apiKey: string; model?: string; voice?: string; /** Azure OpenAI resource host */ host?: string }
 export interface StageRun { ref: ProviderRef; fallback?: ProviderRef | null; endpointingMs?: number; voice?: string }
 export interface CascadeRun { stt: StageRun; llm: StageRun; tts: StageRun }
 export interface Testing { origins?: Partial<Record<ProviderKind, string>>; ca?: string }

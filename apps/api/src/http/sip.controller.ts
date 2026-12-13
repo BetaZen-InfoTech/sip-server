@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import type { AppContext } from '../app-context';
 import { JobError, type JobDoc } from '../jobs/job.service';
 import { SipError, type SipErrorCode } from '../telephony/sip.service';
@@ -100,6 +100,18 @@ export class SipController {
     return this.created(this.sip.createTrunk(body, req.ownerSession!.ownerId, metaOf(req)));
   }
 
+  /** WP2: what a trunk created from this carrier handoff would contain, and what the handoff still lacks. Read-only. */
+  @Get('trunks/from-handoff/:id')
+  async handoffPreview(@Param('id') id: string) {
+    return this.sip.handoffTrunkPreview(uuid(id)).catch(sipErrorToApi);
+  }
+
+  @Post('trunks/from-handoff/:id')
+  @RequireStepUp()
+  async createTrunkFromHandoff(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
+    return this.created(this.sip.createTrunkFromHandoff(uuid(id), body, req.ownerSession!.ownerId, metaOf(req)));
+  }
+
   @Patch('trunks/:id')
   @RequireStepUp()
   async updateTrunk(@Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
@@ -119,6 +131,20 @@ export class SipController {
   @RequireStepUp()
   async createDid(@Body() body: unknown, @Req() req: AppRequest) {
     return this.created(this.sip.createDid(body, req.ownerSession!.ownerId, metaOf(req)));
+  }
+
+  /** WP2: bulk import. A dry run changes nothing and needs no fresh step-up; writing does. */
+  @Post('dids/import')
+  @HttpCode(200)
+  async importDids(@Body() body: unknown, @Req() req: AppRequest) {
+    const dry = (body as { dryRun?: unknown } | null)?.dryRun === true;
+    if (!dry && !this.ctx.auth.isStepUpFresh(req.ownerSession!)) throw new ApiError(403, 'step_up_required', 'confirm your identity again to continue');
+    return this.sip.importDids(body, req.ownerSession!.ownerId, metaOf(req)).catch(sipErrorToApi);
+  }
+
+  @Get('dids/export')
+  async exportDids(@Query('trunkId') trunkId?: string) {
+    return this.sip.exportDidsCsv(trunkId ? uuid(trunkId) : undefined).catch(sipErrorToApi);
   }
 
   @Patch('dids/:number')

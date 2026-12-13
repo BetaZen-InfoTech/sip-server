@@ -1,6 +1,6 @@
 # Backup, restore and disaster recovery
 
-Release 0.7.x (Phase 12). Status: **IMPLEMENTED**, tests written. The integration run and the live checks listed in [TESTING.md](TESTING.md) decide TESTED and VERIFIED. Nothing here is marked VERIFIED.
+Release 0.7.x (Phase 12, hardened in Phase 13). Status: **IMPLEMENTED**; targeted specs passed (see "Reported targeted runs" in [TESTING.md](TESTING.md)); the full-suite run and the live checks decide TESTED and VERIFIED. Nothing here is marked VERIFIED.
 
 Everything below is done from the admin panel (**Backups**, **Recovery Center**). The server console is needed only for the root-only steps that the panel deliberately cannot do (pinning a release key, rebuilding a server).
 

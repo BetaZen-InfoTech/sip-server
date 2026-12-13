@@ -28,6 +28,7 @@ import {
   connectionView,
   nextState,
   scrub,
+  trunkSig,
   type BlockerContext,
   type MetaAppConnectionView,
   type MetaBlocker,
@@ -107,6 +108,9 @@ export function defaultTlsProbe(host: string, port: number, timeoutMs = 4000): P
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 const todayKey = (d: Date): string => d.toISOString().slice(0, 10);
+
+const APP_MAX_CONNECTIONS = 10;
+const APP_MAX_CONNECTIONS_PER_TENANT = 2;
 
 export class MetaConnectionService {
   private readonly d: MetaConnectionServiceDeps;
@@ -203,7 +207,7 @@ export class MetaConnectionService {
       tlsHost: f.tlsHost,
       ipRangesConfirmed: f.ipRangesConfirmed,
       runtimeMode: f.runtimeMode,
-      trunkApplied: f.latestApplied ? f.latestApplied.files.pjsip.includes(`[trunk-${c.trunk_name}]`) : null,
+      trunkApplied: f.latestApplied ? f.latestApplied.files.pjsip.includes(`[trunk-${c.trunk_name}]`) && (c.evidence.applied_sig == null || c.evidence.applied_sig === trunkSig(c)) : null,
       hasToken: c.secrets.token_id !== null,
       hasAppSecret: c.secrets.app_secret_id !== null,
     };
@@ -384,9 +388,15 @@ export class MetaConnectionService {
     const body = ProvisionMetaInput.parse(raw);
     const existing = await this.col().findOne({ phone_number_id: body.phoneNumberId });
     if (existing) {
+      // No existence oracle: an application not mapped to this number gets the eligibility answer, never 'already connected'.
+      if (existing.app_id !== app._id) await this.eligibility(app, { phoneNumberId: body.phoneNumberId, wabaId: body.wabaId, businessNumber: body.businessNumber, tenantId: body.tenantId ?? null });
       if (existing.app_id !== app._id) throw new MetaError(409, 'conflict', 'this phone number is already connected');
+      if ((existing.tenant_id ?? null) !== (body.tenantId ?? null)) throw new MetaError(409, 'conflict', 'this phone number is already connected');
       return { connection: existing, created: false };
     }
+    // An application may not use up the owner's global connection limit: small caps per application and per tenant.
+    if ((await this.col().countDocuments({ app_id: app._id })) >= APP_MAX_CONNECTIONS) throw new MetaError(409, 'conflict', `an application may provision at most ${APP_MAX_CONNECTIONS} WhatsApp connections`);
+    if (body.tenantId && (await this.col().countDocuments({ app_id: app._id, tenant_id: body.tenantId })) >= APP_MAX_CONNECTIONS_PER_TENANT) throw new MetaError(409, 'conflict', `a tenant may provision at most ${APP_MAX_CONNECTIONS_PER_TENANT} WhatsApp connections`);
     const connection = await this.create(
       { appId: app._id, tenantId: body.tenantId ?? null, label: `WhatsApp ${body.businessNumber}`.slice(0, 60), wabaId: body.wabaId, phoneNumberId: body.phoneNumberId, businessNumber: body.businessNumber },
       { type: 'application', id: app._id },
@@ -486,7 +496,7 @@ export class MetaConnectionService {
     const token = c.secrets.token_id ? await this.d.vault.getById(c.secrets.token_id) : null;
     if (!token) throw new MetaError(409, 'meta_not_ready', 'the Meta access token has not been entered', { blockers: ['credentials_missing'] });
     const secret = c.secrets.app_secret_id ? await this.d.vault.getById(c.secrets.app_secret_id) : null;
-    return new MetaGraphClient({ version: c.graph_version, token, appSecret: secret, ...(this.d.transport ? { transport: this.d.transport } : {}) });
+    return new MetaGraphClient({ version: c.graph_version, token, appSecret: secret, gateKey: c._id, ...(this.d.transport ? { transport: this.d.transport } : {}) });
   }
 
   graphError(err: unknown): MetaError {
@@ -694,7 +704,7 @@ export class MetaConnectionService {
       add('tls_listener', 'Asterisk answers TLS on 5061', r.ok ? 'ok' : 'failed', r.detail, r.ok ? null : 'Apply the SIP configuration (it renders the TLS transport once the certificate is installed).');
     } else add('tls_listener', 'Asterisk answers TLS on 5061', 'skipped', 'needs the installed certificate');
     add('runtime_mode', 'Call runtime is controlled', f.runtimeMode === 'controlled' ? 'ok' : 'failed', f.runtimeMode, f.runtimeMode === 'controlled' ? null : 'WhatsApp calls need the controlled call runtime (Calls, Settings).');
-    const applied = f.latestApplied ? f.latestApplied.files.pjsip.includes(`[trunk-${c.trunk_name}]`) : false;
+    const applied = f.latestApplied ? f.latestApplied.files.pjsip.includes(`[trunk-${c.trunk_name}]`) && (c.evidence.applied_sig == null || c.evidence.applied_sig === trunkSig(c)) : false;
     add('trunk_applied', 'Trunk is in the applied SIP configuration', applied ? 'ok' : curRank >= RANK.configured ? 'failed' : 'warning', applied ? `revision ${f.latestApplied!.revision}` : 'the applied SIP configuration does not contain this WhatsApp trunk', applied ? null : 'Apply the SIP configuration (SIP, Apply).');
     let appliedRevision = c.evidence.applied_revision;
     if (applied) appliedRevision = f.latestApplied!.revision;
@@ -935,12 +945,17 @@ export class MetaConnectionService {
       route = { kind: 'voice_account', voice_account_id: va._id };
     } else if (input.kind === 'ivr') {
       const f = await this.d.store.col<{ _id: string; app_id: string | null; tenant_id: string | null; published_version: number | null; archived_at: Date | null }>('ivr_flows').findOne({ _id: input.flowId });
-      if (!f || (f.app_id !== null && f.app_id !== c.app_id) || (f.tenant_id !== null && f.tenant_id !== c.tenant_id) || f.archived_at) throw refuse('the IVR flow is not available to this connection');
+      if (!f || (scope.appId ? f.app_id !== c.app_id : f.app_id !== null && f.app_id !== c.app_id) || (f.tenant_id !== null && f.tenant_id !== c.tenant_id) || f.archived_at) throw refuse('the IVR flow is not available to this connection');
       if (f.published_version === null) throw refuse('the IVR flow has no published version');
       route = { kind: 'ivr', flow_id: f._id };
     } else {
       const a = await this.d.store.col<{ _id: string; kind: string; app_id: string | null; tenant_id: string | null; published_version: number | null; archived_at: Date | null }>('ai_agents').findOne({ _id: input.agentId });
-      if (!a || a.kind !== 'voice_agent' || (a.app_id !== null && a.app_id !== c.app_id) || (a.tenant_id !== null && a.tenant_id !== c.tenant_id) || a.archived_at) throw refuse('the AI agent is not available to this connection');
+      let agentOk = !!a && (a.app_id === null ? !scope.appId : a.app_id === c.app_id);
+      if (a && !agentOk && scope.appId) {
+        const pol = await this.d.store.col<{ _id: string; enabled: boolean; allowed_agent_ids: string[] }>('app_ai_policies').findOne({ _id: c.app_id });
+        agentOk = !!(pol?.enabled && pol.allowed_agent_ids.includes(a._id));
+      }
+      if (!a || a.kind !== 'voice_agent' || !agentOk || (a.tenant_id !== null && a.tenant_id !== c.tenant_id) || a.archived_at) throw refuse('the AI agent is not available to this connection');
       if (a.published_version === null) throw refuse('the AI agent has no published version');
       route = { kind: 'ai_agent', agent_id: a._id };
     }
@@ -956,8 +971,8 @@ export class MetaConnectionService {
     const applied = await this.d.store.col<ConfigVersionDoc>('config_versions').findOne({ kind: 'asterisk', status: 'applied' }, { sort: { revision: -1 } });
     if (!applied) return;
     for (const c of await this.list()) {
-      if (applied.files.pjsip.includes(`[trunk-${c.trunk_name}]`) && c.evidence.applied_revision !== applied.revision) {
-        const next = await this.save(c, { evidence: { ...c.evidence, applied_revision: applied.revision } }, { silent: true });
+      if (applied.files.pjsip.includes(`[trunk-${c.trunk_name}]`) && (c.evidence.applied_revision !== applied.revision || c.evidence.applied_sig !== trunkSig(c))) {
+        const next = await this.save(c, { evidence: { ...c.evidence, applied_revision: applied.revision, applied_sig: trunkSig(c) } }, { silent: true });
         await this.publishState(next);
       }
     }

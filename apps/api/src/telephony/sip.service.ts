@@ -12,6 +12,9 @@ import { SETTING_APPLIED_RUNTIME_MODE, SETTING_RUNTIME_MODE } from './call-model
 import { renderAsterisk, passwordMd5, type RenderCarrierTransport, type RenderEndpoint, type RenderInput, type RenderTrunk } from './asterisk-render';
 import { DidInput, EndpointInput, NUMBER_FORMATS, OPERATORS, SipClientNetworks, TrunkInput, TrunkPassword, type Codec, type NumberFormat, type OperatorId } from './sip-model';
 import type { MetaSipProfile, MetaTrunkSubdoc } from './meta-sip'; // Phase 11
+import type { HandoffDoc } from '../network/hardware/handoff-model'; // WP2
+import { prefillFromHandoff, TrunkFromHandoffInput } from './trunk-from-handoff';
+import { csvCell, DidImportInput, normaliseNumber, rowsFromCsv, validLabel, type ImportRowInput } from './did-import';
 
 export type SipErrorCode = 'not_found' | 'conflict' | 'in_use' | 'invalid' | 'secret_missing' | 'too_many_networks';
 
@@ -71,6 +74,10 @@ export interface TrunkDoc {
   dtmf_mode: 'rfc4733' | 'inband' | 'info';
   number_format: NumberFormat;
   max_channels: number;
+  /** WP2: calls per second agreed with the carrier; missing/null = the global limit. */
+  max_cps?: number | null;
+  /** WP2: the carrier handoff this trunk was created from; missing/null = none. */
+  handoff_id?: string | null;
   username: string | null;
   /** Vault id of the carrier password (register mode). */
   secret_id: string | null;
@@ -148,6 +155,8 @@ export const trunkView = (t: TrunkDoc) => ({
   dtmfMode: t.dtmf_mode,
   numberFormat: t.number_format,
   maxChannels: t.max_channels,
+  maxCps: t.max_cps ?? null,
+  handoffId: t.handoff_id ?? null,
   username: t.username,
   hasPassword: t.secret_id !== null,
   fromDomain: t.from_domain,
@@ -249,6 +258,12 @@ export class SipService {
   private meta: MetaSipProfile | undefined;
   useMeta(p: MetaSipProfile) {
     this.meta = p;
+  }
+
+  /** WP2 (ADR-96): the installed SIP TLS certificate host (runtime.env META_SIP_TLS_HOST); null = none installed. */
+  private tlsHostFn: (() => string | null) | null = null;
+  useTlsHost(fn: () => string | null): void {
+    this.tlsHostFn = fn;
   }
 
   /** Phase 11: Meta trunks are managed by their WhatsApp connection, never through the generic routes. */
@@ -531,6 +546,8 @@ export class SipService {
       dtmfMode: cur.dtmf_mode,
       numberFormat: cur.number_format,
       maxChannels: cur.max_channels,
+      maxCps: cur.max_cps ?? null,
+      handoffId: cur.handoff_id ?? null,
       username: cur.username,
       fromDomain: cur.from_domain,
       enabled: cur.enabled,
@@ -540,6 +557,7 @@ export class SipService {
     if (input.authMode === 'register' && password === undefined && cur.secret_id === null) {
       throw new SipError('invalid', 'registration trunks need the carrier password', [{ path: 'password', message: 'required for registration trunks' }]);
     }
+    for (const hid of new Set([input.handoffId, cur.handoff_id].filter((x): x is string => typeof x === 'string' && x !== ''))) if (input.enabled && !cur.enabled) await this.assertHandoffPermits(hid); // WP2: clearing handoffId does not bypass the check
     if (input.name !== cur.name && (await this.trunks().findOne({ name: input.name }))) throw new SipError('conflict', `trunk ${input.name} already exists`);
     const secretName = `sip.trunk.${id}`;
     let secretId = cur.secret_id;
@@ -580,6 +598,60 @@ export class SipService {
     await this.trunks().deleteOne({ _id: id });
     if (cur.secret_id) await this.vault.delete(`sip.trunk.${id}`).catch(() => undefined);
     await this.log(actorId, meta, { action: 'sip.trunk.deleted', targetType: 'sip_trunk', targetId: id, details: { name: cur.name } });
+  }
+
+  // ------------------------------------------------------------------------ trunk from a carrier handoff (WP2, ADR-96)
+
+  private async loadHandoff(id: string): Promise<HandoffDoc> {
+    const h = await this.store.col<HandoffDoc>('carrier_handoffs').findOne({ _id: id });
+    if (!h) throw new SipError('not_found', 'carrier handoff not found');
+    return h;
+  }
+
+  /** A trunk created from a handoff may only be enabled while the carrier has not forbidden carrying it over a VPN. */
+  private async assertHandoffPermits(handoffId: string): Promise<void> {
+    const h = await this.store.col<HandoffDoc>('carrier_handoffs').findOne({ _id: handoffId });
+    if (h && h.carrier.vpnPermission === 'forbidden') {
+      throw new SipError('invalid', 'the carrier handoff forbids carrying the trunk over a VPN; the trunk cannot be enabled', [{ path: 'enabled', message: 'blocked by the handoff (vpnPermission = forbidden)' }]);
+    }
+  }
+
+  /** What a trunk created from this handoff would contain, and what is missing. Read-only. */
+  async handoffTrunkPreview(handoffId: string) {
+    const h = await this.loadHandoff(handoffId);
+    const r = prefillFromHandoff(h);
+    const existing = await this.trunks().find({ handoff_id: handoffId }, { projection: { name: 1 } }).toArray();
+    return { handoffId, handoffLabel: h.label, ok: r.ok, prefill: r.prefill, refusals: r.refusals, notes: r.notes, existingTrunks: existing.map((t) => t.name) };
+  }
+
+  async createTrunkFromHandoff(handoffId: string, raw: unknown, actorId: string, meta: RequestMeta = {}) {
+    const h = await this.loadHandoff(handoffId);
+    const parsed = TrunkFromHandoffInput.safeParse(raw);
+    if (!parsed.success) throw new SipError('invalid', 'invalid trunk settings', parsed.error.issues.map((i) => ({ path: i.path.join('.') || 'body', message: i.message })));
+    const r = prefillFromHandoff(h);
+    if (!r.ok || !r.prefill) throw new SipError('invalid', 'the handoff cannot be turned into a trunk yet', r.refusals);
+    const { name, enabled, transport, port, numberFormat, username, password, fromDomain, maxChannels, maxCps } = parsed.data;
+    if (enabled) await this.assertHandoffPermits(handoffId);
+    const body: Record<string, unknown> = {
+      name,
+      operator: r.prefill.operator,
+      authMode: r.prefill.authMode,
+      host: r.prefill.host,
+      port: port ?? r.prefill.port,
+      matchCidrs: r.prefill.matchCidrs,
+      codecs: r.prefill.codecs,
+      dtmfMode: r.prefill.dtmfMode,
+      maxChannels: maxChannels ?? r.prefill.maxChannels,
+      maxCps: maxCps === undefined ? r.prefill.maxCps : maxCps,
+      handoffId,
+      enabled,
+      ...(transport ? { transport } : {}),
+      ...(numberFormat ? { numberFormat } : {}),
+      ...(username !== undefined ? { username } : {}),
+      ...(fromDomain !== undefined ? { fromDomain } : {}),
+      ...(password !== undefined ? { password } : {}),
+    };
+    return this.createTrunk(body, actorId, meta);
   }
 
   // ------------------------------------------------------------------------ DIDs
@@ -640,7 +712,101 @@ export class SipService {
     const users = await this.endpoints().countDocuments({ outbound_did: number });
     if (users) throw new SipError('in_use', `${users} endpoint(s) use this DID as caller ID; change them first`);
     await this.dids().deleteOne({ _id: number });
+    // The schedule and fallback belong to the number: they must not come back when it is created again.
+    await this.store.col<{ _id: string }>('did_routing').deleteOne({ _id: number });
     await this.log(actorId, meta, { action: 'sip.did.deleted', targetType: 'did_number', targetId: number, details: { trunkId: cur.trunk_id } });
+  }
+
+  // ------------------------------------------------------------------------ DID bulk import and export (SIP-03, ADR-97)
+
+  /**
+   * Imports many numbers into one trunk. Every row is normalised to E.164 and checked against the file and the database; the result lists
+   * each row. With dryRun nothing is written. Otherwise the valid rows are inserted in one transaction (all rows must be valid unless
+   * skipInvalid is set).
+   */
+  async importDids(raw: unknown, actorId: string, meta: RequestMeta = {}) {
+    const parsed = DidImportInput.safeParse(raw);
+    if (!parsed.success) throw new SipError('invalid', 'invalid import request', parsed.error.issues.map((i) => ({ path: i.path.join('.') || 'body', message: i.message })));
+    const input = parsed.data;
+    const trunk = await this.trunks().findOne({ _id: input.trunkId });
+    if (!trunk) throw new SipError('not_found', 'trunk not found');
+    this.assertNotMeta(trunk);
+    let rows: ImportRowInput[];
+    if (input.csv !== undefined) {
+      const r = rowsFromCsv(input.csv);
+      if (r.error) throw new SipError('invalid', r.error, [{ path: 'csv', message: r.error }]);
+      rows = r.rows;
+    } else rows = input.rows!;
+
+    type Status = 'create' | 'exists_same_trunk' | 'conflict' | 'duplicate_in_file' | 'invalid';
+    interface RowResult { line: number; input: string; number: string | null; status: Status; message: string | null; endpoint: string | null }
+    const results: RowResult[] = [];
+    const normalised = rows.map((r) => normaliseNumber(r.number));
+    const existing = new Map((await this.dids().find({ _id: { $in: normalised.filter((n): n is string => n !== null) } }).toArray()).map((d) => [d._id, d]));
+    const trunkNames = new Map((await this.trunks().find({}, { projection: { name: 1 } }).toArray()).map((t) => [t._id, t.name]));
+    const endpointNames = [...new Set(rows.map((r) => r.endpoint).filter((x): x is string => !!x))];
+    const eps = new Map((await this.endpoints().find({ username: { $in: endpointNames } }).toArray()).map((e) => [e.username, e]));
+    const seen = new Set<string>();
+    const toCreate: DidDoc[] = [];
+    const now = this.now();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!;
+      const n = normalised[i] ?? null;
+      const base = { line: i + 1, input: r.number.slice(0, 40), number: n, endpoint: r.endpoint ?? null };
+      const label = (r.label ?? '').trim();
+      if (!n) { results.push({ ...base, status: 'invalid', message: 'not a valid phone number (use +CC..., 00CC..., 10 digits, or 0 + 10 digits)' }); continue; }
+      if (!validLabel(label)) { results.push({ ...base, status: 'invalid', message: 'label: letters, digits, spaces and . , _ - + @ & only (max 60)' }); continue; }
+      if (seen.has(n)) { results.push({ ...base, status: 'duplicate_in_file', message: 'the number appears earlier in the file' }); continue; }
+      seen.add(n);
+      const ex = existing.get(n);
+      if (ex) {
+        results.push(ex.trunk_id === trunk._id
+          ? { ...base, status: 'exists_same_trunk', message: 'already on this trunk (left unchanged)' }
+          : { ...base, status: 'conflict', message: `already on trunk ${trunkNames.get(ex.trunk_id) ?? 'another trunk'}` });
+        continue;
+      }
+      let ep: EndpointDoc | undefined;
+      if (r.endpoint) {
+        ep = eps.get(r.endpoint);
+        if (!ep) { results.push({ ...base, status: 'invalid', message: `endpoint ${r.endpoint} not found` }); continue; }
+        if (ep.app_id) { results.push({ ...base, status: 'invalid', message: 'application voice accounts cannot be routed from an import; allocate the number to the application instead' }); continue; }
+      }
+      if (await this.didAllocations().findOne({ _id: n })) { results.push({ ...base, status: 'conflict', message: 'allocated to an application' }); continue; }
+      results.push({ ...base, status: 'create', message: null });
+      toCreate.push({ _id: n, trunk_id: trunk._id, route_endpoint_id: ep?._id ?? null, label, enabled: true, created_at: now, updated_at: now });
+    }
+    const counts = { total: rows.length, create: 0, exists_same_trunk: 0, conflict: 0, duplicate_in_file: 0, invalid: 0 } as Record<string, number>;
+    for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1;
+    const errors = counts.conflict! + counts.duplicate_in_file! + counts.invalid!;
+    const willWrite = !input.dryRun && toCreate.length > 0 && (errors === 0 || input.skipInvalid);
+    let created = 0;
+    if (willWrite) {
+      try {
+        await this.store.transaction(async (tx) => {
+          await this.dids().insertMany(toCreate, { session: tx });
+        });
+        created = toCreate.length;
+      } catch (err) {
+        if (isDuplicateKey(err)) throw new SipError('conflict', 'a number was added by someone else while importing; run the import again');
+        throw err;
+      }
+      await this.log(actorId, meta, { action: 'sip.did.imported', targetType: 'sip_trunk', targetId: trunk._id, details: { trunk: trunk.name, created, skipped: counts.exists_same_trunk, rejected: errors, source: input.csv !== undefined ? 'csv' : 'rows' } });
+    }
+    return { dryRun: input.dryRun, applied: created > 0, created, wouldCreate: toCreate.length, counts, blocked: !input.dryRun && !willWrite && errors > 0 && !input.skipInvalid, results };
+  }
+
+  /** All numbers as CSV (number,trunk,endpoint,label,enabled); cells that a spreadsheet could read as formulas are neutralised. */
+  async exportDidsCsv(trunkId?: string) {
+    const filter = trunkId ? { trunk_id: trunkId } : {};
+    const [dids, trunks, eps] = await Promise.all([
+      this.dids().find(filter, { sort: { _id: 1 } }).toArray(),
+      this.trunks().find({}, { projection: { name: 1 } }).toArray(),
+      this.endpoints().find({}, { projection: { username: 1 } }).toArray(),
+    ]);
+    const tn = new Map(trunks.map((t) => [t._id, t.name]));
+    const en = new Map(eps.map((e) => [e._id, e.username]));
+    const lines = ['number,trunk,endpoint,label,enabled', ...dids.map((d) => [d._id, tn.get(d.trunk_id) ?? '', d.route_endpoint_id ? (en.get(d.route_endpoint_id) ?? '') : '', d.label, d.enabled ? 'yes' : 'no'].map(csvCell).join(','))];
+    return { filename: 'betazen-dids.csv', contentType: 'text/csv', count: dids.length, csv: lines.join('\r\n') + '\r\n' };
   }
 
   // ------------------------------------------------------------------------ client networks
@@ -664,6 +830,8 @@ export class SipService {
   /** Builds the renderer input from the stored state; decrypts the secrets it needs. */
   async buildRenderInput(revision: number): Promise<RenderInput> {
     const routed = new Set((await this.store.col<{ _id: string }>('did_routes').find({}, { projection: { _id: 1 } }).toArray()).map((r) => r._id)); // Phase 10
+    // WP2 (ADR-95): a number with business hours must reach the call runtime even without an endpoint (the runtime decides what happens when it is closed).
+    for (const r of await this.store.col<{ _id: string }>('did_routing').find({ schedule: { $ne: null } }, { projection: { _id: 1 } }).toArray()) routed.add(r._id);
     const [eps, trs, dids] = await Promise.all([
       this.endpoints().find({}, { sort: { extension: 1 } }).toArray(),
       this.trunks().find({}, { sort: { name: 1 } }).toArray(),
@@ -728,6 +896,13 @@ export class SipService {
     const callRuntime: 'controlled' | 'direct' = mode === 'direct' ? 'direct' : 'controlled';
     const join = callRuntime === 'controlled' && enabledEps.some((e) => !!e.app_id);
     const fraud = { blockedPrefixes: fraudCfg.blockedPrefixes }; // Phase 13
+    // WP2 (ADR-96): a carrier trunk on TLS uses the same transport block and certificate as WhatsApp; without the installed certificate it cannot be rendered.
+    const tlsTrunks = trunks.filter((t) => t.transport === 'tls');
+    const tlsHost = tlsTrunks.length ? (this.tlsHostFn?.() ?? this.meta?.tlsHost() ?? null) : null;
+    if (tlsTrunks.length && !tlsHost) {
+      throw new SipError('invalid', `trunk ${tlsTrunks.map((t) => t.name).join(', ')} uses TLS, but no server certificate is installed for SIP over TLS; set up the SIP TLS certificate first (Domains > certificates) or switch the trunk to UDP/TCP`, [{ path: 'transport', message: 'SIP TLS certificate not installed' }]);
+    }
+    const tlsFlag = tlsTrunks.length ? { tlsTransport: true } : {};
     // Phase 5: carrier transports of active handoffs (empty = none, the rendered files stay as they were).
     const carrierTransports = this.carrierTransportsFn ? await this.carrierTransportsFn() : [];
     const carrier = carrierTransports.length ? { carrierTransports } : {};
@@ -735,9 +910,9 @@ export class SipService {
     const mp = this.meta && enabledTrunks.some((t) => t.operator === 'meta') ? await this.meta.renderPart(enabledTrunks, false) : null;
     if (mp) {
       trunks.push(...mp.trunks);
-      return { revision, endpoints, trunks, callRuntime, join, fraud, ...carrier, ...(mp.metaTls ? { metaTls: mp.metaTls } : {}), ...(mp.skipped.length ? { metaSkipped: mp.skipped } : {}) };
+      return { revision, endpoints, trunks, callRuntime, join, fraud, ...carrier, ...tlsFlag, ...(mp.metaTls ? { metaTls: mp.metaTls } : {}), ...(mp.skipped.length ? { metaSkipped: mp.skipped } : {}) };
     }
-    return { revision, endpoints, trunks, callRuntime, join, fraud, ...carrier };
+    return { revision, endpoints, trunks, callRuntime, join, fraud, ...carrier, ...tlsFlag };
   }
 
   /** Phase 13 (ADR-62): what the dialplan needs from the fraud policy: blocked prefixes and the per-endpoint concurrency limit (direct mode). */
@@ -838,6 +1013,19 @@ export class SipService {
       // Same rule as overview(): the hash must ignore the revision number in the file headers.
       pendingChanges: await this.pendingChanges(applied),
     };
+  }
+
+  /**
+   * AGT-02: renders the configuration that would be applied next and starts the read-only `asterisk.validate` job with the real
+   * files as payload (helper-side syntax and content check; nothing is installed or reloaded). No version is recorded.
+   */
+  async startValidation(actorId: string, meta: RequestMeta = {}): Promise<{ job: JobDoc; revision: number }> {
+    await this.reconcileVersions();
+    const revision = await this.nextRevision();
+    const input = await this.buildRenderInput(revision);
+    const r = renderAsterisk(input);
+    const job = await this.jobs.start('asterisk.validate', { sha256: r.sha256 }, actorId, meta, { pjsip: r.pjsip, dialplan: r.dialplan });
+    return { job, revision };
   }
 
   // ------------------------------------------------------------------------ apply
@@ -979,6 +1167,8 @@ function trunkDocFrom(id: string, i: TrunkInput, secretId: string | null, create
     dtmf_mode: i.dtmfMode,
     number_format: i.numberFormat,
     max_channels: i.maxChannels,
+    max_cps: i.maxCps,
+    handoff_id: i.handoffId,
     username: i.username, // kept as entered; the renderer only uses it for registration
     secret_id: secretId,
     from_domain: i.fromDomain,

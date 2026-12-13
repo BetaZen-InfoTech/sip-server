@@ -10,7 +10,7 @@ import { DiscoveryService } from '../../src/network/core/discovery.service';
 import { FirewallService } from '../../src/network/core/firewall.service';
 import { NetStatus } from '../../src/network/core/net-status';
 import { NetworkPlanner } from '../../src/network/core/planner.service';
-import type { NetActor } from '../../src/network/contracts';
+import type { NetActor, WgStatus } from '../../src/network/contracts';
 import { AuditLog } from '../../src/security/audit-log';
 import { createTestStore, type TestStore } from './mongo-db';
 
@@ -40,6 +40,8 @@ export interface NetHarness {
   failOps: Set<string>;
   busy: { value: boolean };
   nat: { ip: string | null };
+  /** WireGuard status the firewall lock-out check sees (null = none). */
+  wg: { value: WgStatus | null };
   actor(ip?: string | null): NetActor;
   writeJson(file: string, value: unknown): void;
   writeStatus(id: string, over: Record<string, unknown>): void;
@@ -93,13 +95,14 @@ export async function makeNetHarness(opts: { reconcileMs?: number } = {}): Promi
     log: () => undefined,
   });
   const latest = async () => (await discovery.latest())?.data ?? null;
-  const firewall = new FirewallService({ store, audit, jobs: fake, changes, dir, now, waitMs: 5000, discovery: latest });
+  const wg = { value: null as WgStatus | null };
+  const firewall = new FirewallService({ store, audit, jobs: fake, changes, dir, now, waitMs: 5000, discovery: latest, wgStatus: async () => wg.value });
   const adminAccess = new AdminAccessService({ store, audit, changes, status, discovery: latest, now, log: () => undefined });
   changes.onSettled('admin_access', (c) => adminAccess.onSettled(c));
 
   const writeJson = (file: string, value: unknown) => writeFileSync(join(dir, file), JSON.stringify(value));
   return {
-    store, dir, clock, audit, planner, changes, discovery, status, firewall, adminAccess, jobs, hooks, failOps, busy, nat,
+    store, dir, clock, audit, planner, changes, discovery, status, firewall, adminAccess, jobs, hooks, failOps, busy, nat, wg,
     get onStart() {
       return h.onStart;
     },

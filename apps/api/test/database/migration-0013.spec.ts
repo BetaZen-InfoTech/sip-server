@@ -32,7 +32,7 @@ describe('0013_setup_ops', () => {
     const one = idx.find((i) => i.name === 'one_active_hardening');
     expect(one?.unique).toBe(true);
     expect(one?.partialFilterExpression).toEqual({ active: true });
-    await expect(store.db.collection('ssh_operations').insertOne({ _id: 'x', kind: 'nonsense' } as never)).rejects.toThrow();
+    await expect(store.db.collection('ssh_operations').insertOne({ _id: 'x', kind: 'nonsense' } as never)).rejects.toMatchObject({ code: 121 });
   });
 
   it('app role cannot delete security alerts', () => {

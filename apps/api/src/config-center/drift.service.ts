@@ -38,7 +38,7 @@ export const DriftFileSchema = z.object({
         baseline: z.object({ sha256: Sha, source: z.enum(['installer', 'applied_revision', 'owner_accept']), at: Str(40) }).nullable(),
         state: z.enum(DRIFT_STATES as [DriftState, ...DriftState[]]),
         extra: z.array(z.object({ path: Str(300), sha256: Sha })).max(50).optional(),
-        preview: z.object({ lines: z.array(Str(400)).max(200), truncated: z.boolean() }).optional(),
+        preview: z.object({ lines: z.array(z.string().transform((x) => x.slice(0, 400))).max(200), truncated: z.boolean() }).optional(),
       }),
     )
     .max(120),

@@ -7,6 +7,8 @@ import { NetError, type Ipv4Cidr, type NetActor, type NetChangeView, type NetPre
 import type { ArtifactService } from '../artifacts/artifact.service';
 import type { ArtifactView } from '../artifacts/artifact-model';
 import { hostAt, nextFreeHost, parseCidr, relation } from '../core/cidr';
+import { allowedCovering, requesterTunnelPeer, routeReplacements, specKeepsRequesterPath } from '../core/lockout';
+import { requesterIpOf } from '../core/changes.service';
 import { renderClientConf, renderClientSnippet, renderLinuxSetupScript, renderRouterosPeer, type ClientConfigInput } from './client-config';
 import { explain } from './vpn-diagnostics';
 import {
@@ -468,7 +470,7 @@ export class VpnService {
     return m;
   }
 
-  async buildPreview() {
+  async buildPreview(actor?: NetActor) {
     const [ifs, peers, carrier, revision] = await Promise.all([
       this.ifaces().find({}).toArray(),
       this.peers().find({ state: { $ne: 'revoked' } }).toArray(),
@@ -496,24 +498,49 @@ export class VpnService {
       if (i.enabled && !peers.some((p) => p.interface_id === i._id && (p.state === 'pending_apply' || p.state === 'active'))) warnings.push(`${i.ifname} has no peers yet.`);
     }
     for (const p of peers) {
+      // New or changed routed networks can cut the owner off from the VPS: they need a timed rollback.
+      if (p.state !== 'active' && p.state !== 'pending_revoke' && (p.extra_allowed_ips.length > 0 || p.kind === 'office_router')) peerOnly = false;
       if (p.state === 'pending_apply') lines.push({ op: p.applied_revision === null ? '+' : '~', text: `peer ${p.name} ${p.address}/32 on ${IFNAME_OF[p.interface_id]}` });
       else if (p.state === 'pending_revoke') lines.push({ op: '-', text: `peer ${p.name} ${p.address}/32 removed (access ends)` });
     }
     const unchanged = peers.filter((p) => p.state === 'active').length;
     if (unchanged) lines.push({ op: '=', text: `${unchanged} peer(s) unchanged` });
+    // Marked dirty without a shape or peer change (a carrier handoff was activated or deactivated): the office peer's allowed networks changed.
+    if (!lines.some((l) => l.op !== '=')) {
+      for (const i of ifs) if (i.enabled && i.address && i.state === 'pending_apply') peerOnly = false;
+      for (const i of ifs) if (i.enabled && i.address && i.state === 'pending_apply') lines.push({ op: '~', text: `interface ${i.ifname}: allowed networks of the peers are re-rendered (carrier handoffs)` });
+    }
     if (!lines.some((l) => l.op !== '=')) blocks.push('nothing to apply');
     if (!spec) blocks.push('no interface is configured');
     if (carrier.length) warnings.push('The office router peer is allowed the networks of the activated carrier handoffs.');
-    return { preview: { lines, warnings, blocks, affects } as NetPreview, spec, specRedacted, revision, peerOnly };
+    // Lock-out and route checks that need the live host: the requester's tunnel peer and the existing routes.
+    let cutsRequester = false;
+    const reqIp = requesterIpOf(actor?.ip ?? null);
+    const [wg, disc] = await Promise.all([this.core.status.wireguard().catch(() => null), this.core.discovery.latest().catch(() => null)]);
+    for (const r of routeReplacements(spec, disc?.data.routes)) {
+      blocks.push(`Allowed network ${r.cidr} is already routed on this server (${r.dev ?? 'no device'}${r.gateway ? ` via ${r.gateway}` : ''}); the VPN route would replace it. Choose a different network.`);
+    }
+    const tunnel = reqIp ? requesterTunnelPeer(reqIp, wg) : null;
+    if (reqIp && tunnel) {
+      if (!specKeepsRequesterPath(spec, tunnel, reqIp)) {
+        cutsRequester = true;
+        warnings.push(`You are connected through the VPN peer ${tunnel.publicKey.slice(0, 8)}... (${reqIp}): this change removes or disables it. A rollback window of at least 60 seconds is required.`);
+      }
+      if (tunnel.outerIp) {
+        for (const a of allowedCovering(spec, tunnel.outerIp)) blocks.push(`Allowed network ${a} contains ${tunnel.outerIp}, the public address your VPN connection comes from: the tunnel would route its own traffic into itself.`);
+      }
+    }
+    return { preview: { lines, warnings, blocks, affects } as NetPreview, spec, specRedacted, revision, peerOnly, cutsRequester };
   }
 
-  async preview(): Promise<NetPreview> {
-    return (await this.buildPreview()).preview;
+  async preview(actor?: NetActor): Promise<NetPreview> {
+    return (await this.buildPreview(actor)).preview;
   }
 
   async apply(raw: unknown, actor: NetActor): Promise<NetChangeView> {
     const i = ApplyInput.parse(raw);
-    const b = await this.buildPreview();
+    const b = await this.buildPreview(actor);
+    if (i.rollbackSeconds === 0 && b.cutsRequester) throw new NetError('validation_failed', 'this change removes or disables the VPN peer your session comes through: a rollback window of 60 to 1800 seconds is required so a lock-out is undone automatically');
     if (i.rollbackSeconds === 0 && !b.peerOnly) throw new NetError('validation_failed', 'a rollback window of 0 is only allowed when only peers change');
     if (i.rollbackSeconds !== 0 && i.rollbackSeconds < 60) throw new NetError('validation_failed', 'rollback window: 60 to 1800 seconds');
     const view = await this.core.changes.stage(
@@ -578,6 +605,7 @@ export class VpnService {
     const route = await this.core.discovery.routeLookup(routeTarget, actor).catch(() => null);
     const ping = p.state === 'active' ? await this.core.discovery.ping(p.address, 3, actor).catch(() => null) : null;
     let sip: SipProbeResult | null = null;
+    if (i.sipTarget && /^(127\.|0\.|169\.254\.|22[4-9]\.|23\d\.|24\d\.|25[0-5]\.)/.test(i.sipTarget.ip)) throw new NetError('validation_failed', 'this address cannot be probed (loopback, link-local, multicast or reserved)');
     if (i.sipTarget && p.kind === 'office_router') sip = await this.sipProbeRaw(i.sipTarget.ip, i.sipTarget.port ?? 5060, iface);
     const diag: VpnDiagnostic = {
       at: this.now().toISOString(),

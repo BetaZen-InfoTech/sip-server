@@ -9,6 +9,10 @@ export const MAX_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 
 export interface ProviderHttpOptions {
+  /** Azure OpenAI only: the owner's resource host. Must match the catalog host pattern; never used for any other kind. */
+  host?: string;
+  /** Internal: a sibling client for another fixed origin of the same kind (see forOrigin). */
+  origin?: string;
   /** Tests only (AiModuleOptions.testing): fake origin and a CA for it. Never taken from config, the database or the API. */
   testOrigin?: string;
   ca?: string;
@@ -51,8 +55,22 @@ export class ProviderHttp {
     private readonly apiKey: string,
     private readonly o: ProviderHttpOptions = {},
   ) {
-    const origin = o.testOrigin ?? PROVIDER_CATALOG[kind].origins.find((x) => x.startsWith('https://'))!;
+    const entry = PROVIDER_CATALOG[kind];
+    let origin: string;
+    if (entry.hostPattern) {
+      // The origin is owner-entered for this kind, so it is checked against the documented pattern every time (ADR-39, ADR-115).
+      if (!o.host || !entry.hostPattern.test(o.host)) throw new ProviderError('bad_request', `the endpoint host must look like ${entry.hostExample}`);
+      origin = o.testOrigin ?? `https://${o.host}`;
+    } else {
+      origin = o.testOrigin ?? o.origin ?? entry.origins.find((x) => x.startsWith('https://'))!;
+      if (!o.testOrigin && !entry.origins.includes(origin)) throw new ProviderError('bad_request', 'origin is not one of the provider origins');
+    }
     this.base = new URL(origin);
+  }
+
+  /** Client for another fixed origin of the same provider kind (Google Cloud has one host per API). */
+  forOrigin(origin: string): ProviderHttp {
+    return new ProviderHttp(this.kind, this.apiKey, { ...this.o, origin });
   }
 
   private authHeaders(): Record<string, string> {
@@ -60,7 +78,19 @@ export class ProviderHttp {
   }
 
   /** Low-level request; resolves with the response once headers arrived. The caller must consume the body. */
-  open(method: string, path: string, body: Buffer | string | undefined, opts: CallOptions = {}): Promise<IncomingMessage> {
+  async open(method: string, path: string, body: Buffer | string | undefined, opts: CallOptions = {}): Promise<IncomingMessage> {
+    const st = { reused: false };
+    try {
+      return await this.openOnce(method, path, body, opts, st);
+    } catch (e) {
+      // Only a REUSED kept-alive socket that the provider had already closed is reset before any response; one fresh attempt is
+      // safe then. A reset on a fresh connection may have reached the provider, so it is never repeated (no double billing).
+      if (st.reused && e instanceof ProviderError && e.code === 'unreachable' && /ECONNRESET|EPIPE/.test(e.message) && !opts.signal?.aborted) return this.openOnce(method, path, body, opts, { reused: false });
+      throw e;
+    }
+  }
+
+  private openOnce(method: string, path: string, body: Buffer | string | undefined, opts: CallOptions = {}, st: { reused: boolean } = { reused: false }): Promise<IncomingMessage> {
     if (!path.startsWith('/')) throw new ProviderError('bad_request', 'invalid path');
     const timeoutMs = opts.timeoutMs ?? 20_000;
     return new Promise((resolve, reject) => {
@@ -94,6 +124,9 @@ export class ProviderHttp {
         if (e instanceof ProviderError) reject(e);
         else if (opts.signal?.aborted) reject(new ProviderError('timeout', 'request aborted'));
         else reject(new ProviderError('unreachable', `cannot reach the provider (${(e as NodeJS.ErrnoException).code ?? 'error'})`));
+      });
+      req.on('socket', () => {
+        st.reused = req.reusedSocket === true;
       });
       if (body !== undefined) req.write(body);
       req.end();

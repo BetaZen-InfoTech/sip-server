@@ -124,12 +124,18 @@ export class EmailOtpService {
     const pending = await getSetting<Pending>(this.d.store, ACTIVATION_KEY);
     if (!pending || new Date(pending.expiresAt) <= now) throw new ApiError(422, 'invalid_code', 'the activation code is not valid or has expired');
     if (pending.attempts >= ACTIVATION_POLICY.maxAttempts) throw new ApiError(429, 'too_many_attempts', 'too many wrong codes; request a new one');
+    // Count the attempt first and atomically (conditional on the cap and the stored hash), so parallel guesses cannot exceed the limit.
+    const counted = await this.d.store.db.collection('server_settings').findOneAndUpdate(
+      { _id: ACTIVATION_KEY as never, 'value.hash': pending.hash, 'value.attempts': { $lt: ACTIVATION_POLICY.maxAttempts } },
+      { $inc: { 'value.attempts': 1 } },
+      { returnDocument: 'after' },
+    );
+    if (!counted) throw new ApiError(429, 'too_many_attempts', 'too many wrong codes; request a new one');
+    const attemptsNow = (counted as unknown as { value: { attempts: number } }).value.attempts;
     const ok = /^\d{6}$/.test(code.trim()) && safeEqualHex(this.hash(code.trim()), pending.hash);
     if (!ok) {
-      // Conditional on the stored hash so a concurrent resend is not overwritten.
-      await this.d.store.db.collection('server_settings').updateOne({ _id: ACTIVATION_KEY as never, 'value.hash': pending.hash }, { $inc: { 'value.attempts': 1 } });
       await this.d.audit.append({ actorType: 'owner', actorId: session.ownerId, action: 'security.email_otp.activation_failed', result: 'failure', ip: meta.ip, requestId: meta.requestId, details: { reason: 'wrong_code' } });
-      throw new ApiError(pending.attempts + 1 >= ACTIVATION_POLICY.maxAttempts ? 429 : 422, pending.attempts + 1 >= ACTIVATION_POLICY.maxAttempts ? 'too_many_attempts' : 'invalid_code', 'the activation code is not valid');
+      throw new ApiError(attemptsNow >= ACTIVATION_POLICY.maxAttempts ? 429 : 422, attemptsNow >= ACTIVATION_POLICY.maxAttempts ? 'too_many_attempts' : 'invalid_code', 'the activation code is not valid');
     }
     const smtp = await this.d.smtp.get();
     await this.d.store.transaction(async (tx) => {

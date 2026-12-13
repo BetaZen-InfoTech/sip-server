@@ -64,7 +64,14 @@ export class SipGuardService {
 
   async effectiveIgnore(s?: SipGuardSettings): Promise<string[]> {
     const settings = s ?? (await this.settings());
-    return [...new Set([...(await this.trunkAddresses()), ...settings.ignoreCidrs])].slice(0, 200);
+    return [...new Set([...(await this.trunkAddresses()), ...(await this.clientNetworks()), ...settings.ignoreCidrs])].slice(0, 200);
+  }
+
+  /** The owner's own SIP client networks (sip.client_networks): one phone with a stale password must not ban an office. */
+  async clientNetworks(): Promise<string[]> {
+    const row = await this.settingsCol().findOne({ _id: 'sip.client_networks' });
+    const v = row?.value;
+    return Array.isArray(v) ? v.filter((c): c is string => typeof c === 'string' && isCidr(c) && !c.startsWith('127.')) : [];
   }
 
   async settingsView() {

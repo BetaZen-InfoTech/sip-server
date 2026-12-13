@@ -17,6 +17,10 @@ import {
 import { useStepUp } from '../StepUp';
 import { Badge, CopyButton, ErrorNote, Field, PageHeader, SecretOnce, Spinner, SubmitButton, formatTime } from '../ui';
 import { JobLog } from './Jobs';
+import { ChannelsSection } from './sip/Channels';
+import { DidBulkSection } from './sip/DidBulk';
+import { DidRoutingSection } from './sip/DidRouting';
+import { HandoffTrunkSection } from './sip/HandoffTrunk';
 
 const CODECS: SipCodec[] = ['alaw', 'ulaw', 'g722', 'opus'];
 const E164_SHAPE = /^\+[1-9][0-9]{6,14}$/;
@@ -102,8 +106,12 @@ export function Sip() {
           <StatusSection endpointCount={data.endpoints.length} />
           <EndpointsSection data={data} server={server} reload={load} withStepUp={withStepUp} />
           <TrunksSection data={data} reload={load} withStepUp={withStepUp} />
+          <HandoffTrunkSection reload={load} />
           <DidsSection data={data} reload={load} withStepUp={withStepUp} />
+          <DidBulkSection data={data} reload={load} />
+          <DidRoutingSection data={data} />
           <NetworksSection data={data} reload={load} withStepUp={withStepUp} />
+          <ChannelsSection />
           <ConfigSection data={data} reload={load} withStepUp={withStepUp} />
         </div>
       )}
@@ -530,7 +538,8 @@ interface TrunkForm {
   authMode: 'ip' | 'register';
   host: string;
   port: number;
-  transport: 'udp' | 'tcp';
+  transport: 'udp' | 'tcp' | 'tls';
+  maxCps: string;
   matchCidrs: string;
   codecs: SipCodec[];
   dtmfMode: 'rfc4733' | 'inband' | 'info';
@@ -548,6 +557,7 @@ const EMPTY_TRUNK: TrunkForm = {
   host: '',
   port: 5060,
   transport: 'udp',
+  maxCps: '',
   matchCidrs: '',
   codecs: ['alaw', 'ulaw'],
   dtmfMode: 'rfc4733',
@@ -576,7 +586,8 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
       authMode: t.authMode === 'meta' ? 'ip' : t.authMode,
       host: t.host,
       port: t.port,
-      transport: t.transport === 'tls' ? 'tcp' : t.transport,
+      transport: t.transport,
+      maxCps: t.maxCps ? String(t.maxCps) : '',
       matchCidrs: t.matchCidrs.join('\n'),
       codecs: t.codecs,
       dtmfMode: t.dtmfMode,
@@ -610,6 +621,7 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
       dtmfMode: form.dtmfMode,
       numberFormat: form.numberFormat,
       maxChannels: form.maxChannels,
+      maxCps: form.maxCps.trim() ? Number(form.maxCps) : null,
       username: reg ? form.username.trim() || null : null,
       fromDomain: form.fromDomain.trim() || null,
       enabled: form.enabled,
@@ -728,9 +740,10 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
             <input className="input" type="number" min={1} max={65535} value={form.port} onChange={(e) => set('port', Number(e.target.value))} required />
           </Field>
           <Field label="Signaling transport">
-            <select className="input" value={form.transport} onChange={(e) => set('transport', e.target.value as 'udp' | 'tcp')}>
+            <select className="input" value={form.transport} onChange={(e) => set('transport', e.target.value as 'udp' | 'tcp' | 'tls')}>
               <option value="udp">UDP</option>
               <option value="tcp">TCP</option>
+              <option value="tls">TLS (port 5061, needs the SIP certificate)</option>
             </select>
           </Field>
         </div>
@@ -775,6 +788,9 @@ function TrunksSection({ data, reload, withStepUp }: SectionProps) {
           </Field>
           <Field label="Max concurrent channels" hint="The limit agreed with the carrier; enforced in the dialplan.">
             <input className="input" type="number" min={1} max={10000} value={form.maxChannels} onChange={(e) => set('maxChannels', Number(e.target.value))} required />
+          </Field>
+          <Field label="Calls per second" hint="Optional. Empty = the global limit (Calls > settings).">
+            <input className="input" type="number" min={1} max={1000} value={form.maxCps} onChange={(e) => set('maxCps', e.target.value)} />
           </Field>
         </div>
         <CodecPicker label="Trunk codecs" value={form.codecs} onChange={(v) => set('codecs', v)} />

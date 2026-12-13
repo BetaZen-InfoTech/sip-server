@@ -7,7 +7,7 @@
 # the caller checked before. There is no generic "run a command" operation.
 #
 # Operations:
-#   tls-issue  <staging|production> <email|-> <fqdn> [fqdn...]   Let's Encrypt (HTTP-01, webroot)
+#   tls-issue  [--force-renewal] <staging|production> <email|-> <fqdn> [fqdn...]   Let's Encrypt (HTTP-01, webroot)
 #   web-apply  <staging|production> <admin-fqdn> <api-fqdn|->    nginx sites for the hostnames
 #   web-reset                                                    remove the hostname sites
 #   tls-status                                                   certificate inventory (read-only)
@@ -43,6 +43,7 @@
 #   net-stage <id> <firewall|wireguard|admin_access> <secs> <sha256> <ip|->   apply a typed spec (stdin) with a helper-side timed rollback
 #   net-confirm <id>|net-rollback <id>                           keep / undo the pending network change; net-rollback-run is the timer's (internal)
 set -euo pipefail
+#   secret-rotate <ari|turn>|vault-key-add|asterisk-validate <pbytes> <psha> <dbytes> <dsha>   AGT-02: rotate the ARI or TURN secret, add a master-key version, validate-only Asterisk check
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C.UTF-8
@@ -74,7 +75,10 @@ cert_name() { if [ -n "${BZ_CERT_NAME:-}" ]; then echo "$BZ_CERT_NAME"; elif [ "
 valid_mode() { [ "$1" = staging ] || [ "$1" = production ]; }
 
 op_tls_issue() {
-  [ "$#" -ge 3 ] && [ "$#" -le 12 ] || die "usage: tls-issue <staging|production> <email|-> <fqdn>..."
+  # Optional first argument: the literal --force-renewal (the "Renew now" button): re-issue even when the certificate is not due.
+  local force=no
+  if [ "${1:-}" = "--force-renewal" ]; then force=yes; shift; fi
+  [ "$#" -ge 3 ] && [ "$#" -le 12 ] || die "usage: tls-issue [--force-renewal] <staging|production> <email|-> <fqdn>..."
   local mode="$1" email="$2"; shift 2
   valid_mode "$mode" || die "mode must be staging or production"
   [ "$email" = - ] || valid_email "$email" || die "invalid email"
@@ -100,6 +104,12 @@ op_tls_issue() {
 
   local cmd=(certbot certonly --webroot -w "$ACME_ROOT" --cert-name "$(cert_name "$mode")" --non-interactive --agree-tos
              --key-type ecdsa --elliptic-curve secp256r1 --keep-until-expiring --expand --no-eff-email "${args[@]}")
+  # --force-renewal replaces --keep-until-expiring (the two are mutually exclusive in certbot).
+  if [ "$force" = yes ]; then
+    local c2=() a
+    for a in "${cmd[@]}"; do [ "$a" = --keep-until-expiring ] && c2+=(--force-renewal) || c2+=("$a"); done
+    cmd=("${c2[@]}")
+  fi
   [ "$mode" = staging ] && cmd+=(--staging)
   if [ "$email" = - ]; then cmd+=(--register-unsafely-without-email); else cmd+=(--email "$email"); fi
   say "requesting a $mode certificate for: $*"
@@ -269,7 +279,11 @@ validate_pjsip() {
       if [ "$key" = bind ] && ! [[ "$val" =~ $re_bind ]]; then echo "pjsip line $n: invalid bind"; return 1; fi
       if [[ "$key" == external_media_address || "$key" == external_signaling_address ]] && ! [[ "$val" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]]; then echo "pjsip line $n: $key must be an IPv4 address"; return 1; fi
       if [ "$key" = local_net ] && ! [[ "$val" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}/(0|[1-9][0-9]?)$ ]]; then echo "pjsip line $n: local_net must be an IPv4 network in CIDR form"; return 1; fi
-      if [ "$key" = bind ] && [[ "$sec" == transport-carrier-* ]] && ! [[ "$val" =~ ^(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):50(7[1-9])$ ]]; then echo "pjsip line $n: a carrier transport must bind a private address on port 5071-5079"; return 1; fi
+      if [ "$key" = bind ] && [[ "$sec" == transport-carrier-* ]] && ! [[ "$val" =~ ^(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}):50(7[1-9])$ ]]; then echo "pjsip line $n: a carrier transport must bind a private address on port 5071-5079"; return 1; fi
+      # The renderers emit exactly these listeners: UDP/TCP 5060 and TLS 5061 on all addresses; carrier transports are checked above.
+      if [ "$key" = bind ] && [[ "$sec" != transport-carrier-* ]]; then
+        case "$sec:$val" in transport-udp:0.0.0.0:5060|transport-tcp:0.0.0.0:5060|transport-tls:0.0.0.0:5061) ;; *) echo "pjsip line $n: bind $val is not allowed in [$sec]"; return 1 ;; esac
+      fi
       if [ "$key" = webrtc ] && [ "$val" != yes ]; then echo "pjsip line $n: webrtc must be yes"; return 1; fi
       if [ "$key" = rtp_timeout ] && ! [[ "$val" =~ ^[0-9]{1,3}$ ]]; then echo "pjsip line $n: invalid rtp_timeout"; return 1; fi
       # Phase 13: the only ACL line is the refusal of the nginx WSS source address (desk phones cannot use the WebSocket path).
@@ -281,7 +295,9 @@ validate_pjsip() {
         priv_key_file) [ "$val" = /etc/asterisk/betazen-tls/privkey.pem ] || { echo "pjsip line $n: invalid priv_key_file"; return 1; } ;;
         ca_list_file) [ "$val" = /etc/ssl/certs/ca-certificates.crt ] || { echo "pjsip line $n: invalid ca_list_file"; return 1; } ;;
         method) [ "$val" = tlsv1_2 ] || { echo "pjsip line $n: method must be tlsv1_2"; return 1; } ;;
-        verify_server|verify_client|media_encryption_optimistic|timers|send_connected_line|trust_connected_line|media_use_received_transport) [[ "$val" == yes || "$val" == no ]] || { echo "pjsip line $n: $key must be yes or no"; return 1; } ;;
+        verify_server) [ "$val" = yes ] || { echo "pjsip line $n: verify_server must be yes"; return 1; } ;;
+        verify_client) [ "$val" = no ] || { echo "pjsip line $n: verify_client must be no"; return 1; } ;;
+        media_encryption_optimistic|timers|send_connected_line|trust_connected_line|media_use_received_transport) [[ "$val" == yes || "$val" == no ]] || { echo "pjsip line $n: $key must be yes or no"; return 1; } ;;
         media_encryption) [ "$val" = sdes ] || { echo "pjsip line $n: media_encryption must be sdes"; return 1; } ;;
         match_header) [[ "$val" =~ ^x-wa-meta-phone-number-id:\ [0-9]{5,32}$ ]] || { echo "pjsip line $n: invalid match_header"; return 1; } ;;
       esac
@@ -551,6 +567,7 @@ op_firewall_sip() {
     done
   fi
   command -v ufw >/dev/null || die "ufw is not installed: SIP/RTP firewall rules were NOT applied"
+  net_fw_guard
   local ufw_state; ufw_state="$(ufw status)"
   if ! grep -q '^Status: active' <<<"$ufw_state"; then die "ufw is inactive: SIP/RTP firewall rules were NOT applied (enable the firewall first)"; fi
 
@@ -599,6 +616,7 @@ op_firewall_meta() {
     done
   fi
   command -v ufw >/dev/null || die "ufw is not installed: WhatsApp firewall rules were NOT applied"
+  net_fw_guard
   local ufw_state; ufw_state="$(ufw status)"
   grep -q '^Status: active' <<<"$ufw_state" || die "ufw is inactive: WhatsApp firewall rules were NOT applied (enable the firewall first)"
   local specs=("5061/tcp" "10000:20000/udp") line num spec src key tag=betazen-meta
@@ -1045,7 +1063,7 @@ write_mongo_config() { # <file>: YAML with the URI (JSON strings are valid YAML)
   local uri; uri="$(mongo_root_uri)" || return 1
   [ -n "$uri" ] || return 1
   install -d -m 0700 -o root -g root "$KEY_RUN"
-  ( umask 077; jq -rn --arg u "$uri" '"uri: " + ($u | tojson)' > "$1" )
+  ( umask 077; printf '%s' "$uri" | jq -Rr '"uri: " + tojson' > "$1" )
 }
 mongo_js() { # <uri> <db> <js>
   BZ_MURI="$1" BZ_DB="$2" mongosh --quiet --norc --nodb --eval "$3"
@@ -1289,6 +1307,17 @@ restore_scopes() { # <archive> <identity> <scopes csv> <workdir> <cfg>
         mongorestore --config="$cfg" --drop --archive="$work/mongo.archive.gz" --gzip --nsInclude="$db.*" --nsExclude='*.system.*' "${rn[@]}" 2>"$log" >/dev/null
         f="$(sed -n 's/.*, \([0-9]*\) failures\{0,1\}).*/\1/p' "$log" | awk '{s+=$1} END {print s+0}')"
         [ "$f" -eq 0 ] || { echo "the database restore reported $f failure(s)" >&2; return 1; }
+        # mongorestore --drop replaces only the collections that are in the archive. Collections created after the backup
+        # (an older backup restored on a newer release) keep their rows, which may point at secrets and trunks that are gone.
+        # They are listed for the owner, never dropped here.
+        if [ -n "${RS_RUN:-}" ]; then
+          local live
+          live="$(mongo_js "$(mongo_root_uri)" "$dst" 'print(JSON.stringify(new Mongo(process.env.BZ_MURI).getDB(process.env.BZ_DB).getCollectionNames()))' 2>/dev/null | tail -1 || true)"
+          if jq -e 'type == "array"' >/dev/null 2>&1 <<<"$live" && [ "$(jq '.db.collections | length' "$work/manifest.json")" -gt 0 ]; then
+            jq -r --slurpfile m "$work/manifest.json" '.[] | select(startswith("system.") | not) | . as $n | select(($m[0].db.collections | has($n)) | not)' <<<"$live" > "$BK_DIR/.stale-$RS_RUN" || true
+            [ -s "$BK_DIR/.stale-$RS_RUN" ] || rm -f -- "$BK_DIR/.stale-$RS_RUN"
+          fi
+        fi
         ;;
       asterisk)
         if [ -d "$work/etc/asterisk/betazen" ] && [ -s "$work/var/lib/betazen-sip/asterisk-config/applied-revision" ]; then
@@ -1336,6 +1365,8 @@ restore_scopes() { # <archive> <identity> <scopes csv> <workdir> <cfg>
             # The file name is the SHA-256 of its bytes (PromptStore); a file that does not match is not restored.
             [ "$(sha256sum < "$pf" | cut -d' ' -f1)" = "$psha" ] || { echo "WARNING: prompt $psha does not match its hash; skipped" >&2; continue; }
             [ -e "$PROMPTS_DIR/$pdir/$pbn" ] && continue
+            # betazen-api owns this tree and may be compromised: never follow a link it planted (install -d would chown the target as root).
+            if [ -L "$PROMPTS_DIR" ] || [ -L "$PROMPTS_DIR/$pdir" ]; then echo "WARNING: $PROMPTS_DIR/$pdir is a symbolic link; prompt $psha skipped" >&2; continue; fi
             install -d -o betazen-api -g asterisk -m 2750 "$PROMPTS_DIR" "$PROMPTS_DIR/$pdir"
             install -o betazen-api -g asterisk -m 0640 "$pf" "$PROMPTS_DIR/$pdir/$pbn"
           done < <(find "$work/var/lib/betazen-prompts" -mindepth 2 -maxdepth 2 -type f -print0)
@@ -1398,8 +1429,12 @@ op_backup_restore_run() {
       systemctl start betazen-api || true
       if rs_api_health && /usr/local/sbin/betazen-sip status >/dev/null 2>&1; then
         st_step "$run" start_api ok
-        st_done "$run" succeeded - "$(jq -nc --arg s "$snap" --arg sc "$scopes" '{outcome: "succeeded", preSnapshotId: $s, scope: ($sc | split(","))}')"
+        local stale="[]"
+        if [ -s "$BK_DIR/.stale-$run" ]; then stale="$(jq -Rsc 'split("\n") | map(select(length > 0))' "$BK_DIR/.stale-$run")"; fi
+        rm -f -- "$BK_DIR/.stale-$run"
+        st_done "$run" succeeded - "$(jq -nc --arg s "$snap" --arg sc "$scopes" --argjson st "$stale" '{outcome: "succeeded", preSnapshotId: $s, scope: ($sc | split(",")), staleCollections: $st}')"
         say "restore of $1 finished; pre-restore snapshot $snap"
+        [ "$stale" = "[]" ] || say "WARNING: collections that are not in this backup were kept with their current rows: $stale (they may refer to secrets or trunks the restore removed; review them or restore the pre-restore snapshot)"
         return 0
       fi
       st_step "$run" start_api failed
@@ -1567,6 +1602,9 @@ op_update_stage() {
   [ "$(sha256sum "$US_WORK/tree/install.sh" | cut -d' ' -f1)" = "$isha" ] || us_fail "install.sh does not match the signed manifest"
   bash -n "$US_WORK/tree/install.sh" || us_fail "install.sh has a syntax error"
   [ "$(sed -n 's/^version //p' "$US_WORK/tree/release/MANIFEST" | head -1)" = "$version" ] || us_fail "release/MANIFEST is for another version"
+  # INS-11: a signed manifest that names the bundle manifest hash must match it (older manifests omit it).
+  bsha="$(jq -r '.bundleManifestSha256 // empty' "$m")"
+  [ -z "$bsha" ] || { [[ "$bsha" =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$US_WORK/tree/release/MANIFEST" | cut -d' ' -f1)" = "$bsha" ]; } || us_fail "release/MANIFEST does not match the signed manifest"
   st_step "$run" verify ok
   rm -rf -- "${UPD_DIR:?}/$version"
   mv "$US_WORK/tree" "$UPD_DIR/$version"
@@ -1602,6 +1640,29 @@ reinstall_helper_from() { # <release directory>
   install -m 0755 -o root -g root "$1/deploy/bz-helper" "$HELPER_PATH.new" && mv -f "$HELPER_PATH.new" "$HELPER_PATH"
 }
 
+# rtc_ws_snippet_for_release <release directory>: a release without the WebSocket ticket listener (ws-auth-server, port 3002) cannot
+# answer the auth_request of the /rtc/ws snippet; left in place, every WebRTC upgrade would fail with 500 after a switch back.
+# The line is removed for that release (nginx -t first, the old file comes back on any failure); the installer of a newer release writes it again.
+RTC_WS_SNIPPET=/etc/nginx/snippets/betazen-rtc-ws.conf
+rtc_ws_snippet_for_release() {
+  local rel="$1" tmp
+  [ -f "$RTC_WS_SNIPPET" ] || return 0
+  [ ! -f "$rel/apps/api/dist/security/ws-auth-server.js" ] || return 0
+  grep -q '^[[:space:]]*auth_request /_bz/ws-auth;' "$RTC_WS_SNIPPET" || return 0
+  tmp="$(mktemp "$RTC_WS_SNIPPET.XXXXXX")" || return 0
+  cp -a "$RTC_WS_SNIPPET" "$tmp.prev"
+  sed '/^[[:space:]]*auth_request \/_bz\/ws-auth;/d' "$tmp.prev" > "$tmp" && chmod --reference="$tmp.prev" "$tmp" && mv -f "$tmp" "$RTC_WS_SNIPPET" || true
+  if nginx -t >/dev/null 2>&1; then
+    systemctl reload nginx >/dev/null 2>&1 || true
+    rm -f -- "$tmp.prev"
+    echo "NOTE: release $(basename "$rel") has no WebSocket ticket check: the /rtc/ws snippet no longer uses it (the installer of a newer release writes it again)"
+  else
+    mv -f "$tmp.prev" "$RTC_WS_SNIPPET"; rm -f -- "$tmp"
+    echo "WARNING: could not adapt the /rtc/ws nginx snippet to release $(basename "$rel")" >&2
+  fi
+  return 0
+}
+
 op_update_apply_run() {
   [ "$#" -eq 2 ] || die "usage: update-apply-run <version> <runId>"
   refuse_sudo
@@ -1631,6 +1692,7 @@ op_update_apply_run() {
     else
       switch_current "$from"
       reinstall_helper_from "$from"
+      rtc_ws_snippet_for_release "$from"
       echo "$(now_utc) RELEASE current=$from previous=$to" >> "$JOURNAL_FILE"
       systemctl restart betazen-agent betazen-api || true
       if up_health; then rolled=true; st_step "$run" rollback ok; else st_step "$run" rollback failed; fi
@@ -1742,6 +1804,7 @@ op_update_rollback_run() {
   st_step "$run" switch running
   switch_current "$target"
   reinstall_helper_from "$target"
+  rtc_ws_snippet_for_release "$target"
   echo "$(now_utc) RELEASE current=$target previous=$to_before" >> "$JOURNAL_FILE"
   systemctl daemon-reload || true
   systemctl restart betazen-agent betazen-api || true
@@ -1958,16 +2021,24 @@ renv_get() { [ -f "$RUNTIME_ENV" ] && sed -n "s/^$1=//p" "$RUNTIME_ENV" | tail -
 renv_set() { # key value (no output of the value)
   local tmp; tmp="$(mktemp "$RUNTIME_ENV.XXXX")"
   if grep -q "^$1=" "$RUNTIME_ENV"; then
-    awk -v k="$1" -v v="$2" 'BEGIN{FS=OFS="="} $1==k {print k"="v; next} {print}' "$RUNTIME_ENV" > "$tmp"
+    RENV_V="$2" awk -v k="$1" 'BEGIN{FS=OFS="="} $1==k {print k"="ENVIRON["RENV_V"]; next} {print}' "$RUNTIME_ENV" > "$tmp"
   else
     cat "$RUNTIME_ENV" > "$tmp"; printf '%s=%s\n' "$1" "$2" >> "$tmp"
   fi
-  cat "$tmp" > "$RUNTIME_ENV"; rm -f "$tmp"   # same inode: keeps owner and mode
+  renv_replace "$tmp"
+}
+renv_restore_from() { # <saved copy>: the saved file stays; a copy is moved into place
+  local t; t="$(mktemp "$RUNTIME_ENV.XXXX")" && cat "$1" > "$t" && renv_replace "$t"
+}
+# renv_replace <file>: atomic replace of runtime.env (same directory, same owner and mode); readers never see a partial file.
+renv_replace() {
+  chown --reference="$RUNTIME_ENV" "$1" && chmod --reference="$RUNTIME_ENV" "$1" && mv -f "$1" "$RUNTIME_ENV"
 }
 
 # Syncs the ufw rules tagged betazen-turn to exactly the wanted "port/proto" list.
 turn_sync_ufw() {
   command -v ufw >/dev/null || { echo "ERROR: ufw is not installed: TURN firewall rules were NOT applied" >&2; return 1; }
+  net_fw_guard
   grep -q '^Status: active' <<<"$(ufw status)" || { echo "ERROR: ufw is inactive: TURN firewall rules were NOT applied (enable the firewall first)" >&2; return 1; }
   declare -A keep=() have=()
   local s line num spec fam key
@@ -2092,7 +2163,7 @@ op_turn_apply() {
       if [ -f "$stage/prev/$k" ]; then cp -a "$stage/prev/$k" "$q"; else rm -f -- "$q"; fi
     done
     [ -z "$default_backup" ] || cp -a "$default_backup" "$default_file"
-    cat "$prev_env" > "$RUNTIME_ENV"
+    renv_restore_from "$prev_env"
     systemctl daemon-reload || true
     if [ -f "$TURN_NFT" ] && [ -f "$TURN_EGRESS_UNIT" ]; then systemctl restart betazen-turn-egress >/dev/null 2>&1 || true; fi
     if [ "$was_active" = yes ]; then systemctl restart coturn >/dev/null 2>&1 || true; else systemctl stop coturn >/dev/null 2>&1 || true; fi
@@ -2318,6 +2389,10 @@ p15_file_def() {
     asterisk.cdr_custom) echo "/etc/asterisk/cdr_custom.conf|0|baseline|asterisk" ;;
     asterisk.cel) echo "/etc/asterisk/cel.conf|0|baseline|asterisk" ;;
     asterisk.musiconhold) echo "/etc/asterisk/musiconhold.conf|0|baseline|asterisk" ;;
+    asterisk.confbridge) echo "/etc/asterisk/confbridge.conf|0|baseline|asterisk" ;;
+    asterisk.queues) echo "/etc/asterisk/queues.conf|0|baseline|asterisk" ;;
+    asterisk.features) echo "/etc/asterisk/features.conf|0|baseline|asterisk" ;;
+    asterisk.voicemail) echo "/etc/asterisk/voicemail.conf|0|baseline|asterisk" ;;
     nginx.default_site) echo "/etc/nginx/sites-available/betazen-default|0|baseline|nginx" ;;
     nginx.domains_site) echo "/etc/nginx/sites-available/betazen-domains|0|baseline|nginx" ;;
     nginx.hardening) echo "/etc/nginx/conf.d/betazen-hardening.conf|0|baseline|nginx" ;;
@@ -2338,14 +2413,21 @@ p15_file_def() {
     systemd.drift_timer) echo "/etc/systemd/system/betazen-drift.timer|0|baseline|systemd" ;;
     fail2ban.jail) echo "/etc/fail2ban/jail.d/betazen.conf|0|baseline|fail2ban" ;;
     logrotate.betazen) echo "/etc/logrotate.d/betazen-sip|0|baseline|logrotate" ;;
-    journald.betazen) echo "/etc/systemd/journald.conf.d/betazen.conf|0|baseline|systemd" ;;
+    logrotate.cdr) echo "/etc/logrotate.d/betazen-cdr|0|baseline|logrotate" ;;
+    journald.betazen) echo "/etc/systemd/journald.conf.d/90-betazen.conf|0|baseline|systemd" ;;
     mongod.conf) echo "/etc/mongod.conf|0|installer|none" ;;
     cli.wrapper) echo "/usr/local/sbin/betazen-sip|0|installer|none" ;;
     helper) echo "/usr/lib/betazen-sip/helpers/bz-helper|0|installer|none" ;;
+    wg.bzmgmt) echo "/etc/wireguard/wg-bzmgmt.conf|1|installer|none" ;;
+    wg.bzoffice) echo "/etc/wireguard/wg-bzoffice.conf|1|installer|none" ;;
+    asterisk.wg_dropin) echo "/etc/systemd/system/asterisk.service.d/betazen-wg.conf|0|installer|systemd" ;;
+    nginx.admin_access) echo "/etc/nginx/snippets/betazen-admin-access.conf|0|installer|nginx" ;;
+    ufw.user_rules) echo "/etc/ufw/user.rules|0|installer|none" ;;
+    ufw.user6_rules) echo "/etc/ufw/user6.rules|0|installer|none" ;;
     *) return 1 ;;
   esac
 }
-p15_file_ids() { echo "asterisk.betazen_pjsip asterisk.betazen_extensions asterisk.betazen_dir asterisk.pjsip asterisk.extensions asterisk.asterisk asterisk.modules asterisk.logger asterisk.rtp asterisk.http asterisk.ari asterisk.manager asterisk.cdr asterisk.cdr_custom asterisk.cel asterisk.musiconhold nginx.default_site nginx.domains_site nginx.hardening nginx.ratelimit nginx.headers nginx.server_common nginx.public_api nginx.rtc_ws nginx.admin_app coturn.conf sshd.hardening sudoers.agent systemd.api systemd.agent systemd.backup_service systemd.backup_timer systemd.drift_service systemd.drift_timer fail2ban.jail logrotate.betazen journald.betazen mongod.conf cli.wrapper helper"; }
+p15_file_ids() { echo "asterisk.betazen_pjsip asterisk.betazen_extensions asterisk.betazen_dir asterisk.pjsip asterisk.extensions asterisk.asterisk asterisk.modules asterisk.logger asterisk.rtp asterisk.http asterisk.ari asterisk.manager asterisk.cdr asterisk.cdr_custom asterisk.cel asterisk.musiconhold asterisk.confbridge asterisk.queues asterisk.features asterisk.voicemail nginx.default_site nginx.domains_site nginx.hardening nginx.ratelimit nginx.headers nginx.server_common nginx.public_api nginx.rtc_ws nginx.admin_app coturn.conf sshd.hardening sudoers.agent systemd.api systemd.agent systemd.backup_service systemd.backup_timer systemd.drift_service systemd.drift_timer fail2ban.jail logrotate.betazen logrotate.cdr journald.betazen mongod.conf cli.wrapper helper wg.bzmgmt wg.bzoffice asterisk.wg_dropin nginx.admin_access ufw.user_rules ufw.user6_rules"; }
 valid_file_id() { p15_file_def "$1" >/dev/null; }
 # --- END p15 validators
 
@@ -2354,11 +2436,11 @@ P15_KEY_TYPES="ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-ni
 # stdin: sshd log lines (journalctl -o short-unix, or rsyslog with an ISO timestamp).
 # stdout, one TSV line per accepted login: <epoch> <user> <method> <ip> <fingerprint|->
 p15_parse_accepted() {
-  local line ts re='Accepted (publickey|password|keyboard-interactive/pam) for ([^ ]+) from ([^ ]+) port [0-9]+ ssh2(: [^ ]+ (SHA256:[^ ]+))?'
+  local line ts re='^[^ ]+ [^ ]+ sshd(-session)?\[[0-9]+\]: Accepted (publickey|password|keyboard-interactive/pam) for ([a-z_][a-z0-9_-]{0,31}) from ([0-9a-fA-F.:]{2,45}) port [0-9]+ ssh2(: [A-Z0-9-]+ (SHA256:[A-Za-z0-9+/]{43}))?$'
   while IFS= read -r line || [ -n "$line" ]; do
     if [[ "$line" =~ $re ]]; then
       # copy the captures first: the next [[ =~ ]] overwrites BASH_REMATCH
-      local m_method="${BASH_REMATCH[1]}" m_user="${BASH_REMATCH[2]}" m_ip="${BASH_REMATCH[3]}" m_fp="${BASH_REMATCH[5]:--}"
+      local m_method="${BASH_REMATCH[2]}" m_user="${BASH_REMATCH[3]}" m_ip="${BASH_REMATCH[4]}" m_fp="${BASH_REMATCH[6]:--}"
       ts="${line%% *}"
       if [[ "$ts" =~ ^[0-9]{10}(\.[0-9]+)?$ ]]; then ts="${ts%%.*}"; else ts="$(date -d "$ts" +%s 2>/dev/null || echo 0)"; fi
       printf '%s\t%s\t%s\t%s\t%s\n' "$ts" "$m_user" "$m_method" "$m_ip" "$m_fp"
@@ -2367,9 +2449,9 @@ p15_parse_accepted() {
 }
 # stdin: sshd log lines. stdout: the source address of every failed login attempt.
 p15_parse_failed() {
-  local line re='Failed (password|publickey|keyboard-interactive/pam) for (invalid user )?[^ ]+ from ([^ ]+) port [0-9]+'
+  local line re='^[^ ]+ [^ ]+ sshd(-session)?\[[0-9]+\]: Failed (password|publickey|keyboard-interactive/pam) for (invalid user )?.+ from ([0-9a-fA-F.:]{2,45}) port [0-9]+( ssh2.*)?$'
   while IFS= read -r line || [ -n "$line" ]; do
-    if [[ "$line" =~ $re ]]; then printf '%s\n' "${BASH_REMATCH[3]}"; fi
+    if [[ "$line" =~ $re ]]; then printf '%s\n' "${BASH_REMATCH[4]}"; fi
   done
 }
 # stdin: `ss -H -tulnp`. stdout, TSV: <proto> <address> <port> <process|-> <pid|->
@@ -2573,7 +2655,7 @@ ssh_effective() { # [user]: prints sshd -T effective settings (lower-case keys)
 ssh_log_lines() { # <sinceEpoch>: sshd log lines since then (journal first, auth.log as fallback)
   local out=""
   if command -v journalctl >/dev/null; then
-    out="$(journalctl SYSLOG_IDENTIFIER=sshd + SYSLOG_IDENTIFIER=sshd-session --since "@$1" -o short-unix --no-pager 2>/dev/null || true)"
+    out="$(journalctl _UID=0 SYSLOG_IDENTIFIER=sshd + _UID=0 SYSLOG_IDENTIFIER=sshd-session --since "@$1" -o short-unix --no-pager 2>/dev/null || true)"
   fi
   if [ -z "$out" ] && [ -r /var/log/auth.log ]; then out="$(grep -E 'sshd(-session)?\[' /var/log/auth.log 2>/dev/null || true)"; fi
   printf '%s\n' "$out"
@@ -2603,7 +2685,7 @@ ssh_user_info() { # <user>: sets SSH_HOME, SSH_UID; dies unless the user may car
 }
 ssh_authkeys_ok() { # <user> <create 0|1>: prints the authorized_keys path; refuses symlinks and foreign owners
   local u="$1" create="$2" dir="$SSH_HOME/.ssh" file="$SSH_HOME/.ssh/authorized_keys"
-  if [ ! -e "$dir" ] && [ "$create" = 1 ]; then install -d -m 0700 -o "$u" -g "$(id -gn "$u")" "$dir"; fi
+  if [ ! -e "$dir" ] && [ "$create" = 1 ]; then runuser -u "$u" -- mkdir -m 0700 -- "$dir"; fi
   if [ -e "$dir" ]; then
     [ ! -L "$dir" ] && [ -d "$dir" ] || die "ssh_user_not_allowed: $dir is a symbolic link or not a directory"
     [ "$(stat -c %U "$dir")" = "$u" ] || die "ssh_user_not_allowed: $dir is not owned by $u"
@@ -2622,8 +2704,9 @@ key_fingerprint() { # <line>: SHA256:... of a public key line; prints "<bits> <f
   printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 }
 authkeys_atomic() { # <user> <file> <content-file>
-  local tmp; tmp="$(mktemp "$(dirname "$2")/.bz-authkeys.XXXXXX")"
-  cat "$3" > "$tmp"; chmod 0600 "$tmp"; chown "$1:$(id -gn "$1")" "$tmp"; mv -f "$tmp" "$2"
+  # Everything runs as the target user, who owns the directory: a symlink swapped in by that user can then never reach a root-only file.
+  local tmp; tmp="$(runuser -u "$1" -- mktemp "$(dirname "$2")/.bz-authkeys.XXXXXX")" || return 1
+  if ! { runuser -u "$1" -- sh -c 'cat > "$1" && chmod 0600 "$1" && mv -f "$1" "$2"' _ "$tmp" "$2" < "$3"; }; then runuser -u "$1" -- rm -f -- "$tmp" || true; return 1; fi
 }
 harden_state() { echo "$P15_DIR/ssh-harden-$1.json"; }
 pending_harden_run() { # prints the runId of an unfinished hardening run, if any
@@ -2635,9 +2718,25 @@ pending_harden_run() { # prints the runId of an unfinished hardening run, if any
   return 1
 }
 
+ssh_expire_pending() { # roll back hardening runs whose rollback timer died (reboot, killed timer) and whose deadline has passed
+  [ -z "${BZ_EXPIRING:-}" ] || return 0
+  local f run st ae secs now; now="$(date +%s)"
+  for f in "$P15_DIR"/ssh-harden-*.json; do
+    [ -f "$f" ] || continue
+    st="$(jq -r '.state // ""' "$f" 2>/dev/null)"
+    case "$st" in pending_confirm|applying) ;; *) continue ;; esac
+    ae="$(jq -r '.appliedEpoch // 0' "$f")"; secs="$(jq -r '.rollbackSeconds // 900' "$f")"
+    [[ "$ae" =~ ^[0-9]+$ ]] || ae=0
+    [ "$ae" -gt 0 ] || ae="$(stat -c %Y "$f")"
+    [ "$now" -gt $((ae + secs + 30)) ] || continue
+    run="$(jq -r '.runId' "$f")"; valid_run_id "$run" || continue
+    BZ_EXPIRING=1 ssh_do_rollback "$run" timer || true
+  done
+}
 op_ssh_status() {
   [ "$#" -eq 0 ] || die "usage: ssh-status"
   need_cmds jq ssh-keygen; p15_init
+  ssh_expire_pending
   local eff dropins="[]" users="[]" f name sets managed
   eff="$(ssh_effective || true)"
   local ports pw root_login pubkey kbd methods
@@ -2725,7 +2824,7 @@ op_ssh_key_add() {
   ssh_user_info "$user"
   local file; file="$(ssh_authkeys_ok "$user" 1)"
   local work; work="$(mktemp)"; trap "rm -f -- '$work'" EXIT
-  [ ! -f "$file" ] || cat "$file" > "$work"
+  [ ! -f "$file" ] || runuser -u "$user" -- cat -- "$file" > "$work" || die "ssh_user_not_allowed: cannot read $file as $user"
   [ -z "$(tail -c1 "$work")" ] || echo >> "$work"
   local n=0 l f2
   while IFS= read -r l || [ -n "$l" ]; do
@@ -2755,7 +2854,7 @@ op_ssh_key_remove() {
     f2="$(key_fingerprint "$l" 2>/dev/null | cut -d' ' -f2 || true)"
     if [ "$f2" = "$fp" ]; then removed=$((removed + 1)); continue; fi
     total=$((total + 1)); printf '%s\n' "$l" >> "$work"
-  done < "$file"
+  done < <(runuser -u "$user" -- cat -- "$file")
   [ "$removed" -ge 1 ] || die "ssh_key_not_found: no key with that fingerprint for $user"
   if [ "$total" -eq 0 ] && [ "$(ssh_effective | sed -n 's/^passwordauthentication //p' | head -n 1)" = no ]; then
     die "ssh_last_key: this is the last key of $user and password login is off; removing it would lock you out"
@@ -2810,6 +2909,8 @@ op_ssh_harden_apply() {
   restore_prev() {
     if [ -f "$prev" ]; then cp -a "$prev" "$SSH_DROPIN"; else rm -f "$SSH_DROPIN"; fi
   }
+  # Every failure after the "applying" record marks the run failed, so the expiry check never reverts a later, confirmed run.
+  harden_fail() { restore_prev; p15_write "ssh-harden-$run.json" "$(jq -nc --arg r "$run" --arg at "$(now_utc)" '{v: 1, runId: $r, state: "failed", failedAt: $at}')" || true; }
   local tmp; tmp="$(mktemp "$SSHD_DROPIN_DIR/.bz-harden.XXXXXX")"
   {
     echo "# $BZ_MARKER (SSH hardening run $run)"
@@ -2818,16 +2919,18 @@ op_ssh_harden_apply() {
     echo "PubkeyAuthentication yes"
     echo "PermitRootLogin $permit"
   } > "$tmp"
+  # Record the run before the drop-in goes live, so a failure or kill after this point still lets the rollback restore the saved state.
+  p15_write "ssh-harden-$run.json" "$(jq -nc --arg r "$run" --arg u "$user" --arg fp "$fp" --arg at "$(now_utc)" '{v: 1, runId: $r, state: "applying", user: $u, fingerprint: $fp, appliedAt: $at, timerUnit: ("betazen-ssh-rollback-" + $r[0:8])}')"
   chown root:root "$tmp"; chmod 0644 "$tmp"; mv -f "$tmp" "$SSH_DROPIN"
-  if ! "$(sshd_bin)" -t 2>&1; then restore_prev; die "sshd_config_invalid: sshd -t rejected the new configuration; the previous state was restored"; fi
+  if ! "$(sshd_bin)" -t 2>&1; then harden_fail; die "sshd_config_invalid: sshd -t rejected the new configuration; the previous state was restored"; fi
   local eff; eff="$(ssh_effective "$user" || true)"
   if ! { grep -qx 'passwordauthentication no' <<<"$eff" && grep -qx 'kbdinteractiveauthentication no' <<<"$eff" && grep -qx 'pubkeyauthentication yes' <<<"$eff" && grep -qx "permitrootlogin $permit" <<<"$eff"; }; then
-    restore_prev; die "sshd_effective_mismatch: sshd -T does not show the intended values (another setting wins); the previous state was restored"
+    harden_fail; die "sshd_effective_mismatch: sshd -T does not show the intended values (another setting wins); the previous state was restored"
   fi
-  ssh_reload || { restore_prev; ssh_reload || true; die "sshd did not reload; the previous state was restored"; }
+  ssh_reload || { harden_fail; ssh_reload || true; die "sshd did not reload; the previous state was restored"; }
   local unit="betazen-ssh-rollback-${run:0:8}" applied deadline
   if ! systemd-run --quiet --collect --unit="$unit" --on-active="${secs}s" "$SELF" ssh-harden-rollback-run "$run"; then
-    restore_prev; ssh_reload || true; die "could not schedule the automatic rollback; the previous state was restored"
+    harden_fail; ssh_reload || true; die "could not schedule the automatic rollback; the previous state was restored"
   fi
   applied="$(date +%s)"; deadline="$(date -u -d "@$((applied + secs))" +%Y-%m-%dT%H:%M:%SZ)"
   p15_write "ssh-harden-$run.json" "$(jq -nc --arg r "$run" --arg u "$user" --arg fp "$fp" --arg p "$permit" --arg at "$(date -u -d "@$applied" +%Y-%m-%dT%H:%M:%SZ)" --argjson ae "$applied" --arg dl "$deadline" --argjson s "$secs" --arg unit "$unit" \
@@ -2852,8 +2955,13 @@ op_ssh_harden_confirm() {
 ssh_do_rollback() { # <runId> <manual|timer>
   local run="$1" how="$2" f; f="$(harden_state "$run")"
   [ -f "$f" ] || { [ "$how" = timer ] && return 0; die "ssh_run_not_pending: unknown run"; }
-  if [ "$(jq -r '.state' "$f")" != pending_confirm ]; then [ "$how" = timer ] && return 0; die "ssh_run_not_pending: this run is not waiting for confirmation"; fi
+  case "$(jq -r '.state' "$f")" in pending_confirm|applying) ;; *) [ "$how" = timer ] && return 0; die "ssh_run_not_pending: this run is not waiting for confirmation" ;; esac
   local prev="$P15_STATE/ssh-prev-$run.conf" absent="$P15_STATE/ssh-prev-$run.absent" unit; unit="$(jq -r '.timerUnit' "$f")"
+  # A timer rollback only undoes a drop-in this run wrote: after a failed run or a later run, the file is not ours to touch.
+  if [ "$how" = timer ] && ! { [ -f "$SSH_DROPIN" ] && grep -qF "(SSH hardening run $run)" "$SSH_DROPIN"; }; then
+    p15_write "ssh-harden-$run.json" "$(jq -c --arg at "$(now_utc)" '.state = "superseded" | .rolledBackAt = $at' "$f")"
+    return 0
+  fi
   if [ -f "$prev" ]; then cp -a "$prev" "$SSH_DROPIN"; elif [ -f "$absent" ]; then rm -f "$SSH_DROPIN"; else
     p15_write "ssh-harden-$run.json" "$(jq -c --arg at "$(now_utc)" '.state = "rollback_failed" | .rolledBackAt = $at | .error = "the saved previous state is missing"' "$f")"
     die "the saved previous SSH state is missing: on the provider console remove $SSH_DROPIN and run: systemctl reload ssh"
@@ -2906,6 +3014,8 @@ op_config_baseline() {
   need_cmds jq; p15_init
   local id path secret def
   if [ "$1" = installer ]; then
+    # Only the installer (run by the owner, directly or with sudo) may reset every baseline: never the privileged agent.
+    [ "${SUDO_USER:-}" != betazen-agent ] || die "internal operation: the installer baseline is not available through the agent"
     local n=0 cur oldsrc oldsha
     for id in $(p15_file_ids); do
       def="$(p15_file_def "$id")"; IFS='|' read -r path secret _ _ <<<"$def"
@@ -2967,6 +3077,7 @@ op_config_restore_baseline() {
 op_config_drift_scan() {
   [ "$#" -eq 0 ] || die "usage: config-drift-scan"
   need_cmds jq; p15_init
+  ssh_expire_pending
   local trigger=job
   [ -z "${INVOCATION_ID:-}" ] || trigger=timer
   [ "${BZ_TRIGGER:-}" != installer ] || trigger=installer
@@ -3008,7 +3119,7 @@ op_config_drift_scan() {
     elif [ "$sha" = "$bsha" ]; then state=in_sync
     else state=drifted; fi
     if [ "$state" = drifted ] && [ "$secret" = 0 ] && [ -f "$BASELINE_DIR/files/$id" ]; then
-      preview="$( (diff -u "$BASELINE_DIR/files/$id" "$path" 2>/dev/null || true) | p15_redact_diff | head -n 200)"
+      preview="$( (diff -u "$BASELINE_DIR/files/$id" "$path" 2>/dev/null || true) | p15_redact_diff | head -n 200 | cut -c1-390)"
     fi
     files="$(jq -c --arg id "$id" --arg p "$path" --argjson ex "$exists" --argjson sl "$symlink" --arg sha "$sha" --arg size "$size" --arg mode "$mode" --arg owner "$owner" --arg mtime "$mtime" --argjson mk "$marker" \
       --argjson sec "$([ "$secret" = 1 ] && echo true || echo false)" --arg bsha "$bsha" --arg bsrc "$bsrc" --arg bat "$bat" --arg st "$state" --arg pv "$preview" '
@@ -3300,6 +3411,42 @@ net_st_fail() { # <id> <message>: nothing was changed yet
 
 net_default_route() { { ip -j route show default 2>/dev/null | jq -c '[.[] | {dst, gateway, dev}] | sort' 2>/dev/null; } || echo '[]'; }
 net_gateway() { { ip -j route show default 2>/dev/null | jq -r '[.[].gateway // empty][0] // ""' 2>/dev/null; } || true; }
+net_req_peer() { # <reqIp|->: "<outer ipv4> <public key>" of the WireGuard peer whose tunnel address is the requester (nothing otherwise)
+  local req="$1" key ep al a
+  { [ "$req" != - ] && valid_ipv4 "$req" && command -v wg >/dev/null; } || return 0
+  # shellcheck disable=SC2034
+  while IFS=$'\t' read -r key ep al; do
+    for a in ${al//,/ }; do
+      if [ "$a" = "$req/32" ] || [ "$a" = "$req" ]; then
+        if valid_ipv4 "${ep%:*}"; then echo "${ep%:*} $key"; else echo "- $key"; fi
+        return 0
+      fi
+    done
+  done < <(wg show all dump 2>/dev/null | awk -F'\t' '$1 ~ /^wg-bz/ && NF >= 9 { print $2 "\t" $4 "\t" $5 }')
+  return 0
+}
+net_route_taken() { # <cidr>: a route to exactly this network exists outside wg-bz* interfaces (the dev/gateway are printed)
+  local want="$1" d
+  d="$({ ip -j route show table main 2>/dev/null | jq -r --arg w "$want" '.[] | select((.dev // "") | startswith("wg-bz") | not) | select(((.dst | if . == "default" then "0.0.0.0/0" elif test("/") then . else . + "/32" end)) == $w) | "\(.dev // "no device")\(if .gateway then " via " + .gateway else "" end)"' 2>/dev/null | head -n 1; } || true)"
+  [ -n "$d" ] || return 1
+  echo "$d"
+}
+# Firewall rules are also edited by firewall-sip, firewall-meta and turn-apply. A pending (unconfirmed) firewall or
+# wireguard change would restore the whole ufw rule files and silently undo what they changed, so they wait for the
+# network lock and are refused while such a change is pending (an expired one is rolled back first).
+net_fw_guard() {
+  exec 8>"$NET_LOCK" || return 0
+  flock -w 30 8 || die "a network change is being applied: try again in a minute"
+  [ -f "$NET_STATE/pending" ] || return 0
+  command -v jq >/dev/null || return 0
+  local kind pid dl
+  kind="$(jq -r '.kind // ""' "$NET_STATE/pending" 2>/dev/null || true)"
+  [ "$kind" = firewall ] || [ "$kind" = wireguard ] || return 0
+  pid="$(net_pending_id)"; dl="$(jq -r '.deadline // 0' "$NET_STATE/pending" 2>/dev/null || echo 0)"
+  valid_uuid "$pid" || return 0
+  if [[ "$dl" =~ ^[0-9]+$ ]] && [ "$(date +%s)" -gt $((dl + 10)) ]; then net_finalize_rollback "$pid" timer; return 0; fi
+  die "network change $pid ($kind) is awaiting confirmation: confirm or roll it back on the Network page first (its rollback would otherwise undo this firewall change)"
+}
 net_ssh_rules() { # untagged ufw lines that admit SSH
   local p alt="OpenSSH"
   for p in $(net_ssh_ports); do alt="$alt|$p"; done
@@ -3374,6 +3521,8 @@ net_apply_firewall() { # <id> <spec-file> <reqIp|->
   gw="$(net_gateway)"; ports="$(net_ssh_ports)"
   # shellcheck disable=SC2086
   clients="$(net_ssh_clients $ports)"
+  # A requester who comes through a WireGuard tunnel: the public address of that tunnel must stay reachable too.
+  local outer; outer="$(net_req_peer "$req" | awk '$1 != "-" { print $1 }')"
   net_ufw_active || net_st_fail "$id" "ufw is inactive: owner firewall rules were NOT applied (enable the firewall first)"
   jq -r '.rules[] | [.action, .proto, (.port // "-"), .from, (.iface // "-")] | @tsv' "$spec" > "$spec.rules"
   while IFS=$'\t' read -r action proto port from iface; do
@@ -3384,7 +3533,10 @@ net_apply_firewall() { # <id> <spec-file> <reqIp|->
     if [ "$from" != any ]; then valid_cidr_strict "$from" || net_st_fail "$id" "invalid source network: $from"; fi
     if [ "$iface" != - ]; then valid_bz_ifname "$iface" || net_st_fail "$id" "invalid interface: $iface"; fi
     if [ "$port" != - ]; then
-      if [ "$from" = any ] || [ "$from" = 0.0.0.0/0 ]; then
+      broad=false
+      if [ "$from" = any ] || [ "$from" = 0.0.0.0/0 ]; then broad=true
+      elif [ "${from#*/}" -lt 16 ] && ! cidr_contains 10.0.0.0/8 "$from" && ! cidr_contains 172.16.0.0/12 "$from" && ! cidr_contains 192.168.0.0/16 "$from" && ! cidr_contains 100.64.0.0/10 "$from"; then broad=true; fi
+      if [ "$broad" = true ]; then
         for p in 27017 6379 8088 5038 3000 3001 9464; do
           if port_spec_intersects "$port" "$p" "$p"; then net_st_fail "$id" "port $p is never opened to the internet"; fi
         done
@@ -3401,7 +3553,9 @@ net_apply_firewall() { # <id> <spec-file> <reqIp|->
       fi
     fi
     if [ "$action" = deny ]; then
-      for c in $req $clients $gw; do
+      # "any" is every address: it covers the requester, so it is refused outright (cidr_contains cannot parse the word).
+      if [ "$from" = any ]; then net_st_fail "$id" "a deny rule from any address would lock you out"; fi
+      for c in $req $clients $gw $outer; do
         valid_ipv4 "$c" || continue
         if cidr_contains "$from" "$c"; then net_st_fail "$id" "deny rule for $from would lock you out ($c is in it)"; fi
       done
@@ -3455,6 +3609,36 @@ net_wg_key() { # <ifname>: root-only private key, created when missing
   chmod 0600 "$f"
 }
 net_wg_hdr() { grep -E '^(Address|ListenPort|MTU) ' "$1" 2>/dev/null | sort || true; }
+# net_wg_peers_only <spec-file>: true when the spec differs from the running state only in peers. A change without a rollback
+# window (seconds 0) is allowed for nothing else: an address, port, MTU, enable flag, admin-over-tunnel or carrier-ports change
+# could cut the owner off and nothing would undo it.
+net_wg_peers_only() {
+  local spec="$1" n i ifn tmp ufwst bad=0 en cur want
+  n="$(jq '.interfaces | length' "$spec")"
+  ufwst="$(ufw status 2>/dev/null | grep -F "# $WG_TAG" || true)"
+  for ((i = 0; i < n; i++)); do
+    ifn="$(jq -r ".interfaces[$i].name" "$spec")"
+    [ -s "$WG_DIR/$ifn.conf" ] || { bad=1; continue; }
+    tmp="$(mktemp "$NET_STATE/.conf.XXXXXX")"
+    wg_render_conf "$spec" "$ifn" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    [ "$(net_wg_hdr "$tmp")" = "$(net_wg_hdr "$WG_DIR/$ifn.conf")" ] || bad=1
+    rm -f -- "$tmp"
+    en="$(jq -r ".interfaces[$i].enabled" "$spec")"
+    cur=false; if [ "$(systemctl is-enabled "wg-quick@$ifn" 2>/dev/null || echo disabled)" = enabled ]; then cur=true; fi
+    [ "$en" = "$cur" ] || bad=1
+    want="$(jq -r ".interfaces[$i].adminOverTunnel // false" "$spec")"; cur=false
+    if [ "$ifn" = wg-bzmgmt ] && grep -qE '^443/tcp on wg-bzmgmt[[:space:]]' <<<"$ufwst"; then cur=true; fi
+    [ "$ifn" != wg-bzmgmt ] || [ "$want" = "$cur" ] || bad=1
+    want="$(jq -r ".interfaces[$i].carrierPorts // false" "$spec")"; cur=false
+    if [ "$ifn" = wg-bzoffice ] && grep -qE '^5071:5079/udp on wg-bzoffice[[:space:]]' <<<"$ufwst"; then cur=true; fi
+    [ "$ifn" != wg-bzoffice ] || [ "$want" = "$cur" ] || bad=1
+  done
+  # An enabled interface that the spec leaves out would be switched off by nothing, but a spec that drops it is not a peers-only change.
+  for ifn in wg-bzmgmt wg-bzoffice; do
+    if [ "$(systemctl is-enabled "wg-quick@$ifn" 2>/dev/null || echo disabled)" = enabled ] && [ "$(jq -r --arg n "$ifn" '[.interfaces[] | select(.name == $n)] | length' "$spec")" = 0 ]; then bad=1; fi
+  done
+  [ "$bad" -eq 0 ]
+}
 net_wg_routes_sync() { # <ifname> <spec-file>
   local ifn="$1" spec="$2" want c cur
   want="$(jq -r --arg n "$ifn" '.interfaces[] | select(.name == $n) | [.peers[].allowedIps[]] | unique[]' "$spec")"
@@ -3465,12 +3649,46 @@ net_wg_routes_sync() { # <ifname> <spec-file>
     if ! grep -qxF -- "$c" <<<"$want" && ! grep -qxF -- "${c%/32}/32" <<<"$want"; then ip route del "$c" dev "$ifn" 2>/dev/null || true; fi
   done
 }
+net_wg_validate_iface() { # <spec-file> <index>: every value that wg_render_conf writes into the root config
+  local spec="$1" i="$2" v ok
+  # no control characters in any string of the spec
+  [ "$(jq '[.. | strings | select(test("[\\u0000-\\u001f\\u007f]"))] | length' "$spec")" = 0 ] || return 1
+  v="$(jq -r ".interfaces[$i].listenPort" "$spec")"
+  [[ "$v" =~ ^[0-9]{4,5}$ ]] && [ "$v" -ge 1024 ] && [ "$v" -le 65535 ] || return 1
+  v="$(jq -r ".interfaces[$i].mtu" "$spec")"
+  if [ "$v" != null ]; then [[ "$v" =~ ^[0-9]{4}$ ]] && [ "$v" -ge 1280 ] && [ "$v" -le 1500 ] || return 1; fi
+  for k in enabled carrierPorts adminOverTunnel; do
+    v="$(jq -r ".interfaces[$i].$k // \"false\"" "$spec")"
+    [ "$v" = true ] || [ "$v" = false ] || return 1
+  done
+  local j m
+  m="$(jq ".interfaces[$i].peers | length" "$spec")"
+  for ((j = 0; j < m; j++)); do
+    v="$(jq -r ".interfaces[$i].peers[$j].presharedKey" "$spec")"
+    if [ "$v" != null ]; then valid_wg_key "$v" || return 1; fi
+    v="$(jq -r ".interfaces[$i].peers[$j].comment" "$spec")"
+    valid_uuid "$v" || return 1
+    v="$(jq -r ".interfaces[$i].peers[$j].endpoint" "$spec")"
+    if [ "$v" != null ]; then [[ "$v" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):[0-9]{1,5}$ ]] || return 1; fi
+    v="$(jq -r ".interfaces[$i].peers[$j].keepalive // 0" "$spec")"
+    [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -le 120 ] || return 1
+  done
+}
 net_apply_wireguard() { # <id> <spec-file> <reqIp|->
   local id="$1" spec="$2" req="$3"
   local gw ports clients n i c o p ifn en addr others
   gw="$(net_gateway)"; ports="$(net_ssh_ports)"
   # shellcheck disable=SC2086
   clients="$(net_ssh_clients $ports)"
+  # The requester may arrive through a tunnel: protect the public address that tunnel comes from, and keep its peer.
+  local rp outer="" rkey=""
+  rp="$(net_req_peer "$req")"
+  if [ -n "$rp" ]; then
+    outer="${rp%% *}"; rkey="${rp#* }"; [ "$outer" != - ] || outer=""
+    if [ "${NET_WINDOW:-0}" -eq 0 ] && ! jq -e --arg k "$rkey" --arg r "$req" '[.interfaces[] | select(.enabled == true) | .peers[] | select(.publicKey == $k) | .allowedIps[] | select(. == $r or . == ($r + "/32"))] | length > 0' "$spec" >/dev/null 2>&1; then
+      net_st_fail "$id" "this change removes or disables the VPN peer your session comes through ($req); apply it with a rollback window so a lock-out is undone automatically"
+    fi
+  fi
   n="$(jq '.interfaces | length' "$spec")"
   # Guards: no allowed network may cover an SSH client, the requester or the gateway, nor a network of another interface.
   others="$({ ip -j addr 2>/dev/null | jq -r '.[] | select((.ifname | startswith("wg-bz") | not) and .ifname != "lo") | .addr_info[]? | select(.family == "inet") | "\(.local)/\(.prefixlen)"' 2>/dev/null; } || true)"
@@ -3479,21 +3697,29 @@ net_apply_wireguard() { # <id> <spec-file> <reqIp|->
     valid_bz_ifname "$ifn" || net_st_fail "$id" "invalid interface name"
     addr="$(jq -r ".interfaces[$i].address" "$spec")"
     valid_ipv4 "${addr%%/*}" || net_st_fail "$id" "invalid interface address"
+    [[ "$addr" =~ ^[0-9.]+/(8|9|[12][0-9]|30)$ ]] || net_st_fail "$id" "invalid interface prefix"
+    net_wg_validate_iface "$spec" "$i" || net_st_fail "$id" "invalid WireGuard setting in the spec"
     for o in $others; do
       if cidr_overlaps "${addr%%/*}/${addr#*/}" "$o"; then net_st_fail "$id" "the tunnel network of $ifn overlaps an existing interface network ($o)"; fi
     done
     for c in $(jq -r ".interfaces[$i].peers[].allowedIps[]" "$spec"); do
       valid_cidr_strict "$c" || net_st_fail "$id" "invalid allowed network: $c"
-      for o in $req $clients $gw; do
+      for o in $req $clients $gw $outer; do
         valid_ipv4 "$o" || continue
-        if cidr_contains "$c" "$o"; then net_st_fail "$id" "allowed network $c covers $o (an SSH client, the requester or the gateway)"; fi
+        # An address inside this tunnel's own network is reached through the tunnel (the owner's own peer is /32 there): no lock-out.
+        if cidr_contains "$addr" "$o"; then continue; fi
+        if cidr_contains "$c" "$o"; then net_st_fail "$id" "allowed network $c covers $o (an SSH client, the requester, the public address of the requester's VPN tunnel or the gateway)"; fi
       done
+      if o="$(net_route_taken "$c")"; then net_st_fail "$id" "allowed network $c is already routed on this server ($o); the VPN route would replace it"; fi
       for o in $others; do
         if cidr_overlaps "$c" "$o"; then net_st_fail "$id" "allowed network $c overlaps an existing interface network ($o)"; fi
       done
     done
     for p in $(jq -r ".interfaces[$i].peers[].publicKey" "$spec"); do valid_wg_key "$p" || net_st_fail "$id" "invalid peer key"; done
   done
+  if [ "${NET_WINDOW:-0}" -eq 0 ]; then
+    net_wg_peers_only "$spec" || net_st_fail "$id" "a change without a rollback window may only add, change or remove peers; addresses, ports, enable flags and tunnel access need a rollback window"
+  fi
   # Snapshot, then apply.
   local f
   for f in "$WG_DIR/wg-bzmgmt.conf" "$WG_DIR/wg-bzoffice.conf" "$AST_WG_DROPIN" /etc/ufw/user.rules /etc/ufw/user6.rules; do net_snap_add "$id" "$f"; done
@@ -3626,6 +3852,7 @@ op_net_stage() {
   if [ "$req" != - ]; then valid_ipv4 "$req" || die "invalid requester address"; fi
   command -v jq >/dev/null || die "jq is not installed"
   net_dirs; net_workdir; net_lock
+  NET_WINDOW="$secs"
   # A change that is still waiting blocks a new one, unless its timer should long have fired.
   local pend; pend="$(net_pending_id)"
   if [ -n "$pend" ]; then
@@ -3706,6 +3933,31 @@ op_net_rollback() {
   net_finalize_rollback "$1" owner
   say "change $1 rolled back"
 }
+op_net_recover() { # boot-time (betazen-net-recover.service): the rollback timer is a transient unit and does not survive a reboot
+  [ "$#" -eq 0 ] || die "usage: net-recover"
+  command -v jq >/dev/null || die "jq is not installed"
+  net_dirs; net_lock
+  local id dl now left unit
+  id="$(net_pending_id)"
+  if [ -z "$id" ]; then say "no pending network change"; return 0; fi
+  valid_uuid "$id" || die "invalid pending change"
+  dl="$(jq -r '.deadline // 0' "$NET_STATE/pending" 2>/dev/null || echo 0)"
+  [[ "$dl" =~ ^[0-9]+$ ]] || dl=0
+  now="$(date +%s)"; unit="$(net_timer_unit "$id")"
+  if [ "$now" -ge "$dl" ]; then
+    net_finalize_rollback "$id" timer
+    say "change $id was not confirmed before the reboot: rolled back"
+    return 0
+  fi
+  if systemctl is-active --quiet "$unit.timer" 2>/dev/null; then say "change $id: the rollback timer is still armed"; return 0; fi
+  left=$((dl - now))
+  if systemd-run --quiet --unit="$unit" --on-active="${left}s" --timer-property=AccuracySec=1s --property=Type=oneshot "$SELF" net-rollback-run "$id"; then
+    say "change $id: rollback timer re-armed for ${left}s"
+  else
+    net_finalize_rollback "$id" timer
+    say "change $id: the rollback timer could not be re-armed; rolled back now"
+  fi
+}
 op_net_rollback_run() {
   refuse_sudo
   [ "$#" -eq 1 ] || die "usage: net-rollback-run <changeId>"
@@ -3715,6 +3967,156 @@ op_net_rollback_run() {
   if [ "$(net_pending_id)" != "$1" ]; then say "change $1 is not pending"; return 0; fi
   net_finalize_rollback "$1" timer
   say "change $1 rolled back by the timer"
+}
+
+# ---------------------------------------------------------------------- AGT-02 (ADR-103..106): secret rotation, master-key versions, validate-only Asterisk check
+# --- BEGIN agt02 validators (extracted by the local self-test; sed/awk/bash only)
+valid_secret_target() { [ "$1" = ari ] || [ "$1" = turn ]; }
+# vault_keyring_add <keyring-json> <new-key-base64>: prints the keyring with one more key version (current -> the new version).
+# Only the exact shape the installer writes is accepted; every old key is kept byte for byte, so nothing becomes unreadable.
+vault_keyring_add() {
+  local json key="$2" body maxv=0 v
+  json="$(printf '%s' "$1" | tr -d ' \t\r\n')"
+  local k='"[1-9][0-9]?":"[A-Za-z0-9+/]{43}="'
+  [[ "$json" =~ ^\{\"current\":([1-9][0-9]?),\"keys\":\{${k}(,${k})*\}\}$ ]] || return 1
+  local cur="${BASH_REMATCH[1]}"
+  [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || return 1
+  [[ "$json" == *"\"$cur\":\""* ]] || return 1
+  for v in $(printf '%s' "$json" | grep -oE '"[1-9][0-9]?":"' | tr -d '":'); do
+    [ "$v" -gt "$maxv" ] && maxv="$v"
+  done
+  [ "$maxv" -ge 1 ] && [ "$maxv" -lt 99 ] || return 1
+  local nv=$((maxv + 1))
+  body="${json%\}\}}"
+  printf '{"current":%s,"keys":%s,"%s":"%s"}}\n' "$nv" "${body#\{\"current\":*,\"keys\":}" "$nv" "$key"
+}
+# --- END agt02 validators
+
+op_secret_rotate() {
+  [ "$#" -eq 1 ] || die "usage: secret-rotate <ari|turn>"
+  valid_secret_target "$1" || die "target must be ari or turn"
+  need_cmds openssl
+  [ -f "$RUNTIME_ENV" ] || die "$RUNTIME_ENV missing: re-run the installer"
+  local target="$1" work; work="$(mktemp -d)"; chmod 0700 "$work"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '${work:?}'" EXIT
+  cp -a "$RUNTIME_ENV" "$work/runtime.env"
+  if [ "$target" = ari ]; then
+    local conf=/etc/asterisk/ari.conf user newpw crypt
+    command -v asterisk >/dev/null || die "asterisk is not installed"
+    command -v curl >/dev/null || die "curl is not installed"
+    [ -f "$conf" ] || die "$conf missing: re-run the installer"
+    user="$(renv_get ARI_USER)"; [[ "$user" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "ARI_USER in runtime.env is missing or invalid: re-run the installer"
+    grep -q "^\[$user\]\$" "$conf" || die "$conf has no [$user] section: re-run the installer"
+    cp -a "$conf" "$work/ari.conf"
+    newpw="$(openssl rand -hex 24)"
+    crypt="$(printf '%s' "$newpw" | openssl passwd -6 -stdin)"
+    CRYPT="$crypt" awk -v u="$user" '
+      /^\[/ { insec = ($0 == "[" u "]") }
+      insec && /^password[[:space:]]*=/ { print "password = " ENVIRON["CRYPT"]; done = 1; next }
+      { print }
+      END { exit(done ? 0 : 3) }' "$conf" > "$work/ari.new" || die "$conf has no password line for $user"
+    chown --reference="$conf" "$work/ari.new"; chmod --reference="$conf" "$work/ari.new"
+    ari_rotate_restore() { cp -a "$work/ari.conf" "$conf"; renv_restore_from "$work/runtime.env"; asterisk -rx "module reload res_ari.so" >/dev/null 2>&1 || true; }
+    trap 'ari_rotate_restore; exit 1' INT TERM HUP   # a catchable interruption restores both files (SIGKILL cannot be caught)
+    mv -f "$work/ari.new" "$conf"
+    renv_set ARI_PASSWORD "$newpw"
+    asterisk -rx "module reload res_ari.so" >/dev/null 2>&1 || { ari_rotate_restore; die "asterisk did not reload ARI; the previous password was restored"; }
+    local ok=0 i code
+    for i in 1 2 3 4 5 6 7 8; do
+      code="$(printf 'user = "%s:%s"\n' "$user" "$newpw" | curl -s -o /dev/null -w '%{http_code}' -m 5 -K - http://127.0.0.1:8088/ari/asterisk/info || true)"
+      if [ "$code" = 200 ]; then ok=1; break; fi
+      sleep 1
+    done
+    unset newpw crypt
+    trap - INT TERM HUP
+    [ "$ok" = 1 ] || { ari_rotate_restore; die "ARI did not accept the new password (HTTP $code); the previous password was restored"; }
+    say "ARI password rotated: ari.conf and runtime.env updated, Asterisk reloaded, login with the new password verified"
+    ( op_config_baseline asterisk.ari >/dev/null 2>&1 ) || true
+    return 0
+  fi
+  # turn: the shared secret in runtime.env and, when coturn is configured, static-auth-secret in turnserver.conf
+  local newsec; newsec="$(openssl rand -hex 32)"
+  local had_conf=no
+  if [ -f "$TURN_CONF" ]; then
+    had_conf=yes; cp -a "$TURN_CONF" "$work/turnserver.conf"
+    grep -q '^static-auth-secret=' "$TURN_CONF" || die "$TURN_CONF has no static-auth-secret line: apply the WebRTC settings again"
+    NEWSEC="$newsec" awk '/^static-auth-secret=/ { print "static-auth-secret=" ENVIRON["NEWSEC"]; next } { print }' "$TURN_CONF" > "$work/turn.new"
+    chown --reference="$TURN_CONF" "$work/turn.new"; chmod --reference="$TURN_CONF" "$work/turn.new"
+  fi
+  local was_active=no; systemctl is-active --quiet coturn 2>/dev/null && was_active=yes
+  turn_rotate_restore() {
+    [ "$had_conf" = no ] || cp -a "$work/turnserver.conf" "$TURN_CONF"
+    renv_restore_from "$work/runtime.env"
+    if [ "$was_active" = yes ]; then systemctl restart coturn >/dev/null 2>&1 || true; fi
+  }
+  trap 'turn_rotate_restore; exit 1' INT TERM HUP
+  [ "$had_conf" = no ] || mv -f "$work/turn.new" "$TURN_CONF"
+  renv_set TURN_SECRET "$newsec"
+  unset newsec
+  if [ "$was_active" = yes ]; then
+    systemctl restart coturn || { turn_rotate_restore; die "coturn did not restart; the previous secret was restored"; }
+    local ok=0 i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      if systemctl is-active --quiet coturn && ss -H -ulpn 2>/dev/null | grep -F ':3478' | grep -qF turnserver; then ok=1; break; fi
+      sleep 1
+    done
+    [ "$ok" = 1 ] || { turn_rotate_restore; die "coturn is not listening after the restart; the previous secret was restored"; }
+  fi
+  trap - INT TERM HUP
+  say "TURN secret rotated: runtime.env$( [ "$had_conf" = yes ] && echo ' and turnserver.conf' ) updated$( [ "$was_active" = yes ] && echo ', coturn restarted and listening' ). TURN credentials issued before now stop working at their next refresh. Calls already relayed through TURN were dropped by the coturn restart."
+  ( op_config_baseline coturn.conf >/dev/null 2>&1 ) || true
+}
+
+# Appends one 256-bit master-key version to /etc/betazen-sip/master.key and makes it current. Every old key stays in the file,
+# so data encrypted under any earlier version stays readable whatever happens next; the API then re-encrypts under the new one.
+op_vault_key_add() {
+  [ "$#" -eq 0 ] || die "usage: vault-key-add"
+  need_cmds openssl base64
+  local f="$BZ_ETC/master.key" newkey out tmp owner
+  [ -s "$f" ] || die "$f is missing: re-run the installer"
+  newkey="$(openssl rand -base64 32)"
+  out="$(vault_keyring_add "$(cat "$f")" "$newkey")" || die "the master key file has an unexpected format or is full; nothing was changed"
+  b64_is_32_bytes "$newkey" || die "key generation failed"
+  tmp="$(mktemp "$BZ_ETC/.master.key.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -f -- '$tmp'" EXIT
+  printf '%s\n' "$out" > "$tmp"
+  # The new file must still contain every old key unchanged (compared without the new entry).
+  [ "$(vault_keyring_add "$(cat "$f")" "$newkey")" = "$(cat "$tmp")" ] || die "internal check of the new keyring failed; nothing was changed"
+  owner="$(stat -c %U:%G "$f" 2>/dev/null || echo betazen-api:betazen-api)"
+  chown "$owner" "$tmp"; chmod 0400 "$tmp"; sync -f "$tmp" 2>/dev/null || sync
+  mv -f "$tmp" "$f"; sync -f "$f" 2>/dev/null || sync   # the re-encryption that follows must not outrun the rename
+  unset newkey out
+  say "master key version added and made current in $f; run the re-encryption step now (the panel does this)"
+}
+
+# Validate-only check of a candidate Asterisk configuration (stdin: pjsip bytes then dialplan bytes). Nothing is installed or reloaded.
+op_asterisk_validate() {
+  [ "$#" -eq 4 ] || die "usage: asterisk-validate <pjsipBytes> <pjsipSha256> <dialplanBytes> <dialplanSha256>"
+  local pb="$1" ps="$2" db="$3" ds="$4"
+  [[ "$pb" =~ ^[0-9]{1,7}$ && "$db" =~ ^[0-9]{1,7}$ ]] || die "invalid size"
+  pb=$((10#$pb)); db=$((10#$db))
+  [ "$pb" -ge 1 ] && [ "$pb" -le 2000000 ] && [ "$db" -ge 1 ] && [ "$db" -le 2000000 ] || die "size out of range"
+  [[ "$ps" =~ ^[0-9a-f]{64}$ && "$ds" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
+  local stage; stage="$(mktemp -d)"; chmod 0700 "$stage"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '${stage:?}'" EXIT
+  head -c "$((pb + db + 1))" > "$stage/all"
+  [ "$(stat -c %s "$stage/all")" -eq "$((pb + db))" ] || die "received $(stat -c %s "$stage/all") bytes, expected $((pb + db))"
+  head -c "$pb" "$stage/all" > "$stage/pjsip.conf"
+  tail -c "$db" "$stage/all" > "$stage/extensions.conf"
+  rm -f -- "${stage:?}/all"
+  [ "$(sha256sum < "$stage/pjsip.conf" | cut -d' ' -f1)" = "$ps" ] || die "pjsip.conf does not match its sha256"
+  [ "$(sha256sum < "$stage/extensions.conf" | cut -d' ' -f1)" = "$ds" ] || die "extensions.conf does not match its sha256"
+  local why bad=0
+  if why="$(validate_pjsip "$stage/pjsip.conf")"; then say "pjsip.conf: valid"; else say "pjsip.conf: rejected: $why"; bad=1; fi
+  if why="$(validate_dialplan "$stage/extensions.conf")"; then say "extensions.conf: valid"; else say "extensions.conf: rejected: $why"; bad=1; fi
+  if command -v asterisk >/dev/null; then
+    if ast_alive; then say "asterisk: running (not reloaded)"; else say "asterisk: not responding (a later apply would start it)"; fi
+  fi
+  [ "$bad" = 0 ] || die "the candidate configuration was rejected; nothing was changed"
+  say "validate-only: nothing was installed, reloaded or restarted"
 }
 
 op="${1:-}"; [ "$#" -gt 0 ] && shift
@@ -3780,5 +4182,9 @@ case "$op" in
   net-confirm) op_net_confirm "$@" ;;
   net-rollback) op_net_rollback "$@" ;;
   net-rollback-run) op_net_rollback_run "$@" ;;
+  net-recover) op_net_recover "$@" ;;
+  secret-rotate) op_secret_rotate "$@" ;;
+  vault-key-add) op_vault_key_add "$@" ;;
+  asterisk-validate) op_asterisk_validate "$@" ;;
   *) die "unknown operation" ;;
 esac

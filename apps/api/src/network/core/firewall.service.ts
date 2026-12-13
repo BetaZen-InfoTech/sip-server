@@ -16,8 +16,10 @@ import {
   type NetChangeView,
   type NetPreview,
   type WgIfname,
+  type WgStatus,
 } from '../contracts';
-import { containsIp, parseCidr } from './cidr';
+import { containsIp, isPrivate, parseCidr } from './cidr';
+import { requesterTunnelPeer } from './lockout';
 import { FirewallRuleSpecSchema } from './net-specs';
 import { readNetJson, runJob } from './net-status';
 import { observedKey, parseUfwNumbered, ruleKey, type ObservedRule } from './ufw-parse';
@@ -105,7 +107,8 @@ export function staticGuards(r: Normalized): string | null {
   if (r.port !== null) {
     const [a, b] = portRange(r.port);
     if (!(a >= 1 && b <= 65535 && a <= b)) return 'invalid port range';
-    if (r.from === 'any') {
+    const fc = r.from === 'any' ? null : parseCidr(r.from);
+    if (r.from === 'any' || (fc !== null && fc.prefix < 16 && !isPrivate(fc))) {
       for (const p of NEVER_PUBLIC_PORTS) if (intersects(r.port, p, p)) return `port ${p} must never be opened to the internet`;
     }
     for (const m of MANAGED_ELSEWHERE) {
@@ -125,6 +128,8 @@ export interface FirewallDeps {
   now: () => Date;
   waitMs: number;
   discovery: () => Promise<AddressClassification | null>;
+  /** Cached WireGuard status: lets the lock-out check protect the outer address of a requester who comes through a tunnel. */
+  wgStatus?: () => Promise<WgStatus | null>;
 }
 
 export class FirewallService implements FirewallApi {
@@ -248,6 +253,8 @@ export class FirewallService implements FirewallApi {
       ...clients.map((c) => ({ ip: c, why: 'an SSH client address' })),
       ...(gw ? [{ ip: gw, why: 'the default gateway' }] : []),
     ];
+    const tunnel = reqIp && this.d.wgStatus ? requesterTunnelPeer(reqIp, await this.d.wgStatus().catch(() => null)) : null;
+    if (tunnel?.outerIp) protectedIps.push({ ip: tunnel.outerIp, why: 'the public address your VPN connection comes from' });
     if (!reqIp) warnings.push('Your current address could not be determined; the lock-out check cannot include it.');
     if (!disc) warnings.push('No network discovery yet: SSH clients and the gateway are unknown. Run discovery first for a complete lock-out check.');
     for (const r of desired) {

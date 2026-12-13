@@ -69,7 +69,7 @@ export function createNetworkModule(deps: NetworkDeps): NetworkModule {
     log: deps.log,
   });
   const latestData = async () => (await discovery.latest())?.data ?? null;
-  const firewallSvc = new FirewallService({ store: deps.store, audit: deps.audit, jobs: deps.jobs, changes, dir, now: deps.now, waitMs, discovery: latestData });
+  const firewallSvc = new FirewallService({ store: deps.store, audit: deps.audit, jobs: deps.jobs, changes, dir, now: deps.now, waitMs, discovery: latestData, wgStatus: () => status.wireguard() });
   const adminAccess = new AdminAccessService({ store: deps.store, audit: deps.audit, changes, status, discovery: latestData, now: deps.now, log: deps.log });
   changes.onSettled('admin_access', (c) => adminAccess.onSettled(c));
 

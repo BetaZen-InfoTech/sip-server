@@ -98,7 +98,7 @@ export const PeerPatchInput = z
 
 export const RotateInput = z.object({ keyMode: z.enum(['peer_generated', 'server_generated']), publicKey: WgKeyStr.optional() }).strict();
 export const ApplyInput = z.object({ rollbackSeconds: z.number().int().min(0).max(1800) }).strict();
-export const DiagnoseInput = z.object({ sipTarget: z.object({ ip: z.string(), port: z.number().int().min(1).max(65535).optional() }).strict().optional() }).strict();
+export const DiagnoseInput = z.object({ sipTarget: z.object({ ip: z.string().regex(/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/), port: z.number().int().min(1).max(65535).optional() }).strict().optional() }).strict();
 export const PeerArtifactInput = z.object({ kind: z.enum(['client_conf', 'client_snippet', 'linux_setup_sh', 'routeros_peer']) }).strict();
 export const SipProbeInput = z.object({ handoffId: z.string().uuid(), ip: z.string().optional(), port: z.number().int().min(1).max(65535).optional() }).strict();
 

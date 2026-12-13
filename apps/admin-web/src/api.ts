@@ -211,6 +211,9 @@ export interface DnsCheckResult {
 export interface Job {
   id: string;
   op: string;
+  /** Human label of the operation (from the agent's registry). */
+  label?: string;
+  category?: string;
   params: Record<string, unknown>;
   status: 'queued' | 'running' | 'succeeded' | 'failed';
   requestedBy: string;
@@ -345,6 +348,10 @@ export interface SipTrunk {
   dtmfMode: 'rfc4733' | 'inband' | 'info';
   numberFormat: SipNumberFormat;
   maxChannels: number;
+  /** WP2: calls per second agreed with the carrier; null = the global limit. */
+  maxCps?: number | null;
+  /** WP2: the carrier handoff the trunk was created from. */
+  handoffId?: string | null;
   username: string | null;
   hasPassword: boolean;
   fromDomain: string | null;
@@ -501,6 +508,8 @@ export interface RecordingView {
   startedBy: 'policy' | 'owner';
   error: string | null;
   deletedAt: string | null;
+  /** Set on the separate original and translated audio tracks of a translated call. */
+  track?: { role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null };
 }
 export interface CdrView {
   id: string;
@@ -982,3 +991,65 @@ export interface ComplianceSettingsView {
 export interface OptOutView { number: string; scope: 'all' | 'automated'; source: string; appId: string | null; reason: string; createdAt: string; createdBy: string; expiresAt: string | null }
 export interface RetentionRunView { id: string; trigger: string; state: string; counts: Record<string, number>; errors: string[]; startedAt: string; finishedAt: string | null }
 export interface ComplianceRequestView { id: string; type: 'erasure' | 'export'; subjectMasked: string; state: string; counts: Record<string, number>; error: string | null; createdAt: string; finishedAt: string | null; downloadUrl: string | null }
+
+// ---------------------------------------------------------------------------- WP2: trunk from handoff, DID import, DID routing, channels
+
+export interface HandoffTrunkPreview {
+  handoffId: string;
+  handoffLabel: string;
+  ok: boolean;
+  prefill: {
+    operator: SipOperatorId;
+    authMode: 'ip' | 'register';
+    host: string;
+    port: number;
+    matchCidrs: string[];
+    codecs: SipCodec[];
+    dtmfMode: 'rfc4733' | 'inband' | 'info';
+    maxChannels: number;
+    maxCps: number | null;
+  } | null;
+  refusals: { path: string; message: string }[];
+  notes: string[];
+  existingTrunks: string[];
+}
+
+export type DidImportStatus = 'create' | 'exists_same_trunk' | 'conflict' | 'duplicate_in_file' | 'invalid';
+export interface DidImportResult {
+  dryRun: boolean;
+  applied: boolean;
+  created: number;
+  wouldCreate: number;
+  blocked: boolean;
+  counts: Record<string, number>;
+  results: { line: number; input: string; number: string | null; status: DidImportStatus; message: string | null; endpoint: string | null }[];
+}
+
+export type DidTarget = { kind: 'endpoint'; endpointId: string } | { kind: 'voice_account'; voiceAccountId: string } | { kind: 'ivr'; flowId: string } | { kind: 'reject' };
+export interface DidSchedule {
+  tz: string;
+  weekly: { days: number[]; from: string; to: string }[];
+  holidays: string[];
+  closedTarget: DidTarget;
+}
+export interface DidFallback {
+  afterSec: number;
+  onBusy: DidTarget | null;
+  onNoAnswer: DidTarget | null;
+  onOffline: DidTarget | null;
+}
+export interface DidRoutingList {
+  mode: 'controlled' | 'direct';
+  active: boolean;
+  inactiveReason: string | null;
+  items: { did: string; schedule: DidSchedule | null; fallback: DidFallback | null; closedNow: boolean; updatedAt: string; updatedBy: string }[];
+}
+
+export interface ChannelsView {
+  at: string;
+  runtimeMode: 'controlled' | 'direct';
+  global: { inUse: number; max: number; cpsPerTrunkDefault: number };
+  trunks: { id: string; name: string; operator: string; enabled: boolean; inUse: number; inbound: number; outbound: number; reserved: number; limit: number; utilisationPct: number; cps: { limit: number; own: boolean; lastSecond: number } }[];
+  apps: { appId: string; name: string; inUse: number; quota: number; utilisationPct: number | null }[];
+  notes: string[];
+}

@@ -27,12 +27,12 @@ Two ways to connect the number, both ending in the same owner-controlled connect
 
 - **Owner**: WhatsApp calling → Connect a number, choose the WAapi application (connection type official). The WAapi tab of the
   application shows the status (`available`, `not_configured`, or `not_supported_for_qr_sessions`).
-- **WAapi's backend**: `POST /v1/integrations/meta/provision` (scope `meta:provision`) creates the pending connection. The response lists
+- **WAapi's backend**: `POST /v1/integrations/meta/connections` (scope `meta:provision`) creates the pending connection. The response lists
   what the owner still has to do (`ownerActionsRequired`); WAapi never receives the SIP password, the access token or server access.
 
 `GET /v1/waapi/status` returns the connection type, whether WhatsApp calling is available, the connection and the notice. WAapi can request
 user call permissions (`POST .../permission-requests`, scope `whatsapp:permissions`), set the routing of incoming WhatsApp calls
-(`numbers:route`) and start business-initiated calls (`POST /v1/integrations/meta/calls`, scope `calls:write`); this server enforces
+(`numbers:route`) and start business-initiated calls (`POST /v1/whatsapp/calls`, scope `calls:write`); this server enforces
 Meta's permission rules and country limits on every call.
 
 ## Tenants and voice accounts
@@ -42,6 +42,28 @@ one set, otherwise the `waapiAccountId`). The owner creates tenants (Import from
 Bizenly ([BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md)). A tenant built on a QR session gets ordinary SIP voice accounts: that is plain
 SIP calling, **not** WhatsApp calling.
 
+## Routes WAapi uses (from the route contract)
+
+| Operation | Route | Scope | Notes |
+|---|---|---|---|
+| `waapiStatus` | `GET /v1/waapi/status` | `tenants:read` | Returns `waapiAccountId`, `connectionType`, `whatsappCalling` (`available`, `not_configured`, `not_supported_for_qr_sessions`), the application's Meta connection (or null) and the fixed notice. Allowed with an unbound token; the answer is filtered to the token's binding |
+| `provisionMeta` | `POST /v1/integrations/meta/connections` | `meta:provision` | Creates (or returns, per phone number id) the connection and its SIP trunk in the **pending** state, with `ownerActionsRequired`. A QR application gets `409 qr_session_not_supported` |
+| `listMetaConnections`, `getMetaConnection` | `GET /v1/integrations/meta/connections[/:id]` | `meta:provision` | Only the application's own connections |
+| `setMetaRoute` | `PATCH /v1/integrations/meta/connections/:id/route` | `numbers:route` | Where incoming WhatsApp calls go (voice account, IVR flow, AI agent). WAapi's default scopes do not include `numbers:route`; the owner adds it |
+| `requestCallPermission`, `getCallPermission` | `POST .../connections/:id/permission-requests`, `GET .../connections/:id/permissions/:waId` | `whatsapp:permissions` | Meta's user call permission |
+| `createWhatsAppCall` | `POST /v1/whatsapp/calls` | `calls:write` | Business-initiated call, 202, idempotent. Errors include `meta_not_ready`, `business_initiated_unavailable`, `whatsapp_permission_required`, `call_rate_limited`, `opted_out`, `voice_account_not_ready` |
+| `relayMetaWebhook` | `POST /v1/integrations/meta/webhook-relay` | `meta:provision` | For a WAapi that already receives Meta's webhook: forward the raw body and the `X-Hub-Signature-256` header (exact UTF-8 text, see [META_WHATSAPP_SETUP.md](META_WHATSAPP_SETUP.md)) |
+
+Application profile: a WAapi application has only a free-text `notes` profile (Applications, WAapi tab). Whether a token must be bound is the application's binding rule ([BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section on token binding); WAapi tokens are normally bound to the tenant of one account or one number.
+
+## What WAapi never gets
+
+The Meta access token, the app secret, the verify token, the Meta-generated SIP password, any trunk credential, the owner session and any server or agent access. Those stay in the secret vault and the owner's panel.
+
+## Runbook and evidence
+
+The step-by-step setup is [runbook: WAapi](runbooks/waapi.md). The connection checks and call permission records are in the panel (WhatsApp calling); webhook deliveries are in Applications, Deliveries.
+
 ## Status
 
 | Part | Status |
@@ -49,4 +71,5 @@ SIP calling, **not** WhatsApp calling.
 | Tenants, voice accounts, numbers, quotas, originate, webhooks, WebSocket, SDKs | IMPLEMENTED, tested (0.6.0) |
 | Official/QR distinction, `waapi/status`, Meta provisioning, QR refusals | IMPLEMENTED, automated tests written |
 | WhatsApp calling on a real official number | **BLOCKED** (no Meta account or WAapi credentials available) |
+| Meta webhook relay, connection lifecycle follow-ups (apply pending, binding of events) | IMPLEMENTED, targeted specs passed in the Phase 11 reports (`test/meta`, `test/apps/binding.spec.ts`) |
 | WAapi's own backend | No credentials or endpoints exist; nothing was run against a real WAapi |

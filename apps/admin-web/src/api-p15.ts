@@ -84,6 +84,12 @@ export interface ConfigSetView {
   actions: { validate: boolean; apply: boolean; rollback: boolean; page: string | null };
   lastChange: { at: string; actor: string; summary: string } | null;
 }
+export interface ValidateResult {
+  ok: boolean; problems: string[]; preview: unknown;
+  affectedServices: string[]; activeCalls: number | null; callImpact: string;
+  helperCheck: { state: 'started'; jobId: string } | { state: 'unavailable'; reason: string } | null;
+}
+export interface VaultStatus { currentVersion: number; versions: number[]; staleSecrets: number; lastRekey: { at: string; reencrypted: number; remaining: number } | null }
 export interface ConfigHistoryEntry { at: string; kind: string; status: string; actor: string | null; revision: number | null; jobId: string | null; summary: string }
 export interface ConfigSetDetail extends ConfigSetView { history: ConfigHistoryEntry[]; revisions: { revision: number; status: string; createdAt: string }[] }
 export interface DiffView { from: string; to: string; files: { name: string; hunks: { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: { op: ' ' | '+' | '-'; text: string }[] }[]; truncated: boolean }[] }

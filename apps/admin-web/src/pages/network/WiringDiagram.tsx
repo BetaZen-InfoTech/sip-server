@@ -32,17 +32,17 @@ export function WiringDiagram() {
                   const mx = (e.from.x + e.to.x) / 2;
                   return (
                     <g key={e.id}>
-                      <path d={`M${e.from.x} ${e.from.y}H${mx}V${e.to.y}H${e.to.x}`} fill="none" stroke="#475569" strokeWidth="1.5" />
-                      <text x={mx + 3} y={(e.from.y + e.to.y) / 2 - 3} fontSize="9" fill="#0f172a">{e.code} {e.label}</text>
+                      <path d={e.path} fill="none" stroke="#475569" strokeWidth="1.5" />
+                      <text x={mx + 3} y={(e.from.y + e.to.y) / 2 - 3} fontSize="9" fill="#0f172a">{e.label}</text>
                     </g>
                   );
                 })}
                 {t.nodes.map((n) => (
                   <g key={n.id}>
-                    <rect x={n.x} y={n.y} width={n.width} height={n.height} rx={8} fill={FILL[n.kind] ?? '#f1f5f9'} stroke="#334155" />
+                    <rect x={n.x} y={n.y} width={n.w} height={n.h} rx={8} fill={FILL[n.kind] ?? '#f1f5f9'} stroke="#334155" />
                     <text x={n.x + 8} y={n.y + 14} fontSize="11" fontWeight="600" fill="#0f172a">{n.label}</text>
                     <text x={n.x + 8} y={n.y + 26} fontSize="9" fill="#475569">{n.model}</text>
-                    {n.ports.filter((p) => p.used).map((p) => <text key={p.name} x={n.x + n.width - 6} y={p.y + 3} fontSize="8" textAnchor="end" fill="#0f172a">{p.name}</text>)}
+                    {n.ports.map((p) => <text key={p.name} x={n.x + n.w - 6} y={p.y + 3} fontSize="8" textAnchor="end" fill="#0f172a">{p.name}</text>)}
                   </g>
                 ))}
               </svg>

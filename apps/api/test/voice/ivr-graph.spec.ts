@@ -32,7 +32,7 @@ describe('IVR graph schema and validator', () => {
     expect(codes({ ...base(), extra: 1 })).toContain('schema');
     expect(codes(mutate((g) => (g.nodes['Bad Id'] = { type: 'hangup' })))).toContain('schema');
     const g = base() as unknown as { nodes: Record<string, unknown> };
-    g.nodes.q = { type: 'queue' };
+    g.nodes.q = { type: 'speech_input' };
     expect(codes(g)).toContain('node_type_not_supported');
   });
 

@@ -15,6 +15,7 @@ import {
   type CallSessionDoc,
   type PlaybackGrant,
   type RecordingDoc,
+  type RecordingTrack,
   type RecordingPolicyView,
   type RecordingView,
 } from './call-model';
@@ -43,6 +44,7 @@ export interface RecordingServiceOptions {
 
 const PLAYBACK_TTL_MS = 5 * 60_000;
 const PROMPT_RECHECK_MS = 60_000;
+const MAX_TRACKS_PER_CALL = 40;
 
 export class RecordingService {
   private promptCache: { at: number; ok: boolean } | null = null;
@@ -145,7 +147,8 @@ export class RecordingService {
   // ------------------------------------------------------------------------ live control
 
   async activeFor(sessionId: string): Promise<RecordingDoc | null> {
-    return this.recordings().findOne({ session_id: sessionId, state: { $in: ['recording', 'paused'] } });
+    // Tracks of a translated call are their own rows; they are never "the" recording the owner pauses or stops.
+    return this.recordings().findOne({ session_id: sessionId, kind: { $nin: ['track', 'voicemail'] }, state: { $in: ['recording', 'paused'] } });
   }
 
   /**
@@ -226,6 +229,145 @@ export class RecordingService {
     return doc;
   }
 
+  /**
+   * AI-01: records the caller of an IVR voicemail node. It is its own recording (`kind: 'voicemail'`), independent of the
+   * recording policy (a voicemail is left on purpose; the node's greeting is the notice), still subject to the disk check
+   * and the retention sweep. Ends after `maxSec`, after 10 s of silence, or when the node stops it.
+   */
+  async startVoicemail(sessionId: string, maxSec: number, v: { flowId: string; node: string }): Promise<RecordingDoc> {
+    const policy = await this.rawPolicy();
+    // A voicemail is a recording of the caller: the owner's recording policy still applies (off = no voicemail, announce = notice first).
+    if (policy.mode === 'off') throw new CallError('recording_disabled', 'recording is switched off in the recording policy; voicemail is refused');
+    const session = await this.sessions().findOne({ _id: sessionId });
+    if (!session) throw new CallError('not_found', 'call not found');
+    if (isFinal(session.state) || !session.bridge_id || !['active', 'held', 'conference'].includes(session.state)) {
+      throw new CallError('call_state_changed', 'the call is not in a state that can be recorded');
+    }
+    const disk = await this.diskInfo();
+    if (!disk || disk.freeBytes < policy.minFreeGb * 1e9) throw new CallError('insufficient_storage', 'not enough free disk space on the recording volume');
+    if (policy.announce && !(await this.promptAvailable())) {
+      throw new CallError('consent_prompt_missing', 'the recording announcement prompt is not installed on the server; recording is refused');
+    }
+    if (await this.recordings().findOne({ session_id: sessionId, kind: 'voicemail', state: 'recording' })) throw new CallError('conflict', 'a voicemail is already being recorded on this call');
+    const n = (await this.recordings().countDocuments({ session_id: sessionId })) + 1;
+    if (n > 99) throw new CallError('conflict', 'too many recordings for this call');
+    const name = `bz-${sessionId}-${n}`;
+    const doc: RecordingDoc = {
+      _id: randomUUID(),
+      session_id: sessionId,
+      name,
+      format: 'wav',
+      state: 'recording',
+      started_by: 'policy',
+      actor_id: null,
+      consent: { required: policy.announce, announced: false },
+      started_at: this.now(),
+      ended_at: null,
+      duration_s: null,
+      size_bytes: null,
+      sha256: null,
+      retention_until: null,
+      error: null,
+      deleted_at: null,
+      delete_reason: null,
+      kind: 'voicemail',
+      voicemail: { flow_id: v.flowId, node: v.node },
+    };
+    await this.recordings().insertOne(doc);
+    try {
+      if (policy.announce) {
+        await this.ari().request('POST', `/bridges/${seg(session.bridge_id)}/play`, { media: `sound:${RECORDING_PROMPT_SOUND}` });
+        doc.consent.announced = true;
+        await this.recordings().updateOne({ _id: doc._id }, { $set: { 'consent.announced': true } });
+      }
+      await this.ari().request('POST', `/bridges/${seg(session.bridge_id)}/record`, {
+        name,
+        format: 'wav',
+        ifExists: 'fail',
+        beep: true,
+        terminateOn: 'none',
+        maxDurationSeconds: Math.max(5, Math.min(300, Math.round(maxSec))),
+        maxSilenceSeconds: 10,
+      });
+    } catch (err) {
+      await this.recordings().updateOne({ _id: doc._id }, { $set: { state: 'failed', ended_at: this.now(), error: 'could not start recording', retention_until: this.now() } });
+      throw this.mapAri(err);
+    }
+    await this.audit.append({ actorType: 'system', actorId: 'voice', action: 'recording.started', targetType: 'recording', targetId: doc._id, result: 'success', details: { sessionId, by: 'voicemail', flowId: v.flowId, node: v.node } });
+    return doc;
+  }
+
+  /** Stops the voicemail recording of a call (no error when none is running). */
+  async stopVoicemail(sessionId: string): Promise<void> {
+    const rec = await this.recordings().findOne({ session_id: sessionId, kind: 'voicemail', state: 'recording' });
+    const ari = this.getAri();
+    if (rec && ari) await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).catch(() => undefined);
+  }
+
+  /**
+   * AI-06 (ADR-114): records one channel of a translated call on its own (ARI channel record, which captures what that
+   * channel sends into the call): the original speech of each side and the translator's output for each side. Each track
+   * is a separate recording row (own hash, retention, playback grant and deletion).
+   * Consent gate: a track is recorded only while the call's own recording (policy "always" or started by the owner) is
+   * running or paused, so the recording policy and its announcement have applied; a recording that requires the
+   * announcement and has not played it blocks the tracks. Returns null (nothing recorded, no error) when not allowed.
+   */
+  async startTrack(sessionId: string, t: { channelId: string; role: RecordingTrack['role']; party: RecordingTrack['party']; lang: string | null }): Promise<RecordingDoc | null> {
+    const policy = await this.rawPolicy();
+    if (policy.mode === 'off') return null;
+    const main = await this.activeFor(sessionId);
+    if (!main || (main.consent.required && !main.consent.announced)) return null;
+    const session = await this.sessions().findOne({ _id: sessionId });
+    if (!session || isFinal(session.state)) return null;
+    const disk = await this.diskInfo();
+    if (!disk || disk.freeBytes < policy.minFreeGb * 1e9) return null;
+    if (await this.recordings().findOne({ session_id: sessionId, kind: 'track', 'track.channel_id': t.channelId, state: 'recording' })) return null;
+    // Tracks have their own cap; a track that could not start is deleted again (nothing was recorded), so failed attempts never use up the call's 99 recordings.
+    if ((await this.recordings().countDocuments({ session_id: sessionId, kind: 'track' })) >= MAX_TRACKS_PER_CALL) return null;
+    const n = (await this.recordings().countDocuments({ session_id: sessionId })) + 1;
+    if (n > 99) return null;
+    const name = `bz-${sessionId}-${n}`;
+    const doc: RecordingDoc = {
+      _id: randomUUID(), session_id: sessionId, name, format: 'wav', state: 'recording', started_by: main.started_by, actor_id: main.actor_id,
+      consent: { required: main.consent.required, announced: main.consent.announced }, started_at: this.now(), ended_at: null, duration_s: null, size_bytes: null, sha256: null, retention_until: null, error: null, deleted_at: null, delete_reason: null,
+      kind: 'track', track: { role: t.role, party: t.party, lang: t.lang, channel_id: t.channelId },
+    };
+    await this.recordings().insertOne(doc);
+    try {
+      await this.ari().request('POST', `/channels/${seg(t.channelId)}/record`, { name, format: 'wav', ifExists: 'fail', beep: false, terminateOn: 'none', maxDurationSeconds: 14_400 });
+    } catch {
+      await this.recordings().deleteOne({ _id: doc._id });
+      await this.audit.append({ actorType: 'system', actorId: 'translation', action: 'recording.track_failed', targetType: 'recording', targetId: doc._id, result: 'failure', details: { sessionId, role: t.role, party: t.party } });
+      return null;
+    }
+    await this.audit.append({ actorType: 'system', actorId: 'translation', action: 'recording.track_started', targetType: 'recording', targetId: doc._id, result: 'success', details: { sessionId, role: t.role, party: t.party } });
+    return doc;
+  }
+
+  /** The owner's pause, resume or stop of the call's recording applies to the track recordings too (consent withdrawn means nothing keeps recording). */
+  private async controlTracks(sessionId: string, action: 'pause' | 'resume' | 'stop'): Promise<void> {
+    const ari = this.getAri();
+    if (!ari) return;
+    const rows = await this.recordings().find({ session_id: sessionId, kind: 'track', state: { $in: ['recording', 'paused'] } }).toArray();
+    for (const rec of rows) {
+      if (action === 'pause' && rec.state === 'recording') {
+        await ari.request('POST', `/recordings/live/${seg(rec.name)}/pause`).then(() => this.recordings().updateOne({ _id: rec._id }, { $set: { state: 'paused' } })).catch(() => undefined);
+      } else if (action === 'resume' && rec.state === 'paused') {
+        await ari.request('DELETE', `/recordings/live/${seg(rec.name)}/pause`).then(() => this.recordings().updateOne({ _id: rec._id }, { $set: { state: 'recording' } })).catch(() => undefined);
+      } else if (action === 'stop') {
+        await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).catch(() => undefined);
+      }
+    }
+  }
+
+  /** The translation ended but the call goes on: stops the track recordings (RecordingFinished completes each row). */
+  async stopTracks(sessionId: string): Promise<void> {
+    const ari = this.getAri();
+    if (!ari) return;
+    const rows = await this.recordings().find({ session_id: sessionId, kind: 'track', state: { $in: ['recording', 'paused'] } }).toArray();
+    for (const rec of rows) await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).catch(() => undefined);
+  }
+
   private mapAri(err: unknown): unknown {
     if (err instanceof CallError) return err;
     if (err instanceof AriError) {
@@ -238,7 +380,10 @@ export class RecordingService {
   private async control(sessionId: string, action: 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta): Promise<RecordingDoc> {
     const rec = await this.activeFor(sessionId);
     if (!rec) throw new CallError('call_state_changed', 'this call is not being recorded');
-    if (action === 'pause' && rec.state === 'paused') return rec;
+    if (action === 'pause' && rec.state === 'paused') {
+      await this.controlTracks(sessionId, action);
+      return rec;
+    }
     if (action === 'resume' && rec.state === 'recording') return rec;
     const ari = this.ari();
     try {
@@ -249,6 +394,7 @@ export class RecordingService {
       throw this.mapAri(err);
     }
     if (action !== 'stop') await this.recordings().updateOne({ _id: rec._id }, { $set: { state: action === 'pause' ? 'paused' : 'recording' } });
+    await this.controlTracks(sessionId, action);
     await this.audit.append({
       actorType: 'owner',
       actorId,
@@ -286,6 +432,7 @@ export class RecordingService {
       await ari.request('POST', `/channels/${seg(channelId)}/play`, { media: `sound:${RECORDING_PROMPT_SOUND}` });
     } catch {
       if (ari) await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).catch(() => undefined);
+      await this.controlTracks(sessionId, 'stop');
       await this.audit.append({
         actorType: 'system',
         action: 'recording.stopped',
@@ -302,6 +449,7 @@ export class RecordingService {
     const rec = await this.activeFor(sessionId);
     const ari = this.getAri();
     if (rec && ari) await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).catch(() => undefined);
+    await this.controlTracks(sessionId, 'stop');
   }
 
   // ------------------------------------------------------------------------ ARI events
