@@ -90,6 +90,8 @@ describe('0009 least-privilege rules for the service user', () => {
   beforeAll(async () => {
     rs = await MongoMemoryReplSet.create({
       binary: { version: process.env.BZ_TEST_MONGOD_VERSION || '8.0.40' },
+      // The library default (10 s) is too short for a fresh mongod on a loaded machine.
+      instanceOpts: [{ launchTimeout: Number(process.env.BZ_TEST_MONGOD_LAUNCH_MS) || 90_000 }],
       replSet: { count: 1, storageEngine: 'wiredTiger', auth: { enable: true, customRootName: 'bzroot', customRootPwd: 'root-test-password-0123456789' } },
     });
   }, 180_000);

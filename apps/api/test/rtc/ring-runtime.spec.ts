@@ -170,6 +170,10 @@ describe('ring session: the first answer wins', () => {
     const j1 = joinInvite(e, e.callee.username, token);
     const j2 = joinInvite(e, e.callee.username, token);
     await until(async () => (await sess(e, sid))?.state === 'active');
+    // The loser's refusal runs off the call queue (its Stasis start is processed on its own), so idle()
+    // need not have reached it yet on a loaded machine: wait until exactly one join channel remains.
+    // A real double-join (both kept) never satisfies this and the test times out.
+    await until(() => [j1, j2].filter((j) => e.h.stub.channels.has(j)).length === 1);
     await e.h.ctx.calls.idle();
     const alive = [j1, j2].filter((j) => e.h.stub.channels.has(j));
     expect(alive).toHaveLength(1);
