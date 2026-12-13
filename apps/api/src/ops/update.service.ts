@@ -646,9 +646,15 @@ export class UpdateService {
       if ((await this.runs().findOne({ _id: runId }))?.state === 'canceled') return; // canceled while draining
       await this.apply(runId, pend);
     } catch (err) {
-      const msg = shortError(err, 400);
-      const cur = await this.runs().findOne({ _id: runId });
-      if (cur && cur.state !== 'canceled' && cur.finished_at === null) await this.failRun(runId, 'failed', msg);
+      // As in RestoreService: nobody awaits this run, so recording the failure must not reject (an unhandled rejection
+      // ends the process). After stop() the store is closing; resume() settles the run at the next start.
+      if (this.stopped) return;
+      try {
+        const cur = await this.runs().findOne({ _id: runId });
+        if (cur && cur.state !== 'canceled' && cur.finished_at === null) await this.failRun(runId, 'failed', shortError(err, 400));
+      } catch (e) {
+        this.d.log('warn', `update ${runId}: could not record the failure: ${shortError(e)}`);
+      }
     }
   }
 

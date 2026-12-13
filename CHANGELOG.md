@@ -75,6 +75,7 @@ Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cut
 - **Jobs, erasure and IVR.**
   - Job requests are strict: unknown fields are refused.
   - A retry after a request that started a job and then failed returns that job instead of starting a second one.
+  - An update run whose failure cannot be recorded (the database is away, or the API is stopping) is logged and no longer raises an unhandled error that could end the API process.
   - An invalid cursor on the network artifacts list answers `validation_failed` instead of being ignored.
   - The erasure result counts gain `transcriptsDeleted`, and the subject-data export gains a `notIncluded` list.
   - A repeated IVR callback step with the same id is not scheduled twice.
