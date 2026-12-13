@@ -34,6 +34,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.E2E_BASE_URL ?? `http://127.0.0.1:${port}`,
     ignoreHTTPSErrors: remote, // the server uses a self-signed certificate until a domain is configured
+    // A click or fill that finds nothing fails by itself and names the locator, instead of using up the whole test.
+    actionTimeout: Number(process.env.E2E_ACTION_TIMEOUT_MS) || 60_000,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

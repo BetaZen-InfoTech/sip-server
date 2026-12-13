@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { AgentClient } from './agent/agent-client';
 import { ApplicationService } from './apps/application.service';
 import { BindingService } from './apps/binding'; // Phase 11
@@ -44,6 +45,7 @@ import { AppSuspensionService } from './security/app-suspension';
 import { OrphanSweeper } from './security/orphan-sweeper';
 import { CallRuntime, type CallRuntimeOptions } from './telephony/call-runtime';
 import { CdrIngestor } from './telephony/cdr-ingest';
+import type { RecordingEncryptionOptions } from './telephony/recording-encryption.service';
 import { RecordingService, type RecordingServiceOptions } from './telephony/recording.service';
 import { SipService } from './telephony/sip.service';
 import { SecretVault, deriveKey, loadKeyringFile, parseKeyring, generateKeyringJson, type MasterKeyring } from './security/secret-vault';
@@ -144,7 +146,7 @@ export interface AppContextOptions {
   agentSocket?: string;
   /** Tests: call runtime timing and recording-service overrides. */
   callRuntime?: CallRuntimeOptions;
-  recordings?: RecordingServiceOptions;
+  recordings?: Omit<RecordingServiceOptions, 'encryption'> & { encryption?: Partial<RecordingEncryptionOptions> };
   /** Tests: allow loopback webhook receivers with a private CA. */
   webhookTesting?: SafePostOptions['testing'];
   /** Tests: event worker timing (retry backoff, polling) and stream limits. */
@@ -190,7 +192,17 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const webhooks = new WebhookService(store, vault, audit, apps, now, opts.webhookTesting);
   const sip = new SipService(store, vault, audit, jobs, now, config.BETAZEN_RUNTIME_ENV_FILE);
   const calls: { runtime?: CallRuntime } = {};
-  const recordings = new RecordingService(store, audit, deriveKey(keyring, 'recording-playback'), now, () => calls.runtime?.ari() ?? null, opts.recordings);
+  const recordings = new RecordingService(store, audit, deriveKey(keyring, 'recording-playback'), now, () => calls.runtime?.ari() ?? null, {
+    ...opts.recordings,
+    encryption: {
+      keyring,
+      dir: config.BETAZEN_RECORDINGS_DIR,
+      enabled: config.BETAZEN_RECORDING_ENCRYPTION === 'on',
+      holdFile: join(opts.phase12?.opsStatusDir ?? config.BETAZEN_OPS_STATUS_DIR, 'recordings.hold'),
+      log: (level, msg) => console.error(`[recordings] ${level}: ${msg}`),
+      ...opts.recordings?.encryption,
+    },
+  });
   calls.runtime = new CallRuntime(store, audit, recordings, now, config.BETAZEN_RUNTIME_ENV_FILE, {
     nodeId: config.BETAZEN_NODE_ID,
     log: (level, msg) => (level === 'info' ? undefined : console.error(`[call-runtime] ${level}: ${msg}`)),

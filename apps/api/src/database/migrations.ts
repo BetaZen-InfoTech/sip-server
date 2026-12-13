@@ -8,6 +8,7 @@ import { up0013 } from './migration-0013';
 import { up0014 } from './migration-0014';
 import { up0015 } from './migration-0015';
 import { up0016 } from './migration-0016';
+import { up0017 } from './migration-0017';
 
 /**
  * Ordered schema migrations (DB-01). Each one is idempotent: creating a collection, setting its
@@ -687,5 +688,10 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0016_ivr_nodes',
     description: 'IVR callback requests (ivr_callbacks) for the callback node',
     up: up0016,
+  },
+  {
+    id: '0017_recording_encryption',
+    description: 'Recordings may carry the state of their encrypted file (enc); existing rows and files are not touched',
+    up: up0017,
   },
 ];

@@ -2,6 +2,7 @@ import { Controller, Get, Inject, RequestMethod, UseGuards } from '@nestjs/commo
 import { ModulesContainer } from '@nestjs/core';
 import { z } from 'zod';
 import { EventsQuery, JobsQuery, RunsQuery, TlsActivateBody } from '../jobs/job-contract';
+import { AttendedTransferInput, ParkInput, RetrieveInput } from '../telephony/call-model';
 import { APP_VERSION } from './admin.controller';
 import { OwnerSessionGuard, REQUIRE_STEP_UP } from './owner-session.guard';
 import { IDEMPOTENT_ROUTES } from './admin-idempotency';
@@ -40,6 +41,12 @@ registerAdminSchema('GET', '/operations/manual-commands', { summary: 'Copyable m
 registerAdminSchema('POST', '/tls/activate', { body: TlsActivateBody, summary: 'Issue a certificate and serve the hostnames' });
 registerAdminSchema('POST', '/tls/deactivate', { summary: 'Remove the hostname sites' });
 registerAdminSchema('POST', '/tls/inspect', { summary: 'Read the certificate inventory' });
+registerAdminSchema('GET', '/calls/parked', { summary: 'Calls waiting on hold music for someone to retrieve them (CALL-03)' });
+registerAdminSchema('POST', '/calls/:id/transfer/attended', { body: AttendedTransferInput, summary: 'Start an attended transfer: the other party goes on hold and the agent talks to the target (CALL-03)' });
+registerAdminSchema('POST', '/calls/:id/transfer/complete', { summary: 'Connect the held party to the target and drop the agent (CALL-03)' });
+registerAdminSchema('POST', '/calls/:id/transfer/cancel', { summary: 'Cancel an attended transfer: the agent gets the held party back (CALL-03)' });
+registerAdminSchema('POST', '/calls/:id/park', { body: ParkInput, summary: 'Park the call: the other party waits on hold music, the parking phone is rung back when the time is up (CALL-03)' });
+registerAdminSchema('POST', '/calls/:id/retrieve', { body: RetrieveInput, summary: 'Ring an internal endpoint to take a parked call (CALL-03)' });
 
 const METHODS: Record<number, string> = {
   [RequestMethod.GET]: 'get',

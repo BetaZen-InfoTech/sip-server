@@ -19,6 +19,7 @@ import {
 import { useStepUp } from '../StepUp';
 import { useAppNames } from './applications/hooks';
 import { CallAiControls } from './voice/CallAiControls';
+import { RecordingEncryptionCard, StoredBadge } from './calls/RecordingEncryption';
 import { SupervisionPolicy } from './calls/SupervisionPolicy';
 import { SupervisorControls } from './calls/SupervisorControls';
 import { Badge, ErrorNote, Field, PageHeader, Spinner, SubmitButton, formatBytes, formatTime } from '../ui';
@@ -259,7 +260,7 @@ function LiveTab({ onOpen }: { onOpen: (id: string) => void }) {
                     <td className="pr-3">{s.direction}</td>
                     {showApp && <AppCell s={s} names={appNames} />}
                     <td className="pr-3">
-                      <StateBadge state={s.state} /> {s.recording && <Badge tone="red">{s.recording.state}</Badge>}
+                      <StateBadge state={s.state} /> {s.park && <Badge tone="amber">parked</Badge>} {s.consultation && <Badge tone="blue">consulting</Badge>} {s.recording && <Badge tone="red">{s.recording.state}</Badge>}
                     </td>
                     <td className="pr-3 text-xs">{formatTime(s.createdAt)}</td>
                     <td className="whitespace-nowrap text-right">
@@ -281,6 +282,45 @@ function LiveTab({ onOpen }: { onOpen: (id: string) => void }) {
         )}
         {openSession && <ControlPanel session={openSession} others={sessions.filter((s) => s.id !== openSession.id)} endpoints={endpoints} act={act} />}
       </section>
+
+      {sessions.some((s) => s.park) && (
+        <section className="card p-5" data-testid="parked-calls">
+          <h2 className="font-medium">Parked calls</h2>
+          <p className="mt-1 text-xs text-slate-500">These callers wait on hold music. Open Control on the call to retrieve it to a phone; when the time is up the parking phone is rung back.</p>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-slate-500">
+                <tr>
+                  <th className="py-1 pr-3">From</th>
+                  <th className="pr-3">To</th>
+                  <th className="pr-3">Parked by</th>
+                  <th className="pr-3">Parked at</th>
+                  <th className="pr-3">Rings back at</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {sessions
+                  .filter((s) => s.park)
+                  .map((s) => (
+                    <tr key={s.id} className="border-t border-slate-100">
+                      <td className="py-1.5 pr-3 font-mono text-xs">{s.from}</td>
+                      <td className="pr-3 font-mono text-xs">{s.to}</td>
+                      <td className="pr-3 font-mono text-xs">{s.park!.parkerEndpoint}</td>
+                      <td className="pr-3 text-xs">{formatTime(s.park!.parkedAt)}</td>
+                      <td className="pr-3 text-xs">{s.park!.retrieving ? (s.park!.retrieving.kind === 'ringback' ? 'ringing the parker' : 'ringing a phone') : formatTime(s.park!.expiresAt)}</td>
+                      <td className="text-right">
+                        <button className="btn btn-secondary px-2 py-1" onClick={() => setOpenId(s.id)}>
+                          Control
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <Originate endpoints={endpoints} act={act} disabled={!data.runtime.connected} />
 
@@ -406,7 +446,21 @@ function ControlPanel({
   const [targetEp, setTargetEp] = useState('');
   const [mergeWith, setMergeWith] = useState('');
   const [transferLeg, setTransferLeg] = useState('');
+  const [parkSeconds, setParkSeconds] = useState('180');
+  const [busy, setBusy] = useState(false);
   const base = `/calls/${encodeURIComponent(session.id)}`;
+  // CALL-03: a consultation or a park owns the legs; the other controls wait until it is over.
+  const consult = session.consultation ?? null;
+  const park = session.park ?? null;
+  const side = consult !== null || park !== null;
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await act(fn);
+    } finally {
+      setBusy(false);
+    }
+  };
   const legPost = (leg: CallLegView, what: string, body?: unknown) => act(() => api('POST', `${base}/legs/${encodeURIComponent(leg.id)}/${what}`, body));
   const live = session.legs.filter((l) => l.state !== 'gone');
   const rec = session.recording;
@@ -433,7 +487,7 @@ function ControlPanel({
                   <Badge tone={l.state === 'up' ? 'green' : l.state === 'held' ? 'amber' : 'blue'}>{l.state}</Badge> {l.muted && <Badge tone="amber">muted</Badge>}
                 </td>
                 <td className="whitespace-nowrap text-right">
-                  <button className="btn btn-secondary px-2 py-1" onClick={() => void legPost(l, l.held ? 'unhold' : 'hold')}>
+                  <button className="btn btn-secondary px-2 py-1" disabled={side || busy} title={side ? 'Not available during an attended transfer or while parked' : undefined} onClick={() => void legPost(l, l.held ? 'unhold' : 'hold')}>
                     {l.held ? 'Resume' : 'Hold'}
                   </button>{' '}
                   <button className="btn btn-secondary px-2 py-1" onClick={() => void legPost(l, l.muted ? 'unmute' : 'mute')}>
@@ -508,7 +562,7 @@ function ControlPanel({
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               className="btn btn-secondary"
-              disabled={!targetEp || !transferLeg}
+              disabled={!targetEp || !transferLeg || side || busy}
               title="Choose the leg to move in the leg selector"
               onClick={() => {
                 if (window.confirm('Transfer the selected leg to this endpoint? The selected leg is disconnected once the new one answers.')) void act(() => api('POST', `${base}/transfer`, { legId: transferLeg, targetEndpointId: targetEp }));
@@ -516,7 +570,7 @@ function ControlPanel({
             >
               Transfer selected leg
             </button>
-            <button className="btn btn-secondary" disabled={!targetEp} onClick={() => void act(() => api('POST', `${base}/participants`, { endpointId: targetEp }))}>
+            <button className="btn btn-secondary" disabled={!targetEp || side || busy} onClick={() => void act(() => api('POST', `${base}/participants`, { endpointId: targetEp }))}>
               Add participant
             </button>
           </div>
@@ -534,7 +588,7 @@ function ControlPanel({
             </select>
             <button
               className="btn btn-secondary"
-              disabled={!mergeWith}
+              disabled={!mergeWith || side || busy}
               onClick={() => {
                 if (window.confirm('Merge the two calls into one conference? At most 10 parties fit in one call.')) void act(() => api('POST', `${base}/merge`, { otherSessionId: mergeWith }));
               }}
@@ -543,6 +597,80 @@ function ControlPanel({
             </button>
           </div>
         </div>
+      </div>
+
+      <div className="rounded-lg border border-slate-200 bg-white p-3" data-testid="attended-park">
+        <span className="label">Attended transfer and park (internal phones only)</span>
+        {consult && (
+          <div className="mt-2 space-y-2" data-testid="consultation">
+            <p className="text-sm">
+              <Badge tone={consult.targetAnswered ? 'green' : 'blue'}>{consult.targetAnswered ? 'target on the line' : 'ringing the target'}</Badge> The other party is on hold while{' '}
+              <span className="font-mono">{live.find((l) => l.id === consult.agentLegId) ? legLabel(live.find((l) => l.id === consult.agentLegId)!) : consult.agentLegId}</span> talks to <span className="font-mono">{consult.targetEndpoint ?? 'the target'}</span>.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="btn btn-primary"
+                disabled={!consult.targetAnswered || busy}
+                title={consult.targetAnswered ? undefined : 'Wait until the target answers'}
+                onClick={() => {
+                  if (window.confirm('Complete the transfer? The held party is connected to the target and the agent leaves the call.')) void run(() => api('POST', `${base}/transfer/complete`));
+                }}
+              >
+                Complete transfer
+              </button>
+              <button className="btn btn-secondary" disabled={busy} onClick={() => void run(() => api('POST', `${base}/transfer/cancel`))}>
+                Cancel transfer
+              </button>
+            </div>
+          </div>
+        )}
+        {park && (
+          <div className="mt-2 space-y-2" data-testid="park-state">
+            <p className="text-sm">
+              <Badge tone="amber">parked</Badge> The other party waits on hold music since {formatTime(park.parkedAt)}. If nobody takes the call by {formatTime(park.expiresAt)}, <span className="font-mono">{park.parkerEndpoint}</span> is rung back and the call ends if that fails.
+              {park.retrieving && <> {park.retrieving.kind === 'ringback' ? 'Ringing the parking phone now.' : 'Ringing a phone to take the call now.'}</>}
+            </p>
+            <button
+              className="btn btn-primary"
+              disabled={!targetEp || busy || park.retrieving !== null}
+              title="Choose the phone in the endpoint selector above"
+              onClick={() => {
+                if (window.confirm('Ring this endpoint to take the parked call? The caller stays on hold until it answers.')) void run(() => api('POST', `${base}/retrieve`, { targetEndpointId: targetEp }));
+              }}
+            >
+              Retrieve to selected endpoint
+            </button>
+          </div>
+        )}
+        {!side && (
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <button
+              className="btn btn-secondary"
+              disabled={!targetEp || !transferLeg || session.state !== 'active' || busy}
+              title="Choose the transferring leg and the target endpoint above. The other party is put on hold while you talk to the target."
+              onClick={() => {
+                if (window.confirm('Start an attended transfer? The other party is put on hold while the selected leg talks to the target. You then complete or cancel the transfer.')) void run(() => api('POST', `${base}/transfer/attended`, { legId: transferLeg, targetEndpointId: targetEp }));
+              }}
+            >
+              Consult first (attended transfer)
+            </button>
+            <label className="text-xs text-slate-500">
+              Park time (s)
+              <input className="input ml-2 w-24 font-mono" aria-label="Park seconds" inputMode="numeric" value={parkSeconds} onChange={(e) => setParkSeconds(e.target.value.replace(/[^0-9]/g, ''))} />
+            </label>
+            <button
+              className="btn btn-secondary"
+              disabled={!transferLeg || session.state !== 'active' || busy || !/^[0-9]{1,4}$/.test(parkSeconds) || Number(parkSeconds) < 1}
+              title="Choose the parking leg above. That phone leaves the call; the other party waits on hold music."
+              onClick={() => {
+                if (window.confirm('Park this call? The selected leg is disconnected and the other party waits on hold music until someone retrieves the call.')) void run(() => api('POST', `${base}/park`, { legId: transferLeg, timeoutSeconds: Number(parkSeconds) }));
+              }}
+            >
+              Park call
+            </button>
+          </div>
+        )}
+        {busy && <p className="mt-2 text-xs text-slate-500">Working...</p>}
       </div>
       <CallAiControls session={session} />
     </div>
@@ -902,6 +1030,7 @@ function RecordingTable({ rows, onChanged, onOpen, showSession }: { rows: Record
               <th className="pr-3">Size</th>
               <th className="pr-3">Consent</th>
               <th className="pr-3">Keep until</th>
+              <th className="pr-3">Stored</th>
               <th />
             </tr>
           </thead>
@@ -922,6 +1051,9 @@ function RecordingTable({ rows, onChanged, onOpen, showSession }: { rows: Record
                 <td className="pr-3">{r.sizeBytes != null ? formatBytes(r.sizeBytes) : '-'}</td>
                 <td className="pr-3 text-xs">{r.consent.required ? (r.consent.announced ? 'announced' : 'required, not announced') : 'not required'}</td>
                 <td className="pr-3 text-xs">{r.retentionUntil ? formatTime(r.retentionUntil) : '-'}</td>
+                <td className="pr-3 text-xs">
+                  <StoredBadge recording={r} />
+                </td>
                 <td className="whitespace-nowrap text-right">
                   {showSession && (
                     <>
@@ -950,7 +1082,7 @@ function RecordingTable({ rows, onChanged, onOpen, showSession }: { rows: Record
       </div>
       {playing && (
         <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="recording-player">
-          <p className="mb-2 text-xs text-slate-500">This link expires at {formatTime(playing.grant.expiresAt)}. Press Play again after that.</p>
+          <p className="mb-2 text-xs text-slate-500">Start playing before {formatTime(playing.grant.expiresAt)}; the link then works for the length of the recording. Press Play again after that.</p>
           <audio controls preload="none" src={playing.grant.url} className="w-full">
             Your browser cannot play this recording.
           </audio>
@@ -987,6 +1119,7 @@ function RecordingsTab({ onOpen }: { onOpen: (id: string) => void }) {
   }, [load]);
 
   return (
+    <div className="space-y-5">
     <section className="card p-5" data-testid="calls-recordings">
       <h2 className="font-medium">Recordings</h2>
       <p className="mt-1 text-xs text-slate-500">Playing or deleting a recording asks for a fresh verification and is written to the audit log.</p>
@@ -1010,6 +1143,8 @@ function RecordingsTab({ onOpen }: { onOpen: (id: string) => void }) {
         </>
       )}
     </section>
+    <RecordingEncryptionCard onChanged={() => void load(null)} />
+    </div>
   );
 }
 

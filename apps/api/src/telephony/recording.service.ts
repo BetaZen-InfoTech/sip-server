@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import type { Store } from '../database/mongo';
 import type { RequestMeta } from '../jobs/job.service';
 import type { AuditLog } from '../security/audit-log';
@@ -19,12 +20,14 @@ import {
   type RecordingPolicyView,
   type RecordingView,
 } from './call-model';
+import { RecordingEncryptionService, pendingEnc, type RecordingEncryptionOptions } from './recording-encryption.service';
 
 /**
- * Recording (CALL-05, SEC-17). Asterisk records the mixed bridge audio itself (ARI), the files stay
- * in its spool directory, and this service never touches the filesystem: the hash is computed from
- * the file as ARI streams it, playback is proxied through ARI, deletion uses ARI. A recording that
- * needs a consent announcement is refused when the announcement prompt is not installed.
+ * Recording (CALL-05, SEC-17). Asterisk records the mixed bridge audio itself (ARI) into its spool directory, which
+ * this service never enters: the hash is computed from the file as ARI streams it. A finished recording is then encrypted into
+ * the service's own directory and the plain file is deleted through ARI (ADR-123, RecordingEncryptionService). Everything that
+ * reads a recording goes through `openStored`, which serves both kinds of file. A recording that needs a consent announcement
+ * is refused when the announcement prompt is not installed.
  */
 
 interface SettingDoc {
@@ -40,6 +43,50 @@ export interface RecordingServiceOptions {
   statfs?: (path: string) => Promise<{ bavail: number | bigint; bsize: number | bigint; blocks: number | bigint }>;
   tokenTtlMs?: number;
   maxConcurrentDownloads?: number;
+  /** ADR-123. Absent: recordings stay as Asterisk wrote them. */
+  encryption?: RecordingEncryptionOptions;
+}
+
+/** One byte range of a recording as asked for: `bytes=a-b`, `bytes=a-` or `bytes=-n`. */
+export type ByteRange = { start: number; end: number | null } | { suffix: number };
+export interface StoredAudio {
+  /** Length of the whole recording; null when Asterisk did not say. */
+  size: number | null;
+  /** The part being served (inclusive), or null for the whole recording. */
+  range: { start: number; end: number } | null;
+  body: AsyncIterable<Uint8Array>;
+  /** Frees the file or the connection. Must be called when the body was not read to its end. */
+  close(): Promise<void>;
+}
+export class RangeNotSatisfiable extends Error {
+  constructor(readonly size: number) {
+    super('the requested range is outside the recording');
+  }
+}
+
+/** A single well-formed range, or null (several ranges, another unit, nonsense): the whole recording is sent, as RFC 9110 allows. */
+export function parseRange(header: string | undefined): ByteRange | null {
+  const m = /^bytes=([0-9]{0,15})-([0-9]{0,15})$/.exec(header?.trim() ?? '');
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) return { suffix: Number(m[2]) };
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : null;
+  return end !== null && end < start ? null : { start, end };
+}
+function resolveRange(r: ByteRange, size: number): { start: number; end: number } {
+  const start = 'suffix' in r ? Math.max(0, size - r.suffix) : r.start;
+  if (start >= size || ('suffix' in r && r.suffix === 0)) throw new RangeNotSatisfiable(size);
+  return { start, end: 'suffix' in r || r.end === null ? size - 1 : Math.min(r.end, size - 1) };
+}
+async function* sliceOf(source: AsyncIterable<Uint8Array>, start: number, end: number): AsyncGenerator<Uint8Array> {
+  let at = 0;
+  for await (const c of source) {
+    const from = Math.max(0, start - at);
+    const to = Math.min(c.length, end - at + 1);
+    if (from < to) yield c.subarray(from, to);
+    at += c.length;
+    if (at > end) return;
+  }
 }
 
 const PLAYBACK_TTL_MS = 5 * 60_000;
@@ -50,7 +97,10 @@ export class RecordingService {
   private promptCache: { at: number; ok: boolean } | null = null;
   private readonly downloads = new Map<string, number>();
   private sweeper: NodeJS.Timeout | null = null;
-  private readonly opts: Required<Omit<RecordingServiceOptions, 'statfs'>> & { statfs: NonNullable<RecordingServiceOptions['statfs']> };
+  /** Playback tokens in use: one audit entry per token and kind, and seeking keeps working while the recording plays. */
+  private readonly served = new Map<string, { until: number; kinds: Set<boolean> }>();
+  readonly encryption: RecordingEncryptionService | null;
+  private readonly opts: Required<Omit<RecordingServiceOptions, 'statfs' | 'encryption'>> & { statfs: NonNullable<RecordingServiceOptions['statfs']> };
 
   constructor(
     private readonly store: Store,
@@ -66,6 +116,7 @@ export class RecordingService {
       tokenTtlMs: opts.tokenTtlMs ?? PLAYBACK_TTL_MS,
       maxConcurrentDownloads: opts.maxConcurrentDownloads ?? 2,
     };
+    this.encryption = opts.encryption ? new RecordingEncryptionService(store, audit, now, getAri, { statfs: this.opts.statfs, ...opts.encryption }) : null;
   }
 
   private recordings() {
@@ -96,10 +147,16 @@ export class RecordingService {
     return parsed.success ? parsed.data : { ...DEFAULT_POLICY };
   }
 
+  /** Free space where Asterisk records and where the encrypted files go: the fuller of the two counts. */
   private async diskInfo(): Promise<{ freeBytes: number; totalBytes: number } | null> {
-    try {
-      const s = await this.opts.statfs(this.opts.diskPath);
+    const read = async (path: string) => {
+      const s = await this.opts.statfs(path);
       return { freeBytes: Number(s.bavail) * Number(s.bsize), totalBytes: Number(s.blocks) * Number(s.bsize) };
+    };
+    try {
+      const spool = await read(this.opts.diskPath);
+      const enc = this.encryption ? await read(this.encryption.dir).catch(() => null) : null;
+      return enc && enc.freeBytes < spool.freeBytes ? enc : spool;
     } catch {
       return null;
     }
@@ -463,7 +520,8 @@ export class RecordingService {
     const retention = new Date(ended.getTime() + policy.retentionDays * 86_400_000);
     const base = { ended_at: ended, duration_s: Math.max(0, Math.round((ended.getTime() - rec.started_at.getTime()) / 1000)), retention_until: retention };
     if (ariState === 'failed') {
-      await this.recordings().updateOne({ _id: rec._id }, { $set: { ...base, state: 'failed', error: 'Asterisk reported a recording failure' } });
+      await this.recordings().updateOne({ _id: rec._id }, { $set: { ...base, state: 'failed', error: 'Asterisk reported a recording failure', ...this.toEncrypt() } });
+      this.encryption?.kick(); // a failed recording may still have left audio behind
       return;
     }
     try {
@@ -474,7 +532,8 @@ export class RecordingService {
         hash.update(chunk);
         size += chunk.length;
       }
-      await this.recordings().updateOne({ _id: rec._id }, { $set: { ...base, state: 'completed', size_bytes: size, sha256: hash.digest('hex'), error: null } });
+      await this.recordings().updateOne({ _id: rec._id }, { $set: { ...base, state: 'completed', size_bytes: size, sha256: hash.digest('hex'), error: null, ...this.toEncrypt() } });
+      this.encryption?.kick();
     } catch (err) {
       // Only a definite "not there" fails the recording. A disconnect or a server error leaves it open
       // so reconciliation, or the retention sweep, can finish it once Asterisk is reachable again.
@@ -484,11 +543,21 @@ export class RecordingService {
     }
   }
 
+  /** Written together with the final state, so a crash right after it cannot leave a recording that nobody encrypts. */
+  private toEncrypt(): Pick<RecordingDoc, 'enc'> {
+    return this.encryption ? { enc: pendingEnc() } : {};
+  }
+
   /** Closes one recording row whose RecordingFinished event was missed: stops it in Asterisk, then hashes the file. */
   private async closeRow(rec: RecordingDoc): Promise<void> {
     const ari = this.getAri();
     if (!ari) return;
-    await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).catch(() => undefined);
+    const stopped = await ari.request('POST', `/recordings/live/${seg(rec.name)}/stop`).then(() => true, () => false);
+    // Asterisk closes the file a moment after it accepted the stop; the checksum must be the one of the finished file.
+    for (let i = 0; stopped && i < 20; i++) {
+      if (!(await ari.request('GET', `/recordings/live/${seg(rec.name)}`).then(() => true, () => false))) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     await this.onFinished(rec.name, 'done');
   }
 
@@ -553,6 +622,7 @@ export class RecordingService {
   async grantPlayback(recordingId: string, adminSessionId: string, actorId: string, meta: RequestMeta = {}): Promise<PlaybackGrant> {
     const rec = await this.get(recordingId);
     if (rec.state !== 'completed') throw new CallError('conflict', 'only a completed recording can be played');
+    await (await this.encryption?.openFile(rec))?.close(); // a damaged file or a missing key is explained here, not by a silent player
     const exp = this.now().getTime() + this.opts.tokenTtlMs;
     await this.audit.append({
       actorType: 'owner',
@@ -572,15 +642,78 @@ export class RecordingService {
     const m = /^([0-9]{10,16})\.([A-Za-z0-9_-]{43})$/.exec(token);
     if (!m) return false;
     const exp = Number(m[1]);
-    if (exp < this.now().getTime()) return false;
+    const t = this.now().getTime();
+    if (exp < t && (this.served.get(token)?.until ?? 0) < t) return false;
     const want = Buffer.from(this.sign(recordingId, adminSessionId, exp));
     const got = Buffer.from(m[2]!);
     return want.length === got.length && timingSafeEqual(want, got);
   }
 
   /**
-   * Streams a recording through ARI. Returns the upstream response; `release` must be called when the
-   * download ends (it frees the per-session concurrency slot).
+   * The audio of a stored recording, encrypted or plain. An encrypted file is preferred; while the row says the plain one is still
+   * the recording (not encrypted yet, or the plain copy not removed yet) Asterisk is asked. Once a recording is encrypted, a plain
+   * file that turns up under its name is never served.
+   */
+  async openStored(rec: RecordingDoc, want: ByteRange | null = null): Promise<StoredAudio> {
+    for (let attempt = 0; ; attempt++) {
+      const plainCounts = !(rec.enc?.state === 'encrypted' && rec.enc.plain_removed);
+      let file = null;
+      let unreadable: CallError | null = null;
+      try {
+        file = (await this.encryption?.openFile(rec)) ?? null;
+      } catch (err) {
+        if (!(plainCounts && err instanceof CallError)) throw err;
+        unreadable = err;
+      }
+      if (file) {
+        try {
+          const range = want ? resolveRange(want, file.size) : null;
+          return { size: file.size, range, body: file.read(range?.start, range?.end), close: () => file.close() };
+        } catch (err) {
+          await file.close();
+          throw err;
+        }
+      }
+      if (!plainCounts) throw new CallError('recording_unreadable', 'the encrypted file of this recording is missing on the server');
+      let res: Response;
+      try {
+        res = await this.ari().stream(`/recordings/stored/${seg(rec.name)}/file`);
+      } catch (err) {
+        // It may have been encrypted between the two lookups.
+        const fresh = err instanceof AriError && err.status === 404 && attempt === 0 ? await this.recordings().findOne({ _id: rec._id }) : null;
+        if (!fresh) throw unreadable ?? this.mapAri(err);
+        rec = fresh;
+        continue;
+      }
+      const len = res.headers.get('content-length');
+      const size = len && /^[0-9]+$/.test(len) ? Number(len) : null;
+      const close = async () => {
+        if (!res.body?.locked) await res.body?.cancel().catch(() => undefined);
+      };
+      const source = (res.body ?? Readable.from([])) as unknown as AsyncIterable<Uint8Array>;
+      if (!want || size === null) return { size, range: null, body: source, close };
+      try {
+        const range = resolveRange(want, size);
+        return { size, range, body: sliceOf(source, range.start, range.end), close };
+      } catch (err) {
+        await close();
+        throw err;
+      }
+    }
+  }
+
+  /** A token that is being played stays usable for seeking for the length of the recording plus its normal lifetime. */
+  private tokenServed(token: string, rec: RecordingDoc): { until: number; kinds: Set<boolean> } {
+    const t = this.now().getTime();
+    for (const [k, v] of this.served) if (v.until < t) this.served.delete(k);
+    let s = this.served.get(token);
+    if (!s) this.served.set(token, (s = { until: t + (rec.duration_s ?? 0) * 1000 + this.opts.tokenTtlMs, kinds: new Set() }));
+    return s;
+  }
+
+  /**
+   * Streams a recording to the owner. Returns a ready response (200, 206 or 416); `release` must be called when the
+   * download ends (it closes the file and frees the per-session concurrency slot).
    */
   async openAudio(
     recordingId: string,
@@ -589,6 +722,7 @@ export class RecordingService {
     actorId: string,
     download: boolean,
     meta: RequestMeta = {},
+    range: ByteRange | null = null,
   ): Promise<{ res: Response; rec: RecordingDoc; release: () => void }> {
     if (!this.verifyToken(token, recordingId, adminSessionId)) {
       await this.audit.append({ actorType: 'owner', actorId, action: 'recording.audio_denied', targetType: 'recording', targetId: recordingId, result: 'denied', ip: meta.ip, requestId: meta.requestId });
@@ -596,27 +730,42 @@ export class RecordingService {
     }
     const rec = await this.get(recordingId);
     if (rec.state !== 'completed') throw new CallError('not_found', 'recording not found');
-    const open = this.downloads.get(adminSessionId) ?? 0;
-    if (open >= this.opts.maxConcurrentDownloads) throw new CallError('conflict', 'too many recordings are being played at once');
-    this.downloads.set(adminSessionId, open + 1);
+    const full = () => (this.downloads.get(adminSessionId) ?? 0) >= this.opts.maxConcurrentDownloads;
+    // Seeking opens the next range while the browser is still closing the previous one.
+    for (let i = 0; range && full() && i < 20; i++) await new Promise((r) => setTimeout(r, 50));
+    if (full()) throw new CallError('conflict', 'too many recordings are being played at once');
+    this.downloads.set(adminSessionId, (this.downloads.get(adminSessionId) ?? 0) + 1);
     let res: Response;
+    let audio: StoredAudio | null = null;
     try {
-      res = await this.ari().stream(`/recordings/stored/${seg(rec.name)}/file`);
+      audio = await this.openStored(rec, range);
+      const headers: Record<string, string> = { 'accept-ranges': 'bytes' };
+      if (audio.range) headers['content-range'] = `bytes ${audio.range.start}-${audio.range.end}/${audio.size}`;
+      if (audio.size !== null) headers['content-length'] = String(audio.range ? audio.range.end - audio.range.start + 1 : audio.size);
+      res = new Response(Readable.toWeb(Readable.from(audio.body, { objectMode: false })) as never, { status: audio.range ? 206 : 200, headers });
     } catch (err) {
-      this.releaseSlot(adminSessionId);
-      throw this.mapAri(err);
+      if (!(err instanceof RangeNotSatisfiable)) {
+        this.releaseSlot(adminSessionId);
+        throw err;
+      }
+      res = new Response(null, { status: 416, headers: { 'accept-ranges': 'bytes', 'content-range': `bytes */${err.size}` } });
     }
-    await this.audit.append({
-      actorType: 'owner',
-      actorId,
-      action: 'recording.audio_served',
-      targetType: 'recording',
-      targetId: rec._id,
-      result: 'success',
-      ip: meta.ip,
-      requestId: meta.requestId,
-      details: { sessionId: rec.session_id, download },
-    });
+    const served = this.tokenServed(token, rec);
+    // Every complete request is audited; a player that fetches the recording in many ranges is audited once per grant.
+    if (audio && (!audio.range || !served.kinds.has(download))) {
+      served.kinds.add(download);
+      await this.audit.append({
+        actorType: 'owner',
+        actorId,
+        action: 'recording.audio_served',
+        targetType: 'recording',
+        targetId: rec._id,
+        result: 'success',
+        ip: meta.ip,
+        requestId: meta.requestId,
+        details: { sessionId: rec.session_id, download },
+      });
+    }
     let released = false;
     return {
       res,
@@ -625,6 +774,7 @@ export class RecordingService {
         if (!released) {
           released = true;
           this.releaseSlot(adminSessionId);
+          void audio?.close().catch(() => undefined);
         }
       },
     };
@@ -638,14 +788,23 @@ export class RecordingService {
 
   // ------------------------------------------------------------------------ deletion and retention
 
-  private async removeStored(rec: RecordingDoc, reason: string): Promise<void> {
-    try {
-      await this.ari().request('DELETE', `/recordings/stored/${seg(rec.name)}`);
-    } catch (err) {
-      // Already gone in Asterisk: the database entry is still marked deleted.
-      if (!(err instanceof AriError && err.status === 404)) throw this.mapAri(err);
-    }
-    await this.recordings().updateOne({ _id: rec._id }, { $set: { state: 'deleted', deleted_at: this.now(), delete_reason: reason } });
+  /** Deletes every stored copy, then the row's claim that there is one. Asterisk is asked first: if it cannot be reached nothing has changed yet. */
+  private async removeStored(row: RecordingDoc, reason: string): Promise<void> {
+    const run = async () => {
+      const rec = await this.get(row._id);
+      const plainGone = rec.enc?.state === 'encrypted' && rec.enc.plain_removed;
+      try {
+        await this.ari().request('DELETE', `/recordings/stored/${seg(rec.name)}`);
+      } catch (err) {
+        // Already gone in Asterisk: the database entry is still marked deleted.
+        if (!plainGone && !(err instanceof AriError && err.status === 404)) throw this.mapAri(err);
+      }
+      await this.encryption?.removeFiles(rec);
+      await this.recordings().updateOne({ _id: rec._id }, { $set: { state: 'deleted', deleted_at: this.now(), delete_reason: reason }, $unset: { enc: '' } });
+    };
+    if (!this.encryption) return run();
+    this.encryption.interrupt(row._id);
+    return this.encryption.exclusive(row._id, run);
   }
 
   async delete(id: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
@@ -686,14 +845,17 @@ export class RecordingService {
     return { deleted, errors };
   }
 
+  /** Retention every hour, and the encryption worker. */
   startSweeper(everyMs = 3_600_000): void {
     if (this.sweeper) return;
+    this.encryption?.start();
     this.sweeper = setInterval(() => void this.sweep().catch(() => undefined), everyMs);
     this.sweeper.unref();
   }
-  stopSweeper(): void {
+  async stopSweeper(): Promise<void> {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = null;
+    await this.encryption?.stop();
   }
 }
 

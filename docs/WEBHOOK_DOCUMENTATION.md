@@ -93,7 +93,12 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `call.ring_cancelled` | emitted (0.7.0) | Ringing stopped: `ring.reason` is `answered_elsewhere`, `caller_hangup`, `timeout`, `rejected` or `join_timeout`; `ring.fallback` is `sip` when the SIP phone is rung next |
 | `call.reconnecting`, `call.reconnected` | emitted (0.7.0) | The answering device lost its connection (`reconnect.deadline`), then rejoined |
 | `call.held`, `call.resumed` | emitted | A leg is put on hold or resumed (`legId` in `data`) |
-| `call.transferred` | emitted | A transfer completes |
+| `call.transferred` | emitted | A transfer completes (`attended: true` for an attended transfer, including one completed because the agent hung up with the target on the line) |
+| `call.consult_started` | emitted (0.8.1) | An attended transfer started: the other party is on hold and the agent is talking to the target (`target` is the target's endpoint name) |
+| `call.transfer_failed` | emitted (0.8.1) | A transfer did not happen: `reason` is `busy`, `no_answer`, `rejected`, `failed`, `target_hangup`, `canceled` or `call_ended`; `attended` says which kind. A failed blind transfer is reported too (reason absent) |
+| `call.parked` | emitted (0.8.1) | The call was parked (`park.expiresAt`) |
+| `call.park_retrieved` | emitted (0.8.1) | Someone took the parked call (`ringback: true` when it was the parking phone rung back after the timeout) |
+| `call.park_timeout` | emitted (0.8.1) | The park time ran out: `action` is `ringback` (the parking phone is being rung) or `end` (the call ends; `call.failed` follows with `endReason: "park_timeout"`) |
 | `call.merged` | emitted | Two calls are merged (`mergedWith` only when both are yours) |
 | `call.completed` | emitted | An answered call ends normally |
 | `call.missed` | emitted | An inbound call ends unanswered (no answer, busy, canceled, rejected) |

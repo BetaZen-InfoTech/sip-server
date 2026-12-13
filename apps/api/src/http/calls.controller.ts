@@ -5,6 +5,7 @@ import type { AppContext } from '../app-context';
 import {
   CALL_ERROR_STATUS,
   CallError,
+  AttendedTransferInput,
   CdrQuery,
   DtmfInput,
   FINAL_STATES,
@@ -13,8 +14,11 @@ import {
   LEG_ID_RE,
   MergeInput,
   OriginateInput,
+  ParkInput,
   ParticipantInput,
+  RecordingConversionInput,
   RecordingsQuery,
+  RetrieveInput,
   TransferInput,
   eventView,
   isInternalDestination,
@@ -24,7 +28,7 @@ import {
   type CallSessionDoc,
   type CallEventDoc,
 } from '../telephony/call-model';
-import { decodeCursor, encodeCursor } from '../telephony/recording.service';
+import { decodeCursor, encodeCursor, parseRange } from '../telephony/recording.service';
 import { ApiError, metaOf, parseBody, type AppRequest } from './http-support';
 import { OwnerSessionGuard, RequireStepUp } from './owner-session.guard';
 import { APP_CONTEXT } from './tokens';
@@ -135,6 +139,12 @@ export class CallsController {
     await callsGuard(this.calls.hangupChannel(legId(channelId), req.ownerSession!.ownerId, metaOf(req)));
   }
 
+  /** CALL-03: calls waiting on hold music for someone to retrieve them. */
+  @Get('parked')
+  parked() {
+    return this.calls.parked();
+  }
+
   @Get(':id')
   async detail(@Param('id') sid: string): Promise<CallDetailResponse> {
     const doc = await this.ctx.store.col<CallSessionDoc>('call_sessions').findOne({ _id: id(sid) });
@@ -198,6 +208,41 @@ export class CallsController {
     await callsGuard(this.calls.transfer(id(sid), b, req.ownerSession!.ownerId, metaOf(req)));
   }
 
+  /** CALL-03: attended transfer. Start (the other party goes on hold, the agent talks to the target), then complete or cancel. */
+  @Post(':id/transfer/attended')
+  @HttpCode(204)
+  async transferAttended(@Param('id') sid: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const b = parseBody(AttendedTransferInput, body);
+    await callsGuard(this.calls.transferAttended(id(sid), b, req.ownerSession!.ownerId, metaOf(req)));
+  }
+
+  @Post(':id/transfer/complete')
+  @HttpCode(204)
+  async transferComplete(@Param('id') sid: string, @Req() req: AppRequest) {
+    await callsGuard(this.calls.transferComplete(id(sid), req.ownerSession!.ownerId, metaOf(req)));
+  }
+
+  @Post(':id/transfer/cancel')
+  @HttpCode(204)
+  async transferCancel(@Param('id') sid: string, @Req() req: AppRequest) {
+    await callsGuard(this.calls.transferCancel(id(sid), req.ownerSession!.ownerId, metaOf(req)));
+  }
+
+  /** CALL-03: park (the other party waits on hold music; the parking phone is rung back when the time is up) and retrieve. */
+  @Post(':id/park')
+  @HttpCode(204)
+  async park(@Param('id') sid: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const b = parseBody(ParkInput, body);
+    await callsGuard(this.calls.park(id(sid), b, req.ownerSession!.ownerId, metaOf(req)));
+  }
+
+  @Post(':id/retrieve')
+  @HttpCode(204)
+  async retrieve(@Param('id') sid: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const b = parseBody(RetrieveInput, body);
+    await callsGuard(this.calls.retrieve(id(sid), b, req.ownerSession!.ownerId, metaOf(req)));
+  }
+
   @Post(':id/merge')
   @HttpCode(204)
   async merge(@Param('id') sid: string, @Body() body: unknown, @Req() req: AppRequest) {
@@ -249,6 +294,25 @@ export class RecordingsController {
     return this.ctx.recordings.setPolicy(body, req.ownerSession!.ownerId, metaOf(req));
   }
 
+  /** Encryption at rest (ADR-123): counts, problems and the conversion of older recordings. */
+  @Get('encryption')
+  encryption() {
+    return callsGuard(this.enc().view());
+  }
+
+  @Post('encryption/conversion')
+  @HttpCode(200)
+  @RequireStepUp()
+  convert(@Body() body: unknown, @Req() req: AppRequest) {
+    return callsGuard(this.enc().control(parseBody(RecordingConversionInput, body).action, req.ownerSession!.ownerId, metaOf(req)));
+  }
+
+  private enc() {
+    const e = this.ctx.recordings.encryption;
+    if (!e) throw new ApiError(404, 'not_found', 'not found');
+    return e;
+  }
+
   @Post('retention/run')
   @HttpCode(200)
   run(@Req() req: AppRequest) {
@@ -262,21 +326,26 @@ export class RecordingsController {
     return callsGuard(this.ctx.recordings.grantPlayback(id(rid), req.ownerSession!.sessionId, req.ownerSession!.ownerId, metaOf(req)));
   }
 
-  /** The token only works for this session and this recording, for five minutes. The audio comes straight from Asterisk. */
+  /**
+   * The token only works for this session and this recording, for five minutes (while the recording is being played: for its length
+   * on top). The audio is decrypted while it is sent; a recording that is not encrypted comes straight from Asterisk.
+   */
   @Get(':id/audio')
   async audio(@Param('id') rid: string, @Query('t') token: string | undefined, @Query('download') download: string | undefined, @Req() req: AppRequest, @Res() res: Response) {
     if (typeof token !== 'string' || token.length > 100) throw new ApiError(404, 'not_found', 'not found');
     const dl = download === '1';
     const { res: up, rec, release } = await callsGuard(
-      this.ctx.recordings.openAudio(id(rid), token, req.ownerSession!.sessionId, req.ownerSession!.ownerId, dl, metaOf(req)),
+      this.ctx.recordings.openAudio(id(rid), token, req.ownerSession!.sessionId, req.ownerSession!.ownerId, dl, metaOf(req), req.headers['if-range'] ? null : parseRange(req.headers.range)),
     );
-    res.status(200);
+    res.status(up.status);
     res.setHeader('Content-Type', 'audio/wav');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `${dl ? 'attachment' : 'inline'}; filename="${rec.name}.wav"`);
-    const len = up.headers.get('content-length');
-    if (len && /^[0-9]+$/.test(len)) res.setHeader('Content-Length', len);
+    for (const [h, name] of [['content-length', 'Content-Length'], ['accept-ranges', 'Accept-Ranges'], ['content-range', 'Content-Range']] as const) {
+      const v = up.headers.get(h);
+      if (v) res.setHeader(name, v);
+    }
     if (!up.body) {
       release();
       res.end();

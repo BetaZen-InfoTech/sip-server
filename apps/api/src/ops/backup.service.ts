@@ -532,7 +532,7 @@ export class BackupService {
       include_recordings: m.includeRecordings === true || m.components.some((c) => c.name === 'recordings'),
       bytes: m.bytes,
       sha256: m.sha256,
-      components: m.components.map((c) => ({ name: c.name, bytes: c.bytes ?? null, files: c.files ?? null, detail: null })),
+      components: m.components.map((c) => ({ name: c.name, bytes: c.bytes ?? null, files: c.files ?? null, detail: typeof c.encrypted === 'number' ? { encrypted: c.encrypted } : null })),
       recipients: m.recipients.map((r) => ({ type: r.type, fingerprint: r.fingerprint, key_version: r.keyVersion ?? null })),
       release: m.release,
       migrations: m.migrations,

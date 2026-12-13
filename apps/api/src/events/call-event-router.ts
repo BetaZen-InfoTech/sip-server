@@ -82,7 +82,18 @@ export class CallEventRouter implements CallEventSink {
       case 'unhold':
         return [{ type: 'call.resumed', dedupeKey: seqKey, extra: { legId } }];
       case 'transfer_done':
-        return [{ type: 'call.transferred', dedupeKey: seqKey, extra: { legId } }];
+        return [{ type: 'call.transferred', dedupeKey: seqKey, extra: { legId, attended: event.data.attended === true } }];
+      // CALL-03: an attended transfer starts (the other party is on hold) and a transfer that did not happen (blind or attended).
+      case 'consult_started':
+        return [{ type: 'call.consult_started', dedupeKey: seqKey, extra: { legId, target: str(event.data.target) } }];
+      case 'transfer_failed':
+        return [{ type: 'call.transfer_failed', dedupeKey: seqKey, extra: { legId, reason: str(event.data.reason), attended: event.data.attended === true } }];
+      case 'parked':
+        return [{ type: 'call.parked', dedupeKey: seqKey, extra: { legId, park: { expiresAt: str(event.data.expiresAt) } } }];
+      case 'park_retrieved':
+        return [{ type: 'call.park_retrieved', dedupeKey: seqKey, extra: { legId, ringback: event.data.ringback === true } }];
+      case 'park_timeout':
+        return [{ type: 'call.park_timeout', dedupeKey: seqKey, extra: { action: str(event.data.action) } }];
       case 'merged':
       case 'merged_into':
         return [{ type: 'call.merged', dedupeKey: seqKey }]; // mergedWith is added by onCallEvent (needs a lookup)

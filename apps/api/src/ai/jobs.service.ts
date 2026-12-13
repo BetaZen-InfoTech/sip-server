@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from '../database/mongo';
-import type { RecordingDoc } from '../telephony/call-model';
+import { CallError, type RecordingDoc } from '../telephony/call-model';
 import { seg, type AriClient } from '../telephony/ari-client';
 import type { VoiceCallEventType } from '../voice/contracts';
 import { aiCol } from './db';
@@ -56,6 +56,8 @@ export class AiJobsService {
     private readonly now: () => Date,
     private readonly log: (level: 'warn' | 'error', msg: string) => void,
     private readonly pollMs = 5000,
+    /** ADR-123: opens a stored recording, encrypted or plain. Absent (tests of this service alone): straight from Asterisk. */
+    private readonly openRecording?: (rec: RecordingDoc) => Promise<{ body: AsyncIterable<Uint8Array>; close(): Promise<void> }>,
   ) {}
 
   private col() {
@@ -150,6 +152,23 @@ export class AiJobsService {
     return true;
   }
 
+  private async open(rec: RecordingDoc): Promise<{ body: AsyncIterable<Uint8Array>; close(): Promise<void> }> {
+    if (!this.openRecording) {
+      const ari = this.runtime.ari();
+      if (!ari) throw new ProviderError('unavailable', 'Asterisk is not connected');
+      const res = await ari.stream(`/recordings/stored/${seg(rec.name)}/file`);
+      return { body: res.body as unknown as AsyncIterable<Uint8Array>, close: async () => undefined };
+    }
+    try {
+      return await this.openRecording(rec);
+    } catch (e) {
+      // Trying again does not repair a damaged file or bring back a missing key.
+      if (e instanceof CallError && e.code === 'recording_unreadable') throw new AiError('conflict', e.message);
+      if (e instanceof CallError && e.code === 'runtime_unavailable') throw new ProviderError('unavailable', 'Asterisk is not connected');
+      throw e;
+    }
+  }
+
   private async doTranscribe(job: AiJobDoc): Promise<void> {
     const s = await this.settings.get();
     if (!s.compliance.acknowledged) throw new AiError('compliance_ack_required', 'the data-processing notice is not acknowledged');
@@ -159,15 +178,17 @@ export class AiJobsService {
     if (rec.state !== 'completed') throw new ProviderError('unavailable', 'the recording is not finished yet');
     const { doc: prov, stages } = await this.providers.stages('stt', job.provider_id ?? s.transcription.providerId ?? '', null);
     if (!stages.sttBatch) throw new AiError('capability_not_supported', 'the provider cannot transcribe recordings');
-    const ari = this.runtime.ari();
-    if (!ari) throw new ProviderError('unavailable', 'Asterisk is not connected');
-    const res = await ari.stream(`/recordings/stored/${seg(rec.name)}/file`);
+    const audio = await this.open(rec);
     const chunks: Buffer[] = [];
     let n = 0;
-    for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
-      n += c.length;
-      if (n > MAX_RECORDING_BYTES) throw new AiError('validation_failed', 'the recording is larger than 200 MB');
-      chunks.push(Buffer.from(c));
+    try {
+      for await (const c of audio.body) {
+        n += c.length;
+        if (n > MAX_RECORDING_BYTES) throw new AiError('validation_failed', 'the recording is larger than 200 MB');
+        chunks.push(Buffer.from(c));
+      }
+    } finally {
+      await audio.close();
     }
     let wav;
     try {

@@ -86,7 +86,7 @@ async function bootstrap() {
     ctx.voice.stop();
     await ctx.calls.stop();
     ctx.cdr.stop();
-    ctx.recordings.stopSweeper();
+    await ctx.recordings.stopSweeper().catch(() => undefined);
     await Promise.allSettled([admin.close(), pub.close()]);
     await ctx.store.close();
     process.exit(0);

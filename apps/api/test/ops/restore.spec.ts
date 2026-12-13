@@ -42,6 +42,30 @@ describe('restore', () => {
     expect(h.started.filter((j) => j.op === 'backup.restore')).toHaveLength(0);
   });
 
+  it('encrypted recordings: refuses a scope that would leave them without their master key', async () => {
+    const recordings = { name: 'recordings' as const, files: 3, encrypted: 2 };
+    const mk = [{ type: 'server' as const, fingerprint: 'f'.repeat(16) }, { type: 'owner_passphrase' as const, fingerprint: 'e'.repeat(16) }];
+    const parts = [{ name: 'database' as const, files: 1 }, { name: 'config' as const, files: 3 }];
+    const run = (id: string, scope: string[]) => h.ops.restores.restore(id, { scope, confirm: `RESTORE ${id}`, passphrase: 'x'.repeat(16), acceptUnauthenticated: true, drainTimeoutS: 0 }, 'o1', META);
+    // Another server's recordings without its key.
+    const foreign = await h.seedBackup({ recipients: mk, components: [...parts, recordings] });
+    await expect(run(foreign, ['database', 'recordings'])).rejects.toMatchObject({ code: 'recordings_need_master_key', message: expect.stringContaining('2 encrypted recording(s)') });
+    // With the key, or without encrypted recordings in it, this check lets it pass (the passphrase is wrong here, so it ends there).
+    await expect(run(foreign, ['database', 'recordings', 'master_key'])).rejects.not.toMatchObject({ code: expect.stringMatching(/^recordings_need/) });
+    const older = await h.seedBackup({ recipients: mk, components: [...parts, { name: 'recordings', files: 3 }] });
+    await expect(run(older, ['database', 'recordings'])).rejects.not.toMatchObject({ code: expect.stringMatching(/^recordings_need/) });
+    // This server's own recordings are encrypted with the key that the scope would replace.
+    const deps = (h.ops.restores as unknown as { d: { recordings: { encryption: unknown } } }).d;
+    deps.recordings.encryption = { filesUnderThisKey: async () => 4 };
+    await expect(run(foreign, ['database', 'recordings', 'master_key'])).rejects.toMatchObject({ code: 'recordings_need_current_key', message: expect.stringContaining('4 recording(s)') });
+    // A backup of this server brings no other key: no refusal.
+    const own = await h.seedBackup({ components: [...parts, recordings] });
+    helper(() => ({ state: 'succeeded', result: { outcome: 'succeeded' } }));
+    const r = await run(own, ['database', 'recordings']);
+    await until(async () => ((await h.ops.restores.get(r.id)).state === 'succeeded' ? true : null));
+    expect(h.started.filter((j) => j.op === 'backup.restore')).toHaveLength(1);
+  });
+
   it('restores: identities travel only in the payload, maintenance mode is entered and left', async () => {
     const id = await h.seedBackup();
     helper(() => ({ state: 'succeeded', result: { outcome: 'succeeded', preSnapshotId: 'bk-20261210T100000Z-aaaaaa' } }));

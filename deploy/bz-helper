@@ -698,6 +698,9 @@ STATUS_DIR=$OPS_DIR/status
 BK_DIR=/var/lib/betazen-backups
 BK_ETC=/etc/betazen-sip/backup
 PROMPTS_DIR=/var/lib/betazen-prompts # Phase 13: IVR and AI prompt audio, part of every backup (ADR-64)
+REC_DIR=/var/spool/asterisk/recording # plain recordings: during a call, until they are encrypted, and the older ones
+REC_ENC_DIR=/var/lib/betazen-recordings # encrypted recordings, written by betazen-api (ADR-123)
+REC_HOLD=$OPS_DIR/recordings.hold # while this exists the API encrypts but deletes no plain recording
 BZ_ETC=/etc/betazen-sip
 UPD_DIR=/var/lib/betazen-sip/updates
 KEY_RUN=/run/betazen-sip-keys
@@ -807,6 +810,48 @@ bk_prune_candidates() { # <keepLast> <keepDays> <verifiedIds> <pinnedIds> <nowEp
       + [$all[] | select(.id | IN($H[])) | .id]
       + [$all[0].id // empty] ) | unique as $keep
     | $all[] | select(.id | IN($keep[]) | not) | .id'
+}
+# True when every complaint of tar is about a recording that was deleted (retention, the owner) or was still being written
+# while the archive was made. Those are not errors of the backup; anything else is.
+bk_tar_log_ok() { # <tar stderr, LC_ALL=C>
+  local line path re='^tar: (var/spool/asterisk/recording/[A-Za-z0-9._-]+\.wav|var/lib/betazen-recordings/[A-Za-z0-9._-]+\.bzrec): (Cannot stat: No such file or directory|Cannot open: No such file or directory|file changed as we read it|File removed before we read it|File shrank by [0-9]+ bytes; padding with zeros)$'
+  [ -s "$1" ] || return 1
+  while IFS= read -r line; do
+    [ "$line" = "tar: Exiting with failure status due to previous errors" ] && continue
+    [[ "$line" =~ $re ]] || return 1
+  done < "$1"
+}
+
+# Lists the recording files for tar, NUL separated and relative to /, one regular file at a time: a symlink or FIFO planted in
+# one of the two service-owned directories must not make every later backup unrestorable.
+bk_list_recordings() {
+  if [ -d "$REC_DIR" ]; then find "$REC_DIR" -maxdepth 1 -type f -name '*.wav' -print0; fi | sed -z 's#^/##'
+  if [ -d "$REC_ENC_DIR" ]; then find "$REC_ENC_DIR" -maxdepth 1 -type f -name '*.bzrec' -print0; fi | sed -z 's#^/##'
+}
+
+# Puts the recordings of an extracted backup back. Existing files are never replaced, and a recording that is on the server in one
+# form is not added in the other: a plain copy would reappear next to the encrypted one.
+restore_recording_files() { # <workdir>
+  local rf bn base
+  if [ -d "$1/var/lib/betazen-recordings" ]; then
+    if [ -L "$REC_ENC_DIR" ]; then echo "$REC_ENC_DIR is a symbolic link; the encrypted recordings were not restored" >&2; return 1; fi
+    [ -d "$REC_ENC_DIR" ] || install -d -o betazen-api -g betazen-api -m 0700 "$REC_ENC_DIR"
+    while IFS= read -r -d '' rf; do
+      bn="$(basename "$rf")"; base="${bn%.bzrec}"
+      [[ "$bn" =~ ^[A-Za-z0-9._-]{1,200}\.bzrec$ ]] || continue
+      # betazen-api owns the directory and may be compromised: never write through a link it planted.
+      if [ -e "$REC_ENC_DIR/$bn" ] || [ -L "$REC_ENC_DIR/$bn" ] || [ -e "$REC_DIR/$base.wav" ]; then continue; fi
+      install -o betazen-api -g betazen-api -m 0600 "$rf" "$REC_ENC_DIR/$bn"
+    done < <(find "$1/var/lib/betazen-recordings" -maxdepth 1 -type f -print0)
+  fi
+  if [ -d "$1/var/spool/asterisk/recording" ]; then
+    while IFS= read -r -d '' rf; do
+      bn="$(basename "$rf")"; base="${bn%.wav}"
+      [[ "$bn" =~ ^[A-Za-z0-9._-]{1,200}\.wav$ ]] || continue
+      if [ -e "$REC_DIR/$bn" ] || [ -e "$REC_ENC_DIR/$base.bzrec" ]; then continue; fi
+      install -o asterisk -g asterisk -m 0640 "$rf" "$REC_DIR/$bn"
+    done < <(find "$1/var/spool/asterisk/recording" -maxdepth 1 -type f -print0)
+  fi
 }
 # --- END ops functions
 
@@ -1070,8 +1115,9 @@ mongo_js() { # <uri> <db> <js>
 }
 
 # ---------------------------------------------------------------------- backup-create (runs as root from a systemd unit)
-BK_ID=""; BK_WORK=""
+BK_ID=""; BK_WORK=""; BK_HOLD=""
 bk_cleanup() {
+  [ -z "$BK_HOLD" ] || rm -f -- "$BK_HOLD"
   [ -z "$BK_ID" ] || rm -f -- "$KEY_RUN/$BK_ID.mongo.yaml" "$BK_DIR/.$BK_ID.tar.age.tmp" "$BK_DIR/.$BK_ID.meta.tmp"
   [ -z "$BK_WORK" ] || rm -rf -- "$BK_WORK"
 }
@@ -1119,7 +1165,14 @@ op_backup_create() {
   cfgdu="$(du -sb "$BZ_ETC/master.key" "$AST_DIR" "$AST_KEEP" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
   est=$((est + cfgdu))
   [ ! -d "$PROMPTS_DIR" ] || { prdu="$(du -sb "$PROMPTS_DIR" 2>/dev/null | cut -f1)"; prdu="${prdu:-0}"; est=$((est + prdu)); }
-  if [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ]; then recdu="$(du -sb /var/spool/asterisk/recording | cut -f1)"; est=$((est + recdu)); fi
+  if [ "$rec" = 1 ]; then
+    local rd rb
+    for rd in "$REC_DIR" "$REC_ENC_DIR"; do
+      [ -d "$rd" ] || continue
+      rb="$(du -sb "$rd" 2>/dev/null | cut -f1 || true)"; recdu=$((recdu + ${rb:-0}))
+    done
+    est=$((est + recdu))
+  fi
   local avail total need
   avail="$(df -B1 --output=avail "$BK_DIR" | tail -1 | tr -d ' ')"; total="$(df -B1 --output=size "$BK_DIR" | tail -1 | tr -d ' ')"
   need=$((est * 12 / 10 + 2147483648))
@@ -1141,12 +1194,18 @@ op_backup_create() {
   [ -f "$BZ_ETC/domain.env" ] && paths+=(etc/betazen-sip/domain.env)
   [ -d "$AST_DIR" ] && paths+=(etc/asterisk/betazen)
   [ -d "$AST_KEEP" ] && paths+=(var/lib/betazen-sip/asterisk-config)
-  # Recordings are listed one regular file at a time: a symlink or FIFO planted in the Asterisk-owned
-  # directory must not make every later backup unrestorable.
-  local reclist=""
-  if [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ]; then
+  # Recordings, plain and encrypted. The API deletes a plain file once its encrypted copy is complete; while the archive is made it
+  # must not, or a recording could be listed as plain and be gone before tar reads it. The pause lets a deletion that had already
+  # passed its check finish before the list is made (the API gives up on Asterisk after 5 s).
+  local reclist="" nrec=0 nenc=0
+  if [ "$rec" = 1 ]; then
     reclist="$BK_WORK/recordings.list"
-    ( cd / && find var/spool/asterisk/recording -maxdepth 1 -type f -name '*.wav' -print0 ) > "$reclist"
+    BK_HOLD="$REC_HOLD"
+    : > "$REC_HOLD"; own_ops "$REC_HOLD"
+    [ ! -d "$REC_ENC_DIR" ] || sleep 6
+    bk_list_recordings > "$reclist" || bk_fail "the recordings could not be listed"
+    nrec="$(tr -cd '\0' < "$reclist" | wc -c)"
+    nenc="$(tr '\0' '\n' < "$reclist" | grep -c '\.bzrec$' || true)"
   fi
   # Prompt audio (content-addressed .sln16): listed one regular file at a time like the recordings.
   local prlist="$BK_WORK/prompts.list" nprompts=0
@@ -1155,10 +1214,9 @@ op_backup_create() {
     ( cd / && find var/lib/betazen-prompts -mindepth 2 -maxdepth 2 -type f -regextype posix-extended -regex '.*/[0-9a-f]{2}/[0-9a-f]{64}\.sln16' -print0 ) > "$prlist"
     nprompts="$(tr -cd '\0' < "$prlist" | wc -c)"
   fi
-  local nconf=3 nast=0 nrec=0
+  local nconf=3 nast=0
   [ -f "$BZ_ETC/domain.env" ] && nconf=4
   [ -d "$AST_DIR" ] && nast=$(( $(find "$AST_DIR" -type f | wc -l) + $( [ -d "$AST_KEEP" ] && find "$AST_KEEP" -type f | wc -l || echo 0) ))
-  [ "$rec" = 1 ] && [ -d /var/spool/asterisk/recording ] && nrec="$(find /var/spool/asterisk/recording -type f | wc -l)"
   local dbbytes; dbbytes="$(stat -c %s "$BK_WORK/mongo.archive.gz")"
   local release="" cur; cur="$(readlink -f "$APP_PREFIX/current" 2>/dev/null || true)"
   [ -n "$cur" ] && release="$(sed -n 's/^version //p' "$cur/MANIFEST" 2>/dev/null | head -1)"
@@ -1166,15 +1224,21 @@ op_backup_create() {
   recjson="$(grep '^# type=' "$BK_ETC/recipients.txt" | sed -E 's/^# type=([a-z_]+) fp=([0-9a-f]+)$/\1 \2/' | jq -Rsc 'split("\n") | map(select(length > 0) | split(" ") | {type: .[0], fingerprint: .[1], keyVersion: null})')"
   jq -nc --arg id "$id" --arg kind "$kind" --arg created "$started" --arg fin "$(now_utc)" --arg host "$(hostname)" --arg node "$(sed -n 's/^BETAZEN_NODE_ID=//p' "$BZ_ETC/api.env" | tail -1)" \
     --arg rel "$release" --argjson migs "$migs" --arg db "$db" --arg mode "$(mongo_mode)" --argjson counts "$counts" --argjson dbbytes "$dbbytes" \
-    --argjson nconf "$nconf" --argjson nast "$nast" --argjson nrec "$nrec" --argjson npr "$nprompts" --argjson prbytes "$prdu" --argjson rec "$([ "$rec" = 1 ] && echo true || echo false)" --argjson recbytes "$recdu" --argjson recipients "$recjson" \
+    --argjson nconf "$nconf" --argjson nast "$nast" --argjson nrec "$nrec" --argjson nenc "$nenc" --argjson npr "$nprompts" --argjson prbytes "$prdu" --argjson rec "$([ "$rec" = 1 ] && echo true || echo false)" --argjson recbytes "$recdu" --argjson recipients "$recjson" \
     '{v:1, id:$id, kind:$kind, createdAt:$created, finishedAt:$fin, hostname:$host, nodeId:(if $node == "" then "primary-node" else $node end), release:(if $rel == "" then null else $rel end), migrations:$migs,
       db:{name:$db, mode:(if $mode == "" then "local" else $mode end), collections:$counts},
-      components: ([{name:"database", bytes:$dbbytes, files:1}, {name:"config", files:$nconf}, {name:"asterisk", files:$nast}, {name:"prompts", files:$npr, bytes:$prbytes}] + (if $rec then [{name:"recordings", files:$nrec, bytes:$recbytes}] else [] end)),
+      components: ([{name:"database", bytes:$dbbytes, files:1}, {name:"config", files:$nconf}, {name:"asterisk", files:$nast}, {name:"prompts", files:$npr, bytes:$prbytes}] + (if $rec then [{name:"recordings", files:$nrec, bytes:$recbytes, encrypted:$nenc}] else [] end)),
       recipients:$recipients, encryption:"age-x25519", includeRecordings:$rec}' > "$BK_WORK/manifest.json"
   # One stream: tar -> age (X25519 recipients) -> file. The identity is never needed to create a backup.
-  ( set -o pipefail
-    tar --create --file=- --owner=0 --group=0 --numeric-owner -C "$BK_WORK" manifest.json mongo.archive.gz -C / "${paths[@]}" ${reclist:+--null -T "$reclist"} --null -T "$prlist" 2> "$BK_WORK/tar.log" \
-      | age "${rargs[@]}" > "$BK_DIR/.$id.tar.age.tmp" 2>> "$BK_WORK/tar.log" ) || bk_fail "packaging failed: $(tail -n 2 "$BK_WORK/tar.log" | tr '\n' ' ' | cut -c1-200)"
+  local -a prc
+  set +e
+  LC_ALL=C tar --create --file=- --owner=0 --group=0 --numeric-owner -C "$BK_WORK" manifest.json mongo.archive.gz -C / "${paths[@]}" ${reclist:+--null -T "$reclist"} --null -T "$prlist" 2> "$BK_WORK/tar.log" \
+    | age "${rargs[@]}" > "$BK_DIR/.$id.tar.age.tmp" 2> "$BK_WORK/age.log"
+  prc=("${PIPESTATUS[@]}")
+  set -e
+  [ "${prc[1]}" -eq 0 ] || bk_fail "packaging failed: $(tail -n 2 "$BK_WORK/age.log" | tr '\n' ' ' | cut -c1-200)"
+  [ "${prc[0]}" -eq 0 ] || bk_tar_log_ok "$BK_WORK/tar.log" || bk_fail "packaging failed: $(tail -n 2 "$BK_WORK/tar.log" | tr '\n' ' ' | cut -c1-200)"
+  [ -z "$BK_HOLD" ] || { rm -f -- "$BK_HOLD"; BK_HOLD=""; }
   local bytes sha
   bytes="$(stat -c %s "$BK_DIR/.$id.tar.age.tmp")"; sha="$(sha256sum "$BK_DIR/.$id.tar.age.tmp" | cut -d' ' -f1)"
   jq -c --argjson bytes "$bytes" --arg sha "$sha" '. + {bytes: $bytes, sha256: $sha}' "$BK_WORK/manifest.json" > "$BK_DIR/.$id.meta.tmp" || bk_fail "could not write the sidecar"
@@ -1343,13 +1407,8 @@ restore_scopes() { # <archive> <identity> <scopes csv> <workdir> <cfg>
         fi
         ;;
       recordings)
-        if [ -d "$work/var/spool/asterisk/recording" ]; then
-          local rf bn
-          while IFS= read -r -d '' rf; do
-            bn="$(basename "$rf")"
-            [[ "$bn" =~ ^[A-Za-z0-9._-]{1,200}\.wav$ ]] || continue
-            [ -e "/var/spool/asterisk/recording/$bn" ] || install -o asterisk -g asterisk -m 0640 "$rf" "/var/spool/asterisk/recording/$bn"
-          done < <(find "$work/var/spool/asterisk/recording" -maxdepth 1 -type f -print0)
+        if [ -d "$work/var/spool/asterisk/recording" ] || [ -d "$work/var/lib/betazen-recordings" ]; then
+          restore_recording_files "$work"
         else
           echo "WARNING: the backup holds no recordings; the recordings scope was skipped" >&2
         fi
@@ -1596,7 +1655,8 @@ op_update_stage() {
   why="$(tar -tvzf "$art" | check_tar_listing)" || us_fail "the artifact was refused: $why"
   install -d -m 0700 "$US_WORK/tree"
   # The artifact is the build-release tarball: every path lives under betazen-sip-<version>/.
-  if tar -tzf "$art" | grep -qv "^betazen-sip-$version/"; then us_fail "the artifact has paths outside betazen-sip-$version/"; fi
+  # grep -c reads to the end: grep -q would stop tar early, and pipefail would then turn the refusal into a pass.
+  if [ "$(tar -tzf "$art" | grep -cv "^betazen-sip-$version/" || true)" != 0 ]; then us_fail "the artifact has paths outside betazen-sip-$version/"; fi
   tar -xzf "$art" --strip-components=1 --no-same-owner --no-same-permissions -C "$US_WORK/tree" || us_fail "could not extract the artifact"
   [ -f "$US_WORK/tree/install.sh" ] && [ -f "$US_WORK/tree/release/MANIFEST" ] || us_fail "the artifact has no install.sh and release/MANIFEST"
   [ "$(sha256sum "$US_WORK/tree/install.sh" | cut -d' ' -f1)" = "$isha" ] || us_fail "install.sh does not match the signed manifest"

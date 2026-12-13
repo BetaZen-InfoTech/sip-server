@@ -190,9 +190,15 @@ export class RestoreService {
     // Prompt metadata without its audio breaks IVR and AI calls: a database restore brings the prompt files along when the backup holds them.
     if (scope.includes('database') && !scope.includes('prompts') && backup.components.some((c) => c.name === 'prompts')) scope.push('prompts');
     await this.backups.assertRestorable(backup, p.acceptUnauthenticated === true);
+    const foreign = !backup.recipients.some((r) => r.type === 'server' && r.fingerprint === recipientFingerprint(this.backups.serverRecipient()));
     if (scope.includes('master_key')) {
-      const foreign = !backup.recipients.some((r) => r.type === 'server' && r.fingerprint === recipientFingerprint(this.backups.serverRecipient()));
       if (!foreign) throw new OpsError(422, 'validation_failed', 'the master key scope is only for backups made on another server (disaster recovery)');
+      // The restore replaces the key file; recordings encrypted here since the installation would lose their key with it (ADR-123).
+      const own = (await this.d.recordings.encryption?.filesUnderThisKey()) ?? 0;
+      if (own > 0) throw new OpsError(409, 'recordings_need_current_key', `this server holds ${own} recording(s) encrypted with its own master key, which this restore would replace; download the ones you need and delete them on the Recordings page first`);
+    } else if (foreign && scope.includes('recordings')) {
+      const encrypted = Number(backup.components.find((c) => c.name === 'recordings')?.detail?.encrypted ?? 0);
+      if (encrypted > 0) throw new OpsError(409, 'recordings_need_master_key', `this backup comes from another server and holds ${encrypted} encrypted recording(s); without the master key scope they could not be opened here. Add the master key scope, or leave the recordings out`);
     }
     const restoreIdentity = await this.backups.identityFor(backup, p.passphrase);
     const serverIdentity = this.backups.serverIdentity();

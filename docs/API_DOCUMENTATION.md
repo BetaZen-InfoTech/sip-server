@@ -221,12 +221,20 @@ their only client; applications use the `/v1` call routes above.
 | POST | `/calls/:id/legs/:legId/{hold,unhold,mute,unmute}` | no | Leg control |
 | POST | `/calls/:id/legs/:legId/dtmf` | no | `{digits}` matching `^[0-9*#A-D]{1,32}$` |
 | POST | `/calls/:id/transfer` | no | `{legId, targetEndpointId}`, internal endpoints only |
+| POST | `/calls/:id/transfer/attended` | no | CALL-03. `{legId, targetEndpointId}`: the other party goes on hold, `legId` (the transferring agent, an internal phone) talks to the target. The call must be `active` with exactly two connected parties. Then `transfer/complete` or `transfer/cancel` |
+| POST | `/calls/:id/transfer/complete` | no | Connects the held party to the target and drops the agent. `409 conflict` while the target has not answered; `409 call_state_changed` when there is nothing to complete (also a second complete, or complete after cancel) |
+| POST | `/calls/:id/transfer/cancel` | no | Drops the target and returns the held party to the agent. Same `409` rules |
+| POST | `/calls/:id/park` | no | CALL-03. `{legId, timeoutSeconds?}` (default 180, 30 to 3600): the other party waits on hold music, `legId` (an internal phone) leaves the call. `422` for a trunk leg or a time out of range |
+| POST | `/calls/:id/retrieve` | no | `{targetEndpointId}`: rings an internal endpoint to take the parked call; one at a time (`409 conflict`) |
+| GET | `/calls/parked` | no | `{parked: CallSessionView[]}`, oldest first; each view has `park: {heldLegId, parkerEndpoint, parkedAt, expiresAt, retrieving}` |
 | POST | `/calls/:id/merge` | no | `{otherSessionId}` |
 | POST | `/calls/:id/participants` | no | `{endpointId}` |
 | POST | `/calls/:id/recording/{start,pause,resume,stop}` | no | Recording control |
 | GET | `/recordings?cursor&limit&sessionId` | no | Recording list |
 | POST | `/recordings/:id/playback` | yes | Returns `{url, expiresAt}`; audited as `recording.playback_granted` |
-| GET | `/recordings/:id/audio?t=<token>&download=0\|1` | token | Audio stream (5-minute token bound to session and recording) |
+| GET | `/recordings/:id/audio?t=<token>&download=0\|1` | token | Audio stream (5-minute token bound to session and recording; once used it stays valid for the length of the recording). Supports one `Range` (206, 416); several ranges, or a request with `If-Range`, get the whole file. 409 `recording_unreadable` when the file is damaged or its master key is not on this server |
+| GET | `/recordings/encryption` | no | Encryption at rest: counts, problems, conversion progress, master-key versions in use |
+| POST | `/recordings/encryption/conversion` | yes | `{action: "start" \| "pause"}`: conversion of recordings made before encryption; returns the same view |
 | DELETE | `/recordings/:id` | yes | Delete the recording file and mark it deleted |
 | GET, PUT | `/recordings/policy` | PUT yes | `{mode, announce, retentionDays 1-3650, minFreeGb 1-1000}` |
 | POST | `/recordings/retention/run` | no | Run the retention sweeper now |
@@ -313,6 +321,8 @@ The panel uses the owner routes below. They are IN PROGRESS: implemented by the 
 | GET | `/calls/:id/transcripts` | SU; without segments |
 | POST | `/calls/:id/transcribe` | `{providerId?}` |
 | GET, PUT | `/applications/:id/ai-policy` | PUT SU |
+
+CALL-03: call views gain `consultation` (`agentLegId, heldLegId, targetLegId, targetEndpoint, targetAnswered, startedAt`, or `null`) and `park` (or `null`). During a consultation or a park, hold, blind transfer, merge, add-participant and a second attended transfer or park answer `409 conflict`. A parked call that nobody takes by `expiresAt` rings the parking phone once and otherwise ends with `endReason: "park_timeout"`. The target of a consultation that is busy, does not answer or hangs up ends the consultation (event `transfer_failed` with `reason`: `busy`, `no_answer`, `rejected`, `failed`, `target_hangup`, `canceled`, `call_ended`) and the agent has the party back. Not on `/v1`: applications hear these events; call control stays with the owner.
 
 Phase 7 hold, transfer, merge and add-participant answer `409 mode_conflict` while the call is in IVR, AI agent or translation mode. Call views gain `mode` (`human`, `ivr`, `ai_agent`, `translation`).
 

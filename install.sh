@@ -75,7 +75,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.8.0"
+INSTALLER_VERSION="0.8.1"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -104,6 +104,7 @@ PREFIX=/opt/betazen-sip
 ETC=/etc/betazen-sip
 STATE=/var/lib/betazen-sip
 PROMPTS_DIR=/var/lib/betazen-prompts # Phase 10: IVR and AI prompt audio (.sln16, content-addressed)
+REC_ENC_DIR=/var/lib/betazen-recordings # encrypted call recordings (ADR-123)
 LOGDIR=/var/log/betazen-sip
 LOG="$LOGDIR/install.log"
 BUILD_LOG="$LOGDIR/asterisk-build.log"
@@ -1272,6 +1273,8 @@ s110_app_release() {
   install -d -m 0750 -o betazen-api -g betazen-api "$LOGDIR/api"
   # Phase 10: voice prompts (written by the API, read by Asterisk through the group); also a ReadWritePaths entry.
   install -d -m 2750 -o betazen-api -g "$(getent group asterisk >/dev/null 2>&1 && echo asterisk || echo betazen-api)" "$PROMPTS_DIR"
+  # Encrypted recordings (ADR-123): written and read by the API only; Asterisk keeps its own spool directory. Also a ReadWritePaths entry.
+  install -d -m 0700 -o betazen-api -g betazen-api "$REC_ENC_DIR"
   version="$(sed -n 's/^version //p' "$BUNDLE_DIR/MANIFEST")"
   digest="$(sha256sum "$BUNDLE_DIR/MANIFEST" | cut -c1-12)"
   dest="$PREFIX/releases/$version-$digest"
@@ -1373,7 +1376,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 # AF_NETLINK: read-only interface listing (public IP detection); no capabilities, so no changes.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=$LOGDIR/api /run/betazen-sip $PROMPTS_DIR
+ReadWritePaths=$LOGDIR/api /run/betazen-sip $PROMPTS_DIR $REC_ENC_DIR
 
 [Install]
 WantedBy=multi-user.target
@@ -2857,7 +2860,7 @@ do_uninstall() {
   echo "  Removes: the nginx site, the privileged helper, the release files in $PREFIX"
   if [ "$PURGE_DATA" = 1 ]; then
     echo "  ALSO DELETES (irreversible): $ETC, $STATE, /var/lib/betazen-backups, /var/lib/betazen-ops, $PROMPTS_DIR, $LOGDIR,"
-    echo "    recordings under /var/spool/asterisk/recording and the betazen_sip database when MongoDB is local."
+    echo "    recordings under /var/spool/asterisk/recording and $REC_ENC_DIR, and the betazen_sip database when MongoDB is local."
   else
     echo "  Keeps: MongoDB data, backups, $ETC (secrets and settings), $STATE, recordings and prompts. Re-running the installer restores service."
   fi
@@ -2903,7 +2906,7 @@ do_uninstall() {
         BZ_MURI="$admin_uri" BZ_DB="$MONGODB_DB" mongosh --quiet --norc --nodb --eval 'new Mongo(process.env.BZ_MURI).getDB(process.env.BZ_DB).dropDatabase()' >/dev/null 2>&1 && ok "dropped database $MONGODB_DB" || warn "could not drop database $MONGODB_DB"
       fi
     fi
-    rm -rf -- "$ETC" "$STATE" /var/lib/betazen-backups /var/lib/betazen-ops "$PROMPTS_DIR" "$LOGDIR" /var/spool/asterisk/recording
+    rm -rf -- "$ETC" "$STATE" /var/lib/betazen-backups /var/lib/betazen-ops "$PROMPTS_DIR" "$REC_ENC_DIR" "$LOGDIR" /var/spool/asterisk/recording
     ok "data deleted"
   fi
   ok "uninstall finished; log: $ULOG"

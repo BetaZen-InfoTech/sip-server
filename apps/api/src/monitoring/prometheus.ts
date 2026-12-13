@@ -10,6 +10,7 @@ import { sipForQ850 as sipFor } from './model';
 export const DISK_MOUNT_BY_SLUG: Record<string, string> = {
   root: '/',
   recording: '/var/spool/asterisk/recording',
+  recording_encrypted: '/var/lib/betazen-recordings',
   backups: '/var/lib/betazen-backups',
   mongodb: '/var/lib/mongodb',
 };

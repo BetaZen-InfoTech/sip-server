@@ -11,7 +11,7 @@ export const storageTests: DiagTestDef[] = [
     critical: true,
     explanation: 'Recordings, the database and backups need free space; below 10 percent the server can stop recording.',
     async run(c) {
-      const paths = ['/', '/var/lib/mongodb', '/var/spool/asterisk'];
+      const paths = ['/', '/var/lib/mongodb', '/var/spool/asterisk', '/var/lib/betazen-recordings'];
       const seen = new Map<string, { path: string; pct: number }>();
       for (const p of paths) {
         const d = await c.disk(p);

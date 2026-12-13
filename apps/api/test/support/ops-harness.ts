@@ -97,6 +97,7 @@ export async function makeOpsHarness(extra: Partial<OpsDeps> = {}): Promise<OpsH
       delete: async (id: string) => {
         deleted.push(id);
       },
+      encryption: null,
     } as never,
     config: loadConfig({ NODE_ENV: 'test', MONGODB_URI: 'mongodb://unused' }),
     now,

@@ -218,6 +218,11 @@ export class SecretVault {
     return this.secrets.countDocuments({ versions: { $elemMatch: { key_version: { $ne: this.keyring.current } } } });
   }
 
+  /** Master-key versions that stored values are encrypted with. */
+  async versionsInUse(): Promise<number[]> {
+    return (await this.secrets.distinct('versions.key_version' as never)) as unknown as number[];
+  }
+
   /**
    * Re-encrypts every stored value that is not under the current master key version.
    * Run after adding a new key to the keyring and making it current.

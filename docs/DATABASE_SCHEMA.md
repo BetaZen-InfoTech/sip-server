@@ -2,7 +2,7 @@
 
 MongoDB 8 (replica set, ADR-16). Every collection has a `$jsonSchema` validator created by a migration (`apps/api/src/database/migrations.ts`), and the list of collections lives in `COLLECTIONS` (`src/database/mongo.ts`). The service role (`roles.ts`) gets read/write on every collection except those listed under "Role limits" below.
 
-This page documents the schema up to migration `0016_ivr_nodes` (migrations 0001 to 0008 in numbered sections, 0009 to 0016 in the sections after the retention summary and in the order 0009, 0010, 0011, 0013, 0012, 0014, 0015, 0016; the section titles name the migration). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
+This page documents the schema up to migration `0017_recording_encryption` (migrations 0001 to 0008 in numbered sections, 0009 to 0017 in the sections after the retention summary and in the order 0009, 0010, 0011, 0013, 0012, 0014, 0015, 0016, 0017; the section titles name the migration). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
 
 Conventions: ids are strings (UUID) unless stated; times are BSON dates in UTC; secrets are never stored in plaintext: they are HMAC hashes (`*_hash`) or encrypted vault entries referenced by `secret_id`.
 
@@ -65,7 +65,7 @@ Adds the TTL indexes listed above (`auth_challenges`, `otp_challenges`, `console
 |---|---|---|
 | `call_sessions` | One document per call: `state`, `direction`, `from`, `to`, `did`, `a_channel_id`, `legs[]`, timestamps, `end_reason`, `talk_seconds`, `version` (optimistic concurrency). 0.6 optional ownership stamp: `app_id`, `tenant_id`, `voice_account_id`, `app_metadata` | unique `a_channel_id`; `legs.channel_id`; `state, created_at`; `created_at`; partial `app_id, created_at` and `app_id, state` (0006) |
 | `call_events` | Append-only: `session_id`, `seq`, `type`, `leg_id`, `at`, `data` | unique `session_id, seq`; TTL 180 days on `at` |
-| `recordings` | `session_id`, `name`, `format`, `state`, `consent`, `retention_until`, `started_at` | unique `name`; `session_id`; `state, retention_until`; `started_at` |
+| `recordings` | `session_id`, `name`, `format`, `state`, `consent`, `retention_until`, `started_at`; optional `enc` (0017) | unique `name`; `session_id`; `state, retention_until`; `started_at`; `enc.state, started_at` (0017) |
 | `cdr_records` | Asterisk CDR rows: `uniqueid`, `linkedid`, `start`, `end`, `session_id`, `ingested_at` | `start`; `linkedid`; `uniqueid`; `session_id` |
 
 ## 0006 application integration (Phase 8)
@@ -115,7 +115,7 @@ Ids are UUID strings and timestamps are BSON dates. Validators list the required
 | `ai_jobs` | Post-call work: `kind` (transcribe_recording, summarize), `state`, `attempts`, lease fields, `last_error` | `state, next_attempt_at`; `state, lease_until`; `call_session_id`; TTL 30 days on `created_at` |
 | `app_ai_policies` | `_id` = application id: `enabled`, `allowed_provider_ids`, `allowed_agent_ids`, `outbound_ai_allowed`, `max_concurrent`, daily caps, `transcripts_access` | none |
 
-Partial indexes on `call_sessions`: `mode, state` (where `mode` is a string) and `aux_channels` (where it is an array). New optional fields on `call_sessions`: `controller`, `mode`, `mode_ref`, `aux_channels`, `aux_bridges`.
+Partial indexes on `call_sessions`: `mode, state` (where `mode` is a string) and `aux_channels` (where it is an array). New optional fields on `call_sessions`: `controller`, `mode`, `mode_ref`, `aux_channels`, `aux_bridges`. CALL-03 (0.8.1, no migration): `consult` (`agent_leg`, `held_leg`, `target_leg`, `target_endpoint`, `answered`, `started_at`) while an attended transfer is open, and `park` (`parker_leg`, `parker_role`, `parker_endpoint`, `held_leg`, `parked_at`, `expires_at`, `pending_leg`, `pending_kind`, `ringback_tried`) while the call is parked; both are null otherwise and are cleared when the call ends. The end reason `park_timeout` is new.
 
 Settings inserted if missing: `ivr.limits`, `ai.enabled` (false), `ai.limits`, `ai.compliance` (not acknowledged), `ai.media`, `ai.transcription` (off).
 
@@ -260,3 +260,17 @@ Re-applies the validators of `transcript_segments` and `summaries` with an optio
 | `ivr_callbacks` | call-back requests of the IVR `callback` node (`_id` = `<session>:<node>`, so a replayed step never stores a second request): session, flow, node, application and tenant ids, the caller's E.164 number, DID, language, `state` (`pending`, `done`, `cancelled`), `due_at`, `created_at` | `{state, due_at}`, `{app_id, due_at}`, TTL 30 days after `due_at` |
 
 The caller number is the one the carrier presented and is not verified (open item for AI-01). Recording rows may have `kind: 'track'` with a `track {role, party, lang}` member (AI-06, ADR-114); no migration is needed because the recordings validator already allows the extra fields. The admin idempotency keys of the Command Center reuse `idempotency_keys` under the namespace `admin:<ownerId>` (ADR-102); no migration was created for them.
+
+## Migration 0017_recording_encryption (SEC-17, ADR-123)
+
+Re-applies the validator of `recordings` with an optional `enc` member and adds the index `encryption_work` `{enc.state, started_at}`. It touches no row and no file: recordings without `enc` are plain recordings from before this release and stay readable.
+
+| Field | Meaning |
+|---|---|
+| `enc.state` | `pending` (the plain file is the recording, encryption is due), `encrypted`, `missing` (no readable file found at the last check) |
+| `enc.key_version` | master-key version the file's data key is wrapped with |
+| `enc.file_bytes`, `enc.encrypted_at` | size of the encrypted file and when it was made |
+| `enc.plain_removed` | false while a plain copy may still be in Asterisk's spool |
+| `enc.attempts`, `enc.next_attempt_at`, `enc.error` | last problem and when the next attempt is due |
+
+The wrapped data key is in the file itself, never in the database. `sha256` and `size_bytes` stay those of the audio. The state of the conversion of older recordings is the `server_settings` document `recording.encryption`. Releases before this one refuse to start after the migration, like after every migration.

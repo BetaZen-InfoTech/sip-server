@@ -65,7 +65,10 @@ Counters are stored in MongoDB, so restarting the service does not reset them.
   `betazen-secret:<id>:<version>`: a ciphertext copied into another secret fails to decrypt.
 - The master keyring lives in `/etc/betazen-sip/master.key` (JSON, mode 0400). The service refuses to load
   it if group or others can read it. It is never stored in the database or in backups of the database.
-- Master key rotation: add a new key version, make it current, run re-encryption, then remove the old key.
+- Master key rotation: add a new key version, make it current, run re-encryption. **Never remove an old version from the key file.**
+  Stored HMACs and the backup identity derive from the oldest version, older backups need the version they were made under, and
+  encrypted recordings need theirs until their keys are re-wrapped. Nothing in this software removes a version;
+  Configuration Center > Secrets lists the versions that are still needed.
 - Purpose-specific keys (OTP HMAC, recovery-code HMAC) are derived with HKDF-SHA256.
 
 ## 6. Audit log (SEC-12)
@@ -145,16 +148,30 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
   and that the presented caller ID is a DID of that trunk. The API never chooses an external destination itself.
 - **Limits.** New calls per second per trunk, the maximum active calls, the trunk channel limit in the dialplan,
   and at most 10 legs per bridge.
+- **Attended transfer and park (CALL-03, ADR-124).** Targets of a consultation, a retrieval and the ring-back are internal endpoints only, the same policy as the blind transfer: no external number can be reached this way (toll fraud). The commands are owner-only, audited (`calls.transfer_attended`, `calls.transfer_complete`, `calls.transfer_cancel`, `calls.park`, `calls.park_retrieve`) and run in order with the call's own events, so racing commands cannot both win. A parked call cannot be kept for ever: it ends with `park_timeout` after at most one hour (plus one ring-back).
 - **Kill switch.** "Block all outbound calls" works immediately and needs no re-verification, so it can be used
   in an emergency. Unblocking needs step-up. Both are audited.
-- **Recording access.** Recordings are never in a public directory. The API reaches them only through ARI.
+- **Recording access.** Recordings are never in a public directory. The API reaches the plain files of Asterisk only through ARI.
   Playback and delete need step-up. Playback hands out a 5-minute token bound to the session and the recording,
+  (once playback has started it stays valid for the length of the recording, so the player can seek),
   the audio response is `no-store` and `nosniff`, at most 2 downloads run at once per session, and every grant
   and access is audited.
 - **Consent and retention.** The policy is off, on demand or always. With the announcement turned on, the notice
   is played into the call so it is part of the file, and recording is refused if the announcement sound is
   missing. Recordings are deleted automatically after the retention period, and recording stops below the
-  free-disk minimum. Known gap: recordings are not encrypted at rest (Phase 12).
+  free-disk minimum.
+- **Encryption at rest (ADR-123).** A finished recording is encrypted with AES-256-GCM in 64 KiB chunks under a key of its own,
+  which is stored in the file wrapped by the master key. Changed, cut, reordered or exchanged files are detected, and such a file is
+  refused with the reason. The encrypted files are in `/var/lib/betazen-recordings` (mode 0700, user `betazen-api`). What this does
+  **not** cover:
+  - **A plain file exists while the call runs**, and until the copy was written, read back and compared (normally seconds after the
+    end; longer while Asterisk or the API is down, the disk is full, or a backup with recordings is running). Asterisk writes the
+    file and cannot encrypt it.
+  - **Deleting a plain file does not erase the medium.** On an SSD, a copy-on-write file system or a provider's virtual disk the old
+    blocks can survive a deletion, and overwriting them would not help. Use full-disk encryption at the provider if this matters to you.
+  - Recordings from before this release stay plain until the owner starts the conversion on the Recordings tab.
+  - The master key is on the same server. Encryption protects a copied file, disk or file backup without the key; it does not protect
+    against someone who controls the running server.
 - **Control surface.** Only the owner session can control calls. ARI listens on loopback only.
 
 ## 8c. Application API, tenants, events (Phase 8, release 0.6.0)
@@ -169,7 +186,7 @@ audit log. Requests that change domains or certificates need a recent MFA step-u
 - **Outbox.** `event_outbox` is insert/find/remove for the service role (events are immutable; remove is only used when an application is deleted). Replays are audited (`webhook.dispatch_replayed`, `webhook.dead_replayed`).
 - **WebSocket.** Authenticated before the upgrade with a bearer token (header or subprotocol, never the URL), scope `events:read`, 5 connections per application and 500 in total, frames over 4 KiB close the connection, the token is re-checked every 30 s (revoke, disable or a scope change closes with 4401), slow consumers are closed (4429). Connect and close are audited.
 - **Owner changes** (tenants, voice accounts, policy, number allocation, auto-apply, secret rotation) need a fresh verification (step-up) except disabling, releasing, ending an overlap and replaying; all are audited with actor `owner`, `application` or `system`.
-- **Known limits.** Request, webhook and stream counters can lose up to 10 s on a crash (call counters are exact). Recordings are still not encrypted at rest (Phase 12). Answer/reject, WebRTC and push (Phase 9) are not implemented, so nothing in this section covers them.
+- **Known limits.** Request, webhook and stream counters can lose up to 10 s on a crash (call counters are exact). Answer/reject, WebRTC and push (Phase 9) are not implemented, so nothing in this section covers them.
 
 ## 8d. WebRTC, TURN, devices and push (Phase 9, release 0.7.0)
 
@@ -182,7 +199,7 @@ Status: IMPLEMENTED; automated tests exist for the pieces listed in [TESTING.md]
 - **Claim integrity.** Every state change is one conditional update, so a claim racing a timeout, a cancel or another claim has exactly one winner. Foreign voice accounts, devices of other applications and revoked devices cannot claim.
 - **Devices and push.** Push tokens are stored in the SecretVault with an HMAC fingerprint for uniqueness; only the last 6 characters are shown. Revocation deletes the token at once. Push payloads carry ids only. FCM service-account JSON and the APNs `.p8` key are stored in the vault per application, set, replaced and removed only with step-up, and are never returned.
 - **Microphone in the panel.** The panel's `Permissions-Policy` allows the microphone for its own origin only; CSP `connect-src` allows `wss://` to its own host. The softphone password is never stored and is cleared on disconnect.
-- **Known limits.** Behind WSS, Asterisk sees 127.0.0.1 for every client (ADR-29). Direct push is untested against the real FCM and APNs services. Recordings are still not encrypted at rest. **Phase 13:** the open `/rtc/ws` and the missing TURN quotas are closed, see §10 (WebSocket tickets, desk-phone ACL, TURN quotas, relay limited to the RTP range in force); behind WSS Asterisk now sees 127.0.0.2.
+- **Known limits.** Behind WSS, Asterisk sees 127.0.0.1 for every client (ADR-29). Direct push is untested against the real FCM and APNs services. **Phase 13:** the open `/rtc/ws` and the missing TURN quotas are closed, see §10 (WebSocket tickets, desk-phone ACL, TURN quotas, relay limited to the RTP range in force); behind WSS Asterisk now sees 127.0.0.2.
 
 ## 8e. IVR, AI calling and translation (Phase 10)
 
@@ -259,7 +276,7 @@ Controls added in release 0.7.x (status IMPLEMENTED; reviewers can use this as a
 9. **Panel.** Every owner mutation is audited (details never contain passphrases, identities or S3 secrets); marked actions need a fresh MFA verification; confirmations are typed phrases rendered inline; BLOCKED states are shown as such and never as success.
 10. The API unit is unchanged (`ProtectSystem=strict`): it only reads the new directories.
 
-Known gaps: recordings are not encrypted at rest; multipart off-site upload is not implemented; network and VPN rollback waits for the Network Planner. **Closed in Phase 13 (see §13):** prompts in backups, off-site hold, backup authenticity (HMAC).
+Known gaps: multipart off-site upload is not implemented; network and VPN rollback waits for the Network Planner. **Closed in Phase 13 (see §13):** prompts in backups, off-site hold, backup authenticity (HMAC).
 
 ## 10. WebSocket tickets and TURN quotas (Phase 13: SEC-21, SEC-22, ADR-59 to ADR-61)
 
@@ -331,7 +348,7 @@ Status: IMPLEMENTED; **TESTED only when a recorded full run passes** (see [TESTI
 | Secret-leak scan | `secret-leak.spec.ts` | Every one-time secret the scenario creates (client secret, token, SIP password, webhook secret, recovery codes, TOTP secret, TURN credential, WS ticket, AI key, push keys, backup passphrase) is absent from every collection, from later responses and from captured logs, in raw, base64 and URL-encoded forms. |
 | Dependency audit | `scripts/security/npm-audit.sh`, `docs/security/npm-audit-exceptions.json` | High or critical production advisories fail unless listed with a reason and an expiry date. **Not run in this phase** (needs registry access); run it at integration and record the result. |
 
-Residual risks that remain after Phase 13: recordings and transcripts are not encrypted at rest; the admin panel is not yet restricted to VPN access (SEC-10); WebAuthn (SEC-05), the SSH hardening workflow (SEC-15) and new-login email alerts (SEC-14) are not built; Origin is not checked on the admin API (CSRF protection is SameSite=Strict plus the token); the WebSocket ticket lockout and the 15-minute ban state are in memory; load limits are targets until measured on the dev server.
+Residual risks that remain after Phase 13 (transcripts are encrypted since ADR-113 and finished recordings since ADR-123; a plain recording exists while the call runs, see §8b): the admin panel is not yet restricted to VPN access (SEC-10); WebAuthn (SEC-05), the SSH hardening workflow (SEC-15) and new-login email alerts (SEC-14) are not built; Origin is not checked on the admin API (CSRF protection is SameSite=Strict plus the token); the WebSocket ticket lockout and the 15-minute ban state are in memory; load limits are targets until measured on the dev server.
 
 Further residual risks (WebSocket SIP): a ticket authorises only the upgrade, not a SIP identity; one WebSocket can then try REGISTER/INVITE digests for any `webrtc=yes` endpoint for up to 3600 s. Asterisk sees these requests from 127.0.0.2, which fail2ban ignores, so failed digests over WSS are not counted. This is bounded today because endpoint passwords are always generated (long, random); owner-chosen SIP passwords for `webrtc=yes` endpoints must not be introduced. nginx writes `error_log` lines with the full request line, so this location sends its error log to `/dev/null` (level crit) and logs limit refusals at `notice`; ticket URLs therefore stay out of `error.log`, at the cost of fewer diagnostics for this one path.
 

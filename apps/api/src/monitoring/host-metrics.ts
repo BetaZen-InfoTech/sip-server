@@ -124,7 +124,7 @@ export interface DiskSample {
 }
 
 /** Candidate mounts (design 4.1). Missing paths are skipped; filesystems seen twice are reported once. */
-export const DISK_MOUNTS = ['/', '/var/spool/asterisk/recording', '/var/lib/betazen-backups', '/var/lib/mongodb'] as const;
+export const DISK_MOUNTS = ['/', '/var/spool/asterisk/recording', '/var/lib/betazen-recordings', '/var/lib/betazen-backups', '/var/lib/mongodb'] as const;
 
 export async function readDisks(mounts: readonly string[] = DISK_MOUNTS, stat: typeof statfs = statfs): Promise<DiskSample[]> {
   const out: DiskSample[] = [];

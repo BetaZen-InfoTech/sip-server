@@ -38,7 +38,7 @@ if (kind === 'jest') {
     for (const spec of suite.specs ?? []) {
       if (spec.ok) continue;
       const run = spec.tests.flatMap((t) => t.results).find((r) => r.error);
-      failures.push(`${spec.file}:${spec.line} ${spec.title}\n${head(run?.error?.message)}`);
+      failures.push(`${spec.file}:${spec.line} ${spec.title}\n${head((run?.errors ?? [run?.error]).map((e) => `${e?.message ?? ''}\n${e?.location ? `at line ${e.location.line}` : ''}`).join('\n'), 24)}`);
     }
     for (const child of suite.suites ?? []) walk(child);
   };

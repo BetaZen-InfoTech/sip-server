@@ -2,6 +2,7 @@ import type { JobDoc, JobService, RequestMeta } from '../jobs/job.service';
 import { JobError } from '../jobs/job.service';
 import { ApiError } from '../http/http-support';
 import type { AuditLog } from '../security/audit-log';
+import type { RecordingEncryptionService } from '../telephony/recording-encryption.service';
 import { adoptKeyring, loadKeyringFile, type MasterKeyring, type SecretVault } from '../security/secret-vault';
 
 /**
@@ -17,6 +18,8 @@ export interface SecretOpsDeps {
   /** The one keyring object every holder shares (adoptKeyring updates it in place). */
   keyring: MasterKeyring;
   keyFile: string;
+  /** ADR-123: the data keys of encrypted recordings are wrapped with the master key as well. */
+  recordings?: Pick<RecordingEncryptionService, 'rewrapAll' | 'staleCount' | 'versionsInUse'> | null;
   now: () => Date;
   log: (l: 'warn' | 'error', m: string) => void;
   /** Test seam: reads the keyring file (default loadKeyringFile). */
@@ -30,6 +33,10 @@ export interface VaultStatus {
   versions: number[];
   /** Secrets that still hold a value under an older key version. */
   staleSecrets: number;
+  /** Encrypted recordings whose data key is still wrapped with an older key version. */
+  staleRecordings: number;
+  /** Versions that must stay in the key file. The oldest always does: stored HMACs and the backup identity derive from it. */
+  neededVersions: number[];
   lastRekey: { at: string; reencrypted: number; remaining: number } | null;
 }
 
@@ -85,7 +92,7 @@ export class SecretOpsService {
    * Adopts the keyring file (never loses a key) and re-encrypts every value under the current version. Safe to repeat and safe to
    * interrupt: the re-encryption is one database transaction, and every key version stays available throughout.
    */
-  async rekey(actorId: string, meta: RequestMeta): Promise<{ reencrypted: number; remaining: number; currentVersion: number }> {
+  async rekey(actorId: string, meta: RequestMeta): Promise<{ reencrypted: number; remaining: number; currentVersion: number; recordings: { rewrapped: number; remaining: number } }> {
     const fresh = await (this.d.readKeyring ?? loadKeyringFile)(this.d.keyFile);
     adoptKeyring(this.d.keyring, fresh);
     let reencrypted = 0;
@@ -98,16 +105,22 @@ export class SecretOpsService {
       throw e;
     }
     const remaining = await this.d.vault.staleCount();
+    // Only the keys inside the recording files are rewritten. A large number continues in the background; until then the old version is needed.
+    const recordings = (await this.d.recordings?.rewrapAll()) ?? { rewrapped: 0, remaining: 0 };
     this.lastRekey = { at: this.d.now().toISOString(), reencrypted, remaining };
-    await this.d.audit.append({ actorType: 'owner', actorId, action: 'config.vault.rekey', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'vault', targetId: 'master_key', details: { currentVersion: this.d.keyring.current, reencrypted, remaining } });
-    return { reencrypted, remaining, currentVersion: this.d.keyring.current };
+    await this.d.audit.append({ actorType: 'owner', actorId, action: 'config.vault.rekey', result: 'success', ip: meta.ip, requestId: meta.requestId, targetType: 'vault', targetId: 'master_key', details: { currentVersion: this.d.keyring.current, reencrypted, remaining, recordingKeysRewrapped: recordings.rewrapped, recordingKeysRemaining: recordings.remaining } });
+    return { reencrypted, remaining, currentVersion: this.d.keyring.current, recordings };
   }
 
   async status(): Promise<VaultStatus> {
+    const versions = [...this.d.keyring.keys.keys()].sort((a, b) => a - b);
+    const needed = new Set([versions[0]!, this.d.keyring.current, ...(await this.d.vault.versionsInUse()), ...((await this.d.recordings?.versionsInUse()) ?? [])]);
     return {
       currentVersion: this.d.keyring.current,
-      versions: [...this.d.keyring.keys.keys()].sort((a, b) => a - b),
+      versions,
       staleSecrets: await this.d.vault.staleCount(),
+      staleRecordings: (await this.d.recordings?.staleCount()) ?? 0,
+      neededVersions: [...needed].sort((a, b) => a - b),
       lastRekey: this.lastRekey,
     };
   }

@@ -177,6 +177,18 @@ Automated tests for release 0.7.x (targeted runs are listed under "Reported targ
 
 Blocked until the owner provides input: SMTP account (alert email), S3-compatible storage (off-site), release signing key and hosting URL, real rate sheets, legal review; network and VPN rollback needs Phase 5.
 
+## Encryption of recordings (SEC-17, ADR-123)
+
+Automated (written, no run recorded yet): `test/telephony/recording-crypto.spec.ts` (file format: tampering, truncation, reordering, swapping, ranges, rotation), `test/telephony/recording-encryption.spec.ts` (a crash at every step, both kinds of file through every reader, errors, conversion, rotation, restore), `test/agent/helper-recordings.spec.ts` (shell functions of backup and restore), and additions to `calls-api`, `restore`, `secret-ops` and `migrator`.
+
+Live checks on the dev server (none has run):
+
+1. After the upgrade `/var/lib/betazen-recordings` is 0700 `betazen-api`, and existing recordings still play.
+2. Record a test call: the row becomes "encrypted" within seconds, the `.wav` is gone from `/var/spool/asterisk/recording`, the `.bzrec` is there, it plays, and the player can seek.
+3. Run the conversion of older recordings, also while a call is live; restart `betazen-api` in the middle: it continues and every recording plays.
+4. Back up with recordings while a call is being recorded; run a drill; restore the recordings scope after deleting one `.bzrec` file by hand: it plays again.
+5. Add a master key version, press Re-encrypt now: older recordings play, and the page shows only the versions that are needed.
+
 ## Phase 11 tests and live checks
 
 Automated (targeted runs are listed under "Reported targeted runs"; no full run is recorded):
@@ -449,9 +461,10 @@ Recorded on the Windows build machine for release 0.8.0 (2026-12-13). The machin
 | 2026-12-13 | Playwright, mobile-safari | 36 passed, 2 skipped, 0 failed (30.2 min) |
 | 2026-12-13 | Full jest suite, run 1 (211 files in 6 chunks, `--maxWorkers=2`) | 1919 passed, 13 skipped, 11 failed. The failures: 3 test-timing faults fixed in the tests (TOTP window, a suite compiled before an edit), 1 real defect fixed (TURN quota burst admitted nobody), 1 source check updated for the new installer restart rule, 1 fixture label the job-log redactor rightly hid (renamed), and 5 ring-handover timeouts under load (run again below) |
 | 2026-12-13 | Suites that failed in run 1, and suites changed after it, run again on their own | All passed: helper-installer-bughunt2 8/8, ring-handover 5/5, runtime-hooks 14/14, fraud-guard 21/21, call-runtime 40/40, admin-api 15/15, webhook-permissions 13/13, ring-runtime 25/25, authz-matrix 12/12, command-center-api and redact 30/30, mikrotik-defaults and routeros-gen 23/23. Earlier tries of some of these failed only on setup timeouts: every test built a new database, which took minutes on a machine at 100% CPU. Tests now reuse migrated databases (`test/support/mongo-db.ts`, checked by `test-store-pool.spec.ts`, 3/3) |
-| (pending) | Playwright after the MikroTik Manager, Hardware and job-stream changes (the five runs above are from before them) | not run |
 | 2026-12-13 | Full jest suite, run 2 (213 files in 6 chunks). **Not a green run**, and source files changed while it ran | 1887 passed, 13 skipped, 7 failed, and 5 files did not run: `meta/calls`, `meta/route-scope`, `call-runtime`, `waapi-status`, `legacy-import` were compiled in the middle of an edit. The 7 failures: `migrator` (its own mongod took over 10 s to start), `ring-runtime` (checked before the loser of a race was refused), `webhook-worker` (30 ms test backoff used up before the check), `email-otp` (MongoDB's TTL monitor deleted the token of a test on a fixed clock; now off in the shared test database), `devices` (14 requests outlasted the one-minute limit window), `update` and `ivr-nodes-live` (8 s and 4 s test limits; that load alone was the cause is not proven). All seven tests are changed; the re-run of all 12 files is pending |
-| (pending) | Refused WhatsApp calls now reach the application as `call.failed` (`meta/calls`, `meta/fraud-seam`, new cases). Open-stream count of job events: no test reproduces the failure, the fix is from reading the code | typecheck clean, tests not run yet |
+| 2026-12-13 | GitHub Actions (Ubuntu 24.04) on commit `e8467da`: full jest suite in four shards. **Not a green run** | 1969 passed, 2 skipped, 1 failed. The failure (`ops/release-pipeline`) was a real security defect that shows only on Linux: an archive with a link near its start and thousands of entries after it passed the archive check. Fixed in 0.8.1. This run includes the new `call.failed` cases (`meta/calls`, `meta/fraud-seam`) and every file that failed or did not compile in run 2. Open-stream count of job events: no test reproduces that failure, the fix is from reading the code |
+| 2026-12-13 | GitHub Actions on commit `e8467da`: Playwright on chromium, firefox, webkit, mobile-chrome and mobile-safari | each browser: 32 passed, 5 skipped, 1 failed (the Hardware page MikroTik test, the same on all five: the Device selector had no exact accessible name). Changed in 0.8.1, run again by the next push |
+| (pending) | 0.8.1: attended transfer, park and recording encryption (`call-attended-park`, `call-event-router-call03`, `calls-attended-park-api`, `recording-crypto`, `recording-encryption`, `helper-recordings`) | typecheck clean; the first complete run of these files is the GitHub Actions run of the 0.8.1 commit |
 | (pending) | Full jest suite, three consecutive green runs (TST-05) | 0 of 3 |
 | (pending) | Live checks on the dev server (sections 3 and the phase live checks) | not run |
-| (pending) | Helper tests that need `jq` and `flock` (Linux only) | not run |
+| 2026-12-13 | Helper tests that need `jq` and `flock` (Linux only) | run by GitHub Actions since `e8467da` (part of the jest run above) |

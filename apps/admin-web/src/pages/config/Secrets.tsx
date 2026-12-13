@@ -68,6 +68,10 @@ export function Secrets() {
                 <dd>{v.currentVersion} <span className="text-xs text-slate-500">(versions on the server: {v.versions.join(', ')})</span></dd>
                 <dt className="font-medium">Secrets under an older version</dt>
                 <dd>{v.staleSecrets === 0 ? <Badge tone="green">none</Badge> : <><Badge tone="amber">{v.staleSecrets}</Badge> <span className="text-xs text-slate-500">run Re-encrypt</span></>}</dd>
+                <dt className="font-medium">Recordings under an older version</dt>
+                <dd>{v.staleRecordings === 0 ? <Badge tone="green">none</Badge> : <><Badge tone="amber">{v.staleRecordings}</Badge> <span className="text-xs text-slate-500">their keys are re-encrypted in the background, or now with Re-encrypt</span></>}</dd>
+                <dt className="font-medium">Versions still needed</dt>
+                <dd>{v.neededVersions.join(', ')} <span className="text-xs text-slate-500">(never remove a version from the key file: older backups need it as well)</span></dd>
                 {v.lastRekey && (<><dt className="font-medium">Last re-encryption</dt><dd>{formatTime(v.lastRekey.at)}: {v.lastRekey.reencrypted} re-encrypted, {v.lastRekey.remaining} remaining</dd></>)}
               </dl>
               <div className="mt-3 flex flex-wrap gap-2">

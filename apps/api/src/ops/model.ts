@@ -74,7 +74,7 @@ export interface BackupMeta {
   release: string | null;
   migrations: string[];
   db?: { name: string; mode: string; collections: Record<string, number> };
-  components: { name: 'database' | 'config' | 'asterisk' | 'prompts' | 'recordings'; bytes?: number | null; files?: number | null }[];
+  components: { name: 'database' | 'config' | 'asterisk' | 'prompts' | 'recordings'; bytes?: number | null; files?: number | null; /** recordings: how many of the files are encrypted (absent on older backups) */ encrypted?: number | null }[];
   recipients: { type: 'server' | 'owner_passphrase' | 'owner_key'; fingerprint: string; keyVersion?: string | null }[];
   encryption: string;
   bytes: number;

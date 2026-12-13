@@ -40,6 +40,20 @@ describe('migrator (DB-01)', () => {
     await expect(store.col('call_sessions').insertOne({ ...a, _id: '22222222-2222-4222-8222-222222222222' } as never)).rejects.toMatchObject({ code: 11000 });
   });
 
+  it('0017_recording_encryption: leaves earlier recordings alone, checks the new member, runs twice', async () => {
+    await migrate(store);
+    const name = (n: number) => `bz-11111111-1111-4111-8111-11111111111${n}-1`;
+    const old = { _id: 'old', session_id: 's', name: name(1), format: 'wav', state: 'completed', started_by: 'owner', consent: {}, started_at: new Date() };
+    await store.col('recordings').insertOne(old as never);
+    await store.db.collection('schema_migrations').deleteOne({ _id: '0017_recording_encryption' as never });
+    expect((await migrate(store)).applied).toEqual(['0017_recording_encryption']);
+    expect(await store.col('recordings').findOne({ _id: 'old' as never })).toEqual(old);
+    const enc = { state: 'pending', key_version: null, file_bytes: null, plain_removed: false, encrypted_at: null, attempts: 0, next_attempt_at: null, error: null };
+    await store.col('recordings').updateOne({ _id: 'old' as never }, { $set: { enc } });
+    await expect(store.col('recordings').insertOne({ ...old, _id: 'bad', name: name(2), enc: { ...enc, state: 'done' } } as never)).rejects.toThrow(/validation/i);
+    expect(Object.keys(await store.col('recordings').indexInformation())).toContain('encryption_work');
+  });
+
   it('0007_webrtc_ring: seeds the rtc settings once (never over the owner), enforces token and installation uniqueness, runs twice', async () => {
     await migrate(store);
     expect(await store.col('server_settings').findOne({ _id: 'rtc.settings' as never })).toMatchObject({ value: { enabled: true, credentialTtlSeconds: 14400, forceRelay: false } });

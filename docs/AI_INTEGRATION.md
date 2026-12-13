@@ -102,7 +102,7 @@ Not built: Gemini Live, Azure OpenAI, Google Cloud speech to text and text to sp
 | Bizenly and WAapi API contracts | business tools for agents (Phase 11) |
 | A voice account in push-ring (claim) mode on a real phone | handover and IVR transfer create a ring offer through the ring service (AI-07, ADR-112); the live push is BLOCKED on the owner's push credentials |
 
-**Not built**: Gemini Live, Azure speech and realtime, Google streaming speech recognition, the speech input, WhatsApp and SMS IVR nodes, encryption of recordings at rest, a key version for the transcript key (rotating the master key does not re-key transcripts yet), the business tools for Bizenly and WAapi. Built since this section was written: the other IVR nodes (AI-01), Azure OpenAI and Google Cloud speech adapters (AI-04), track recordings (AI-06) and transcript encryption (AI-08), see the WP5b section below.
+**Not built**: Gemini Live, Azure speech and realtime, Google streaming speech recognition, the speech input, WhatsApp and SMS IVR nodes, a key version for the transcript key (rotating the master key does not re-key transcripts yet), the business tools for Bizenly and WAapi. Built since this section was written: the other IVR nodes (AI-01), Azure OpenAI and Google Cloud speech adapters (AI-04), track recordings (AI-06) and transcript encryption (AI-08), see the WP5b section below.
 
 ## 10. Live checks (not run yet)
 

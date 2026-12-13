@@ -89,7 +89,7 @@ export interface Phase15Module {
   stop(): Promise<void>;
 }
 
-export const RELEASE_VERSION = '0.8.0';
+export const RELEASE_VERSION = '0.8.1';
 
 async function timedatectlNtp(): Promise<boolean | null> {
   try {
@@ -141,7 +141,7 @@ export function createPhase15(d: Phase15Deps): Phase15Module {
   });
 
   const config = new ConfigCenterService({ store: d.store, audit: d.audit, jobs: d.jobs, sip: d.sip, ops: d.ops, rtc: d.rtc, calls: d.calls, opsDir, now: d.now, log: (l, m) => d.log(l, m) });
-  const secretOps = new SecretOpsService({ audit: d.audit, jobs: d.jobs, vault: d.vault, keyring: d.keyring, keyFile: d.config.BETAZEN_MASTER_KEY_FILE, reloadCallCredentials: () => d.calls.reloadCredentials(), now: d.now, log: (l, m) => d.log(l, m) });
+  const secretOps = new SecretOpsService({ audit: d.audit, jobs: d.jobs, vault: d.vault, keyring: d.keyring, keyFile: d.config.BETAZEN_MASTER_KEY_FILE, reloadCallCredentials: () => d.calls.reloadCredentials(), recordings: d.recordings.encryption, now: d.now, log: (l, m) => d.log(l, m) });
 
   const diagnostics = new DiagnosticsService({
     appConfig: d.config,

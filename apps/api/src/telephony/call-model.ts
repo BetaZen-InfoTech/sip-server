@@ -17,7 +17,7 @@ export const RECORDING_PROMPT_SOUND = 'custom/bz-recording-notice';
 // ---------------------------------------------------------------------------- API types
 
 export type CallState = 'created' | 'routing' | 'ringing' | 'answered' | 'active' | 'held' | 'transferring' | 'conference' | 'completed' | 'failed' | 'canceled';
-export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out' | 'fraud_blocked' | 'spend_cap' | 'app_disabled';
+export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out' | 'fraud_blocked' | 'spend_cap' | 'app_disabled' | 'park_timeout';
 export interface CallLegView {
   id: string;
   role: 'caller' | 'callee' | 'participant' | 'transfer_target';
@@ -61,6 +61,29 @@ export interface CallSessionView {
   tenantId: string | null;
   /** Phase 10: who runs the call right now (a person, the IVR, an AI agent or the translator). */
   mode: VoiceMode;
+  /** CALL-03: an attended transfer in progress (the other party is on hold while the agent talks to the target), else null. */
+  consultation: ConsultationView | null;
+  /** CALL-03: set while the call is parked (the party waits on hold music for someone to retrieve it), else null. */
+  park: ParkView | null;
+}
+export interface ConsultationView {
+  agentLegId: string;
+  heldLegId: string;
+  targetLegId: string;
+  targetEndpoint: string | null;
+  targetAnswered: boolean;
+  startedAt: string;
+}
+export interface ParkView {
+  heldLegId: string;
+  parkerEndpoint: string;
+  parkedAt: string;
+  expiresAt: string;
+  /** A leg that is ringing to take the call: a person retrieving it, or the parker being rung back after the timeout. */
+  retrieving: { legId: string; kind: 'retrieve' | 'ringback' } | null;
+}
+export interface ParkedCallsResponse {
+  parked: CallSessionView[];
 }
 export interface CallEventView {
   seq: number;
@@ -120,6 +143,32 @@ export interface RecordingView {
   deletedAt: string | null;
   /** AI-06: set on the separate original and translated audio tracks of a translated call. */
   track?: { role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null };
+  /** Encryption of the stored file (ADR-123); null while recording, after deletion, and when nothing was stored. */
+  encryption: { state: 'plain' | RecordingEncState; plainCopy: boolean; error: string | null } | null;
+}
+/** `pending`: waiting to be encrypted, the plain file is the recording. `missing`: neither an encrypted nor a plain file could be read. */
+export type RecordingEncState = 'pending' | 'encrypted' | 'missing';
+/** GET /recordings/encryption (ADR-123). Counts are finished recordings that are not deleted. */
+export interface RecordingEncryptionView {
+  available: boolean;
+  problem: string | null;
+  /** Plain recordings from before encryption: only the conversion touches them. */
+  plain: number;
+  pending: number;
+  encrypted: number;
+  missing: number;
+  /** Encrypted, but the plain file has not been removed yet. */
+  plainCopies: number;
+  /** A backup with recordings is running: plain files are kept until it ends. */
+  heldByBackup: boolean;
+  errors: { id: string; startedAt: string; error: string }[];
+  errorCount: number;
+  conversion: { state: 'running' | 'paused' | 'done'; total: number; startedAt: string; finishedAt: string | null; problem: string | null } | null;
+  /** Master-key versions the stored files are wrapped with. */
+  keyVersions: number[];
+  currentKeyVersion: number;
+  /** Encrypted files without a recording row (for example restored without their database). Never deleted automatically. */
+  orphanFiles: number;
 }
 export interface CdrView {
   id: string;
@@ -258,9 +307,39 @@ export interface CallSessionDoc extends OwnedSessionFields, VoiceSessionFields {
   hangup_text: string | null;
   version: number;
   node_id: string;
+  /** CALL-03: attended transfer in progress. Absent or null when there is none. */
+  consult?: ConsultDoc | null;
+  /** CALL-03: the call is parked. Absent or null when it is not. */
+  park?: ParkDoc | null;
   /** Phase 11: calls over an official WhatsApp (Meta) connection. Absent for ordinary calls. */
   channel?: 'whatsapp' | null;
   wa?: WaCallInfo | null;
+}
+
+export interface ConsultDoc {
+  /** The transferring agent: stays on the call until the transfer is completed, then leaves. */
+  agent_leg: string;
+  /** The other party, on hold music while the agent talks to the target. */
+  held_leg: string;
+  target_leg: string;
+  target_endpoint: string | null;
+  answered: boolean;
+  started_at: Date;
+}
+
+export interface ParkDoc {
+  /** The leg that parked the call (gone from the call once parked). Its role goes to whoever retrieves it. */
+  parker_leg: string;
+  parker_role: 'caller' | 'callee';
+  /** PJSIP username of the parking phone: it is rung back when the park times out. */
+  parker_endpoint: string;
+  held_leg: string;
+  parked_at: Date;
+  expires_at: Date;
+  /** A leg that is ringing to take the call (a retrieval, or the ring-back of the parker). */
+  pending_leg: string | null;
+  pending_kind: 'retrieve' | 'ringback' | null;
+  ringback_tried: boolean;
 }
 
 export interface CallEventDoc {
@@ -296,6 +375,21 @@ export interface RecordingDoc {
   voicemail?: { flow_id: string; node: string };
   /** AI-06: one audio track of a translated call (a channel recorded on its own, never the mixed bridge). */
   track?: RecordingTrack;
+  /** ADR-123: encryption of the stored file. Absent on recordings made before 0.8.1 that were not converted: they are plain. */
+  enc?: RecordingEncDoc | null;
+}
+
+/** The wrapped data key is in the file itself, so this is bookkeeping: losing it never makes a recording unreadable. */
+export interface RecordingEncDoc {
+  state: RecordingEncState;
+  key_version: number | null;
+  file_bytes: number | null;
+  /** False while a plain copy may still be in Asterisk's spool. */
+  plain_removed: boolean;
+  encrypted_at: Date | null;
+  attempts: number;
+  next_attempt_at: Date | null;
+  error: string | null;
 }
 
 export interface RecordingTrack {
@@ -342,6 +436,7 @@ export const SETTING_ARI_STARTUP = 'calls.ari_startup_time';
 export const SETTING_OUTBOUND_BLOCKED = 'calls.outbound_blocked';
 export const SETTING_LIMITS = 'calls.limits';
 export const SETTING_RECORDING_POLICY = 'recording.policy';
+export const SETTING_RECORDING_CONVERSION = 'recording.encryption';
 export const SETTING_CDR_CURSOR = 'cdr.cursor';
 
 export const DEFAULT_LIMITS = { cpsPerTrunk: 5, maxActiveCalls: 100 } as const;
@@ -389,6 +484,14 @@ export const HangupInput = z
   .strict();
 export const DtmfInput = z.object({ digits: z.string().regex(/^[0-9*#A-D]{1,32}$/, 'digits 0-9 * # A-D, at most 32') }).strict();
 export const TransferInput = z.object({ legId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/), targetEndpointId: uuid }).strict();
+/** Attended transfer: `legId` is the transferring agent's leg (it leaves the call when the transfer completes). */
+export const AttendedTransferInput = z.object({ legId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/), targetEndpointId: uuid }).strict();
+export const PARK_MIN_SECONDS = 30;
+export const PARK_MAX_SECONDS = 3600;
+export const PARK_DEFAULT_SECONDS = 180;
+/** Park: `legId` is the parking agent's leg (it leaves the call); the other party waits on hold music. */
+export const ParkInput = z.object({ legId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/), timeoutSeconds: z.number().int().min(1).max(PARK_MAX_SECONDS).optional() }).strict();
+export const RetrieveInput = z.object({ targetEndpointId: uuid }).strict();
 export const MergeInput = z.object({ otherSessionId: uuid }).strict();
 export const ParticipantInput = z.object({ endpointId: uuid }).strict();
 
@@ -404,6 +507,7 @@ export const HistoryQuery = z
     q: z.string().trim().max(64).optional(),
   })
   .strict();
+export const RecordingConversionInput = z.object({ action: z.enum(['start', 'pause']) }).strict();
 export const RecordingsQuery = z.object({ cursor: z.string().max(200).optional(), limit, sessionId: uuid.optional() }).strict();
 export const CdrQuery = z
   .object({
@@ -465,11 +569,30 @@ export function sessionView(s: CallSessionDoc, recording: { id: string; state: '
     applicationId: s.app_id ?? null,
     tenantId: s.tenant_id ?? null,
     mode: s.mode ?? 'human',
+    consultation: s.consult
+      ? { agentLegId: s.consult.agent_leg, heldLegId: s.consult.held_leg, targetLegId: s.consult.target_leg, targetEndpoint: s.consult.target_endpoint, targetAnswered: s.consult.answered, startedAt: s.consult.started_at.toISOString() }
+      : null,
+    park: s.park
+      ? {
+          heldLegId: s.park.held_leg,
+          parkerEndpoint: s.park.parker_endpoint,
+          parkedAt: s.park.parked_at.toISOString(),
+          expiresAt: s.park.expires_at.toISOString(),
+          retrieving: s.park.pending_leg && s.park.pending_kind ? { legId: s.park.pending_leg, kind: s.park.pending_kind } : null,
+        }
+      : null,
   };
 }
 
 export function eventView(e: CallEventDoc): CallEventView {
   return { seq: e.seq, at: e.at.toISOString(), type: e.type, legId: e.leg_id, data: e.data };
+}
+
+function encryptionView(r: RecordingDoc): RecordingView['encryption'] {
+  if (r.state !== 'completed' && r.state !== 'failed') return null;
+  // A failed recording usually stored nothing: "missing" would read like a loss.
+  if (r.state === 'failed' && (!r.enc || r.enc.state === 'missing')) return null;
+  return r.enc ? { state: r.enc.state, plainCopy: !r.enc.plain_removed, error: r.enc.error } : { state: 'plain', plainCopy: true, error: null };
 }
 
 export function recordingView(r: RecordingDoc): RecordingView {
@@ -489,6 +612,7 @@ export function recordingView(r: RecordingDoc): RecordingView {
     error: r.error,
     deletedAt: iso(r.deleted_at),
     ...(r.track ? { track: { role: r.track.role, party: r.track.party, lang: r.track.lang } } : {}),
+    encryption: encryptionView(r),
   };
 }
 
@@ -567,6 +691,7 @@ export type CallErrorCode =
   | 'conflict' // 409
   | 'outbound_blocked' // 409
   | 'recording_disabled' // 409
+  | 'recording_unreadable' // 409: the stored file is damaged, or encrypted with a master key this server does not have
   | 'mode_conflict' // 409 (Phase 10: the call is run by an IVR, an AI agent or the translator)
   | 'media_unavailable' // 503 (Phase 10)
   | 'fraud_blocked' // 403 (Phase 13: destination class, CPS or concurrency refused by fraud protection)
@@ -594,6 +719,7 @@ export const CALL_ERROR_STATUS: Record<CallErrorCode, number> = {
   conflict: 409,
   outbound_blocked: 409,
   recording_disabled: 409,
+  recording_unreadable: 409,
   mode_conflict: 409,
   media_unavailable: 503,
   fraud_blocked: 403,

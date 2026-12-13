@@ -81,7 +81,7 @@ export function createAiModule(deps: AiModuleDeps): AiModuleImpl {
   agents.useDisclosure(disclosure);
   // The worker reports every provider stage outcome; the shared breaker (ADR-65) decides at the next session start.
   media.setProviderHandler((m) => (m.ok ? providers.noteSuccess(m.providerId, m.capability) : providers.noteFailure(m.providerId, m.capability)));
-  const jobs = new AiJobsService(store, settings, providers, transcripts, runtime, now, log, deps.options?.jobs?.pollMs);
+  const jobs = new AiJobsService(store, settings, providers, transcripts, runtime, now, log, deps.options?.jobs?.pollMs, deps.recordings?.openStored ? (rec) => deps.recordings!.openStored!(rec) : undefined);
   const modeDeps = { store, audit, now, settings, providers, agents, disclosure, usage, policies, transcripts, media, recordings: deps.recordings, voiceHost: deps.voiceHost, prompts: deps.prompts, runtime, testing, log };
   const aiAgent = new AiAgentMode(modeDeps);
   const translation = new TranslationMode(modeDeps);

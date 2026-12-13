@@ -246,7 +246,7 @@ export class OffsiteService {
       finishedAt: (r.finished_at ?? r.started_at).toISOString(),
       release: r.release,
       migrations: r.migrations,
-      components: r.components.map((c) => ({ name: c.name, bytes: c.bytes, files: c.files })),
+      components: r.components.map((c) => ({ name: c.name, bytes: c.bytes, files: c.files, ...(typeof c.detail?.encrypted === 'number' ? { encrypted: c.detail.encrypted } : {}) })),
       recipients: r.recipients.map((x) => ({ type: x.type, fingerprint: x.fingerprint, keyVersion: x.key_version })),
       encryption: 'age-x25519',
       bytes: r.bytes ?? 0,

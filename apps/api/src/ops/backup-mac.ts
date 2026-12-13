@@ -38,7 +38,7 @@ export function backupMacInput(meta: BackupMeta): string {
       release: meta.release ?? null,
       migrations: meta.migrations ?? [],
       includeRecordings: meta.includeRecordings ?? null,
-      components: (meta.components ?? []).map((c) => ({ name: c.name, files: c.files ?? null })),
+      components: (meta.components ?? []).map((c) => ({ name: c.name, files: c.files ?? null, ...(typeof c.encrypted === 'number' ? { encrypted: c.encrypted } : {}) })),
     })
   );
 }

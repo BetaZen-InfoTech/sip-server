@@ -100,7 +100,8 @@ fetch "$BASE/$VERSION/$afile" "$WORK/$afile" "$abytes"
 tar --force-local -tzf "$WORK/$afile" > "$WORK/list.txt" || die "the archive cannot be read"
 if grep -qv "^betazen-sip-$VERSION/" "$WORK/list.txt" || grep -q '\.\.' "$WORK/list.txt"; then die "the archive has paths outside betazen-sip-$VERSION/"; fi
 tar --force-local -tvzf "$WORK/$afile" > "$WORK/listv.txt" || die "the archive cannot be read"
-if cut -c1 "$WORK/listv.txt" | grep -qv '[-d]'; then die "the archive contains links or special files: refused"; fi
+# Read the file directly: in a pipe, grep -q stops at the first hit, the writer dies of SIGPIPE, and pipefail turns the hit into a miss.
+if grep -qv '^[-d]' "$WORK/listv.txt"; then die "the archive contains links or special files: refused"; fi
 echo "      size and SHA-256 match the signed manifest"
 
 echo "[4/5] extract"

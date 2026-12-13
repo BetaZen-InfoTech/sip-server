@@ -22,7 +22,7 @@ export const UNINSTALL_REMOVED = [
 export const UNINSTALL_KEPT = [
   'MongoDB data (a local mongod is stopped and disabled, the data stays; a remote database is never touched)',
   '/etc/betazen-sip (master key and env files: needed to read data and backups)',
-  '/var/lib/betazen-sip, /var/lib/betazen-backups, /var/lib/betazen-ops, recordings, CDR files, prompts and logs',
+  '/var/lib/betazen-sip, /var/lib/betazen-backups, /var/lib/betazen-ops, recordings (/var/spool/asterisk/recording and /var/lib/betazen-recordings), CDR files, prompts and logs',
   'The SSH hardening drop-in (removing it could silently re-enable password login)',
   'Firewall rules (ufw), the fail2ban jail, coturn and Asterisk configuration, other nginx snippets, the agent sudoers entry and the betazen-sip console command: remove these by hand if you want them gone (Asterisk, coturn and nginx services are not stopped)',
   'WireGuard configuration and system packages',

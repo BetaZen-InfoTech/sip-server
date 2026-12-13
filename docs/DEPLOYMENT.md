@@ -108,7 +108,7 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 
 The real upgrade, stage by stage, with what each one changes and what you must do afterwards, is [INSTALLATION.md](INSTALLATION.md) section 15. In short:
 
-- Back up, then upgrade through the Update Center (signed release) or `install.sh --upgrade` on the console. Migrations **0010 to 0016** run in order; none drops or rewrites owner data.
+- Back up, then upgrade through the Update Center (signed release) or `install.sh --upgrade` on the console. Migrations **0010 to 0016** run in order (release 0.8.1 adds **0017**, recording encryption); none drops or rewrites owner data.
 - Always-stages that are new since 0.7.0: `s147_meta_tls`, `s152_sip_guard`, `s155_network`, `s155_setup_ops`, `s155_hardening` (and `s150_ops` gains a backup hold directory). No new public port.
 - Behaviour that starts **off or in monitor mode** so nothing existing breaks: WebSocket ticket (monitor, 7 days), the fail2ban SIP jail (disabled), loose endpoint limits, AI disclosure templates not required for existing application agents.
 - **Rollback.** After migration 0011 (and later) a code-only rollback is refused; use "code and restore" (data created after the upgrade is lost, it stays in the pre-restore snapshot).

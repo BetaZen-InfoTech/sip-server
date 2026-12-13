@@ -408,7 +408,7 @@ export interface SipConfigPreview {
 // ------------------------------------------------------------------ call runtime, recordings, CDR (Phase 7)
 
 export type CallState = 'created' | 'routing' | 'ringing' | 'answered' | 'active' | 'held' | 'transferring' | 'conference' | 'completed' | 'failed' | 'canceled';
-export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out' | 'fraud_blocked' | 'spend_cap' | 'app_disabled';
+export type EndReason = 'normal' | 'busy' | 'no_answer' | 'congestion' | 'rejected' | 'canceled' | 'failed' | 'runtime_lost' | 'asterisk_restart' | 'kill_switch' | 'cps_limit' | 'capacity' | 'opt_out' | 'fraud_blocked' | 'spend_cap' | 'app_disabled' | 'park_timeout';
 export interface CallLegView {
   id: string;
   role: 'caller' | 'callee' | 'participant' | 'transfer_target';
@@ -452,6 +452,25 @@ export interface CallSessionView {
   tenantId?: string | null;
   /** Phase 10: who controls the call. Absent on older servers (treated as 'human'). */
   mode?: 'human' | 'ivr' | 'ai_agent' | 'translation';
+  /** CALL-03: an attended transfer in progress (the other party is on hold). Absent on older servers. */
+  consultation?: ConsultationView | null;
+  /** CALL-03: the call is parked (the other party waits on hold music). Absent on older servers. */
+  park?: ParkView | null;
+}
+export interface ConsultationView {
+  agentLegId: string;
+  heldLegId: string;
+  targetLegId: string;
+  targetEndpoint: string | null;
+  targetAnswered: boolean;
+  startedAt: string;
+}
+export interface ParkView {
+  heldLegId: string;
+  parkerEndpoint: string;
+  parkedAt: string;
+  expiresAt: string;
+  retrieving: { legId: string; kind: 'retrieve' | 'ringback' } | null;
 }
 export interface CallEventView {
   seq: number;
@@ -510,6 +529,25 @@ export interface RecordingView {
   deletedAt: string | null;
   /** Set on the separate original and translated audio tracks of a translated call. */
   track?: { role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null };
+  /** How the file is stored; null while recording, after deletion, and when nothing was stored. */
+  encryption: { state: 'plain' | 'pending' | 'encrypted' | 'missing'; plainCopy: boolean; error: string | null } | null;
+}
+/** GET /recordings/encryption. Counts are finished recordings that are not deleted. */
+export interface RecordingEncryptionView {
+  available: boolean;
+  problem: string | null;
+  plain: number;
+  pending: number;
+  encrypted: number;
+  missing: number;
+  plainCopies: number;
+  heldByBackup: boolean;
+  errors: { id: string; startedAt: string; error: string }[];
+  errorCount: number;
+  conversion: { state: 'running' | 'paused' | 'done'; total: number; startedAt: string; finishedAt: string | null; problem: string | null } | null;
+  keyVersions: number[];
+  currentKeyVersion: number;
+  orphanFiles: number;
 }
 export interface CdrView {
   id: string;

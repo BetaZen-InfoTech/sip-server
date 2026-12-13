@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentClient } from '../../src/agent/agent-client';
-import { SecretOpsService } from '../../src/config-center/secret-ops.service';
+import { SecretOpsService, type SecretOpsDeps } from '../../src/config-center/secret-ops.service';
 import { JobService, type JobDoc } from '../../src/jobs/job.service';
 import { AuditLog } from '../../src/security/audit-log';
 import { SecretVault, SecretVaultError, adoptKeyring, parseKeyring, type MasterKeyring, type SecretDoc } from '../../src/security/secret-vault';
@@ -73,7 +73,7 @@ describe('SecretOpsService: vault.key_add (re-encryption never makes data unread
     throw new Error('job did not finish');
   };
 
-  const build = (agent: AgentClient, opts: { readKeyring?: (p: string) => Promise<MasterKeyring> } = {}) => {
+  const build = (agent: AgentClient, opts: Partial<Pick<SecretOpsDeps, 'readKeyring' | 'recordings'>> = {}) => {
     const jobs = new JobService(db, audit, agent, () => new Date());
     const ops = new SecretOpsService({ audit, jobs, vault, keyring, keyFile, now: () => new Date(), log: () => undefined, ...opts });
     return { jobs, ops };
@@ -113,6 +113,24 @@ describe('SecretOpsService: vault.key_add (re-encryption never makes data unread
     expect(rows.map((r) => r.action).sort()).toEqual(['config.vault.key_add_requested', 'config.vault.rekey']);
     // no key material in the audit entries
     expect(JSON.stringify(rows)).not.toMatch(/[A-Za-z0-9+/]{43}=/);
+  });
+
+  it('re-wraps the recording keys as well, and names the versions that are still needed', async () => {
+    let stale = 5;
+    const recordings = {
+      rewrapAll: async () => ((stale = 2), { rewrapped: 3, remaining: 2 }),
+      staleCount: async () => stale,
+      versionsInUse: async () => (stale ? [2, 3] : [3]),
+    };
+    const { jobs, ops } = build(helper(), { recordings });
+    await wait(jobs, (await ops.addKey('owner-1', {}))._id);
+    await wait(jobs, (await ops.addKey('owner-1', {}))._id);
+    expect(await ops.rekey('owner-1', {})).toMatchObject({ currentVersion: 3, recordings: { rewrapped: 3, remaining: 2 } });
+    // 1: HMACs and the backup identity derive from the oldest; 2: recordings not done yet; 3: the current one.
+    expect(await ops.status()).toMatchObject({ staleSecrets: 0, staleRecordings: 2, neededVersions: [1, 2, 3] });
+    stale = 0;
+    expect((await ops.status()).neededVersions).toEqual([1, 3]);
+    expect([...keyring.keys.keys()]).toEqual([1, 2, 3]);
   });
 
   it('a failing helper changes nothing: the keyring file and memory keep the old version and all data is readable', async () => {

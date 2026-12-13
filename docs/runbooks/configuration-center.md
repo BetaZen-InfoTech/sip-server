@@ -35,9 +35,9 @@ Where it runs: automatic, done by the server through the privileged helper. Ever
 | Rotate ARI | A new password is generated on the server, written to the ARI file and the runtime settings, ARI is reloaded and the new password is tested. On any failure the old password is put back. | Nothing for calls in progress. The call runtime signs in again with the new password. The ARI file shows as accepted in drift. |
 | Rotate TURN | A new shared secret is generated, written to the runtime settings and the coturn configuration, coturn is restarted and checked. | WebRTC credentials issued before now stop working at their next refresh; a call being set up at that moment may retry. |
 | Add a new key version | A new master key is appended to the key file (old keys stay), made current, and every stored credential is re-encrypted under it. | Nothing. Make a new backup afterwards: a backup holds the key file as it was at backup time. |
-| Re-encrypt now | Repeats the re-encryption (also after an interruption). Safe to run at any time. | The count of secrets still under an older key goes to zero. |
+| Re-encrypt now | Repeats the re-encryption (also after an interruption), and re-wraps the keys of encrypted recordings; a large number continues in the background. Safe to run at any time. | The counts of secrets and recordings still under an older key go to zero. |
 
-If adding a key is interrupted (API restart, power loss) nothing becomes unreadable: all key versions stay in the key file. Press **Re-encrypt now** to finish. Secret values are never shown, in the panel, job logs or the audit log.
+If adding a key is interrupted (API restart, power loss) nothing becomes unreadable: all key versions stay in the key file. Never remove a version from that file by hand: the page lists the versions that are still needed, and older backups need theirs as well. Press **Re-encrypt now** to finish. Secret values are never shown, in the panel, job logs or the audit log.
 
 ## Expected result
 

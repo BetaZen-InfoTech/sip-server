@@ -2,6 +2,29 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.8.1] - 2026-12-14
+
+Attended transfer, call park and encryption of recordings at rest, with one installer security fix.
+
+### Read this before upgrading
+- **Recordings.** Recordings that finish after the upgrade are encrypted, and their plain files are removed once the encrypted copy was checked. Existing recordings stay as they are and stay playable; start the conversion on the Recordings tab when you want them encrypted. The conversion needs free disk space for the largest single recording. From now on recordings can only be read with the master key file: keep a backup of this server (every backup contains it) and your owner passphrase.
+- **No way back by code alone.** Migration `0017` cannot be undone. The Update Center makes a backup before it upgrades. If you run `install.sh` by hand, make a backup first: restoring it is the only way back to 0.8.0.
+
+### Added
+- **Attended transfer and call park (CALL-03).** The other party goes on hold while the agent talks to the target; the owner then completes or cancels. A busy, unanswered or hung-up target, an agent or party hanging up, a double complete, complete racing cancel and an API restart in the middle are all handled; it stays one session with one set of final events and no extra channel counted. A call can be parked on hold music and retrieved to an internal endpoint; when the time runs out the parking phone is rung back, and otherwise the call ends with the reason `park_timeout`. New admin API routes (`transfer/attended`, `transfer/complete`, `transfer/cancel`, `park`, `retrieve`, `GET /calls/parked`), panel controls in Calls, Live, and webhook events `call.consult_started`, `call.transfer_failed`, `call.parked`, `call.park_retrieved`, `call.park_timeout`. A failed blind transfer now also reaches applications as `call.transfer_failed`. No migration.
+- **Encryption of recordings at rest (SEC-17, ADR-123).**
+  - A finished recording (also voicemail and the tracks of translated calls) is encrypted with a key of its own, wrapped by the master key. Playback, download, transcription, retention, erasure, backup and restore work with encrypted and plain recordings.
+  - The Recordings tab shows how each recording is stored, what is waiting, and problems, and has a background conversion for older recordings (start, pause, progress; slower while calls are live).
+  - Playback supports seeking (HTTP Range). A playback link that was used stays valid for the length of the recording.
+  - "Re-encrypt now" also re-wraps the recording keys. The Secrets page lists the master-key versions that are still needed.
+  - A plain file still exists while the call runs, and deleting a file does not erase an SSD.
+  - Migration `0017`.
+
+### Fixed
+- **Security: release archive check.** `bootstrap.sh` and the update helper refuse an archive that holds links or files outside its own folder. On Linux, an archive with such an entry near the start and thousands of entries after it could pass this check, because the checking command was ended early. The signature and sha256 checks were not affected.
+- A backup with recordings no longer fails because a recording was still being written, or was deleted by the retention rule, while the archive was made.
+- The device selector on the Hardware page's MikroTik tab has a proper name for screen readers.
+
 ## [0.8.0] - 2026-12-13
 
 Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cutting bug hunts.

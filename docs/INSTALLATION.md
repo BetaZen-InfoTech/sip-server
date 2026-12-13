@@ -1,6 +1,6 @@
 # Installation
 
-> **Installer** (`INSTALLER_VERSION` 0.8.0 in the file).
+> **Installer** (`INSTALLER_VERSION` 0.8.1 in the file).
 > It installs the infrastructure layer plus the controller application: Node.js runtime, MongoDB (local) or a connection to your
 > MongoDB (remote), owner admin API, public `/v1` API, the privileged agent and the admin panel, served over HTTPS on the server IP
 > (and on `sip-admin.<your-domain>` once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
@@ -64,13 +64,13 @@ Unattended installs: `sudo bash install.sh --config=/root/install.conf` (see sec
 ## 3. Run (VPS SSH shell, as root)
 
 ```bash
-scp dist-release/betazen-sip-0.8.0.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.8.1.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.8.0.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.8.0.tar.gz
-sudo bash betazen-sip-0.8.0/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.8.0/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.0/install.sh
+sha256sum betazen-sip-0.8.1.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.8.1.tar.gz
+sudo bash betazen-sip-0.8.1/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.8.1/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.1/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
 
@@ -79,7 +79,7 @@ sudo tail -f /var/log/betazen-sip/install.log
 Before the run, create A records for `sip-admin.<domain>` and `sip-api.<domain>` with the server's IPv4 address. If you use Cloudflare, set them to DNS only (grey cloud). Then add the domain to the command:
 
 ```bash
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.0/install.sh --domain=example.com
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.1/install.sh --domain=example.com
 ```
 
 At the end of the run the installer:
@@ -106,7 +106,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.1/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 
@@ -310,7 +310,7 @@ The always-stages, in order: `s110_app_release s115_agent s116_asterisk_generate
 
 | Stage | What it does on an upgrade from 0.7.0 | What you do afterwards |
 |---|---|---|
-| `s110_app_release` | New immutable release, production dependencies, **database migrations 0010 to 0016** (Meta and applications, hardening, network and hardware, setup and operations, DID routing, transcript encryption, IVR nodes), atomic switch, restart. No data is rewritten or dropped (0011 seeds new settings; 0015 only widens validators and the service converts old transcripts row by row at start) | Check the Update Center or `betazen-sip status`. After migration 0011 a code-only rollback is refused; the Update Center then offers restore |
+| `s110_app_release` | New immutable release, production dependencies, **database migrations 0010 to 0017** (Meta and applications, hardening, network and hardware, setup and operations, DID routing, transcript encryption, IVR nodes, recording encryption), atomic switch, restart. No data is rewritten or dropped (0011 seeds new settings; 0015 only widens validators and the service converts old transcripts row by row at start) | Check the Update Center or `betazen-sip status`. After migration 0011 a code-only rollback is refused; the Update Center then offers restore |
 | `s147_meta_tls` | Only re-installs an existing WhatsApp (sip-meta) certificate for Asterisk when the host is enabled and covered; it never requests a certificate | Issue the sip-meta certificate in the panel (WhatsApp calling, TLS) when you use WhatsApp calling |
 | `s150_ops` | `age`, MongoDB tools, ops directories, the backup hold directory, the (disabled) backup timer | Configure backups (Backups page) |
 | `s152_sip_guard` | Checks nginx has `ngx_http_auth_request_module` (stops with a clear message if not); creates `/var/log/asterisk/security.log`; writes the fail2ban jail `betazen-asterisk` only if absent, and **disabled** on an existing server; WebSocket ticket listener 127.0.0.1:3002 (loopback only) | Review SIP security > Bans and the ignore list, then enable the jail. Update WebRTC clients to request a ticket; the ticket mode starts in monitor for 7 days on an upgrade |

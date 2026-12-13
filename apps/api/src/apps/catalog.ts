@@ -51,6 +51,12 @@ export const WEBHOOK_EVENTS = [
   'call.resumed',
   'call.transferred',
   'call.merged',
+  // CALL-03: attended transfer and park
+  'call.consult_started',
+  'call.transfer_failed',
+  'call.parked',
+  'call.park_retrieved',
+  'call.park_timeout',
   'call.missed',
   'call.completed',
   'call.failed',

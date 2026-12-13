@@ -11,7 +11,7 @@ Everything below is done from the admin panel (**Backups**, **Recovery Center**)
 | The MongoDB database (all collections) | settings, accounts, SIP configuration, call history, billing ledger, audit chain |
 | `/etc/betazen-sip/master.key`, `api.env`, `runtime.env`, `domain.env` | the key that decrypts the vault, and the controller's own configuration |
 | The generated Asterisk configuration and its kept revisions | to put a known-good SIP configuration back |
-| Recordings (only when you tick "Include call recordings") | large; off by default |
+| Recordings, encrypted and plain (only when you tick "Include call recordings") | large; off by default. Encrypted recordings stay encrypted inside the archive; the master key that opens them is in every backup |
 
 **Not included (ADR-48):** database root and admin credentials, TLS private keys, SSH keys, WireGuard keys. These are root-only secrets. Because they are not in the backup, the API (which runs unprivileged) can read the encrypted archive for off-site upload without gaining any privilege. The installer creates new ones on a replacement server.
 
@@ -80,7 +80,7 @@ The newest verified backup is protected from retention. A backup that has never 
 
 **Backups > Restore** (needs a fresh verification and a typed `RESTORE <backup id>`).
 
-Scopes: **database**, **asterisk** (generated files and kept revisions), **recordings** (only files that are not newer), **master key** (only for a backup from another server, with an extra confirmation).
+Scopes: **database**, **asterisk** (generated files and kept revisions), **recordings** (only recordings that are not on the server; existing files are never replaced), **master key** (only for a backup from another server, with an extra confirmation).
 
 Sequence:
 
@@ -93,6 +93,15 @@ Sequence:
 
 The progress view keeps polling while the API restarts and tolerates a gap of up to 3 minutes. A backup from a **newer** schema than this release is refused (`newer_schema`).
 
+### Encrypted recordings (ADR-123)
+
+- The data key of a recording is inside its file, wrapped by the master key. A restore therefore needs the file and the master key, not a particular state of the database. At the next start the service compares the files with the database: a file the database does not know as encrypted is checked and adopted, a missing file is shown as "file missing", and a file without a recording row is kept and counted on the Recordings tab.
+- **Backup of another server, with encrypted recordings:** choose the **master key** scope as well. Without it the restore is refused (`recordings_need_master_key`), because the files could not be opened here.
+- **This server already has encrypted recordings of its own:** the master key scope would replace the key they need, so it is refused (`recordings_need_current_key`). Use a fresh server, or download and delete those recordings first.
+- A file encrypted with a key this server does not have is never deleted. Playing it says which key version and fingerprint is missing.
+- While a backup with recordings is being made, finished recordings are still encrypted but their plain files are kept until the archive is complete, so no recording can fall between the two. A recording that is deleted, or still being written, while the archive is made no longer makes the backup fail; a call in progress is archived as far as it was written.
+- A backup made before this release holds plain recordings only. It restores as before, and the conversion can encrypt them afterwards.
+
 ## 7. Disaster recovery on a fresh server
 
 1. Order a fresh Ubuntu 24.04 VPS. Run the installer ([INSTALLATION.md](INSTALLATION.md)); it creates new root-only secrets.
@@ -100,7 +109,7 @@ The progress view keeps polling while the API restarts and tolerates a gap of up
 3. Get the backup onto the server:
    - from off-site storage: open the new panel, enter the off-site settings and use **Fetch**; or
    - by hand: copy `bk-....tar.age` and `bk-....meta.json` to `/var/lib/betazen-backups/` (owner `root`, group `betazen-api`, mode 0640), then press **Backups** to refresh.
-4. **Restore** with scopes database and asterisk, and **master key** (the backup is foreign to this server). Enter your owner passphrase.
+4. **Restore** with scopes database and asterisk (and recordings, if the backup has them), and **master key** (the backup is foreign to this server). Do this before the new server records calls of its own. Enter your owner passphrase.
 5. Re-issue TLS certificates (Domains & SSL), re-enter secrets that were encrypted with a key you did not restore (SMTP password, off-site keys, if the master key scope was skipped), update DNS to the new IP.
 6. Re-apply the SIP configuration from the SIP page, then run the test calls from the setup guide.
 
@@ -112,7 +121,7 @@ The progress view keeps polling while the API restarts and tolerates a gap of up
 
 ## 9. Single-server limits
 
-This is a single-server design. There is no replication or failover. The off-site copy and a rehearsed disaster-recovery run are the protection against losing the server. Multipart off-site upload, network and VPN rollback (needs the Phase 5 Network Planner) and encryption of recordings at rest are not implemented.
+This is a single-server design. There is no replication or failover. The off-site copy and a rehearsed disaster-recovery run are the protection against losing the server. Multipart off-site upload, and network and VPN rollback (needs the Phase 5 Network Planner) are not implemented.
 
 ## 10. Phase 13 hardening
 

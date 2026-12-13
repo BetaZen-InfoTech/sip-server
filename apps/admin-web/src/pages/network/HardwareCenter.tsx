@@ -215,7 +215,7 @@ function Ports() {
       <Gate state={q}>
         {(d) => d.items.length === 0 ? <EmptyState>Add a device first.</EmptyState> : (
           <>
-            <Field label="Device"><select className="input max-w-xs" value={sel} onChange={(e) => setSel(e.target.value)}><option value="">Choose</option>{d.items.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>
+            <Field label="Device"><select className="input max-w-xs" aria-label="Device" value={sel} onChange={(e) => setSel(e.target.value)}><option value="">Choose</option>{d.items.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>
             {sel && d.items.find((x) => x.id === sel) && <PortEditor key={sel + JSON.stringify(d.items.find((x) => x.id === sel)!.ports)} device={d.items.find((x) => x.id === sel)!} onSaved={() => void q.reload()} />}
           </>
         )}

@@ -13,6 +13,8 @@ import {
   FINAL_STATES,
   MAX_LEGS_PER_BRIDGE,
   MAX_LEGS_PER_SESSION,
+  PARK_DEFAULT_SECONDS,
+  PARK_MAX_SECONDS,
   SETTING_APPLIED_RUNTIME_MODE,
   SETTING_ARI_STARTUP,
   SETTING_LIMITS,
@@ -31,6 +33,7 @@ import {
   type CallSessionDoc,
   type CallState,
   type EndReason,
+  type ParkedCallsResponse,
   type RecordingDoc,
   type RuntimeStatusView,
   type UncontrolledChannelView,
@@ -76,6 +79,8 @@ export interface CallRuntimeOptions {
   replacedBackoffMs?: number;
   /** Channels newer than this are not treated as orphans during reconciliation (calls being set up). */
   orphanMinAgeMs?: number;
+  /** CALL-03: the shortest park timeout an owner may ask for (seconds). Tests use a small value. */
+  parkMinSeconds?: number;
   log?: (level: 'info' | 'warn' | 'error', msg: string) => void;
 }
 
@@ -129,6 +134,8 @@ export class CallRuntime extends EventEmitter {
   private readonly newSid = new Map<string, string>();
   private readonly hints = new Map<string, EndReason>();
   private readonly transfers = new Map<string, Transfer>();
+  /** CALL-03: one timer per parked call (the state itself is in the session document, so a restart re-arms it). */
+  private readonly parkTimers = new Map<string, NodeJS.Timeout>();
   private readonly cps = new Map<string, number[]>();
   /** Calls admitted but not yet in `sessions` (slot reserved synchronously so limits cannot be overshot). */
   private readonly reserved = new Map<string, string | null>();
@@ -198,6 +205,7 @@ export class CallRuntime extends EventEmitter {
       backoffMaxMs: opts.backoffMaxMs ?? 30_000,
       replacedBackoffMs: opts.replacedBackoffMs ?? 60_000,
       orphanMinAgeMs: opts.orphanMinAgeMs ?? 3000,
+      parkMinSeconds: opts.parkMinSeconds ?? 30,
       log: opts.log ?? (() => undefined),
     };
     this.backoffMs = this.o.backoffInitialMs;
@@ -322,6 +330,8 @@ export class CallRuntime extends EventEmitter {
     this.ringSweepTimer = null;
     for (const t of this.ringTimers.values()) clearTimeout(t);
     this.ringTimers.clear();
+    for (const t of this.parkTimers.values()) clearTimeout(t);
+    this.parkTimers.clear();
     this.socket?.close();
     this.socket = null;
     this.connected = false;
@@ -527,12 +537,14 @@ export class CallRuntime extends EventEmitter {
         l.left_at = this.now();
       }
     }
+    // CALL-03: an attended transfer or a park that was open while the runtime was away is settled before the call is judged.
+    if (doc.consult || doc.park) await this.sideReconcile(doc, ari, liveCh);
     const alive = doc.legs.filter((l) => l.state !== 'gone');
     // A leg replaced by a transfer keeps its role in the history but is not a party to the call any more.
     // A call an IVR or AI runs depends on its party only: legs it dialled that ended before (a queue's losers, a
     // transfer target that hung up) are history, as they are while the runtime is up (onManagedLegGone).
     // After a handover (mode human) the same holds for the dialled legs that never joined: only a joined person counts.
-    const counts = (l: CallLegDoc) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred' && l.cause_txt !== 'agent_lost' && l.cause_txt !== 'rejoined';
+    const counts = (l: CallLegDoc) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred' && l.cause_txt !== 'agent_lost' && l.cause_txt !== 'rejoined' && l.cause_txt !== 'parked';
     const controlled = doc.controller === 'voice' && !!doc.mode;
     const primaryGone = controlled
       ? doc.legs.some((l) => l.channel_id === doc.a_channel_id && l.state === 'gone' && (doc.mode !== 'human' || counts(l))) || (doc.mode === 'human' && doc.legs.some((l) => l.channel_id !== doc.a_channel_id && l.joined_at !== null && counts(l)))
@@ -564,6 +576,14 @@ export class CallRuntime extends EventEmitter {
         const live = channels.find((c) => c.id === l.channel_id);
         if (l.role === 'callee' && live?.state === 'Up') await this.onLegState(doc._id, live);
       }
+    }
+    // CALL-03: the timer does not survive a restart; the target of a consultation or retrieval may have answered meanwhile.
+    if (doc.park && !isFinal(doc.state)) {
+      if (!doc.park.pending_leg) this.armParkTimer(doc._id, doc.park.expires_at);
+    }
+    for (const id of [doc.consult?.target_leg, doc.park?.pending_leg]) {
+      const live = id ? channels.find((c) => c.id === id) : undefined;
+      if (live?.state === 'Up' && this.sessions.has(doc._id)) await this.onLegState(doc._id, live);
     }
   }
 
@@ -1925,6 +1945,9 @@ export class CallRuntime extends EventEmitter {
     await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id });
     leg.joined_at = this.now();
     await this.recordings.announceToJoiner(doc._id, leg.channel_id).catch(() => undefined);
+    // CALL-03: the target of an attended transfer answered, or a person (or the parker) took a parked call.
+    if (doc.consult?.target_leg === leg.channel_id) return this.consultAnswered(doc, leg);
+    if (doc.park?.pending_leg === leg.channel_id) return this.parkTaken(doc, leg, ari);
     const tr = this.transfers.get(doc._id);
     if (leg.role === 'transfer_target' && tr && tr.newLeg === leg.channel_id) {
       this.transfers.delete(doc._id);
@@ -2010,6 +2033,7 @@ export class CallRuntime extends EventEmitter {
     this.chan.delete(channelId);
     await this.logEvent(doc, 'leg_ended', channelId, { cause, text });
     if (doc.controller === 'voice' && (await this.onManagedLegGone(doc, leg, cause))) return; // Phase 10
+    if ((doc.consult || doc.park) && (await this.onSideLegGone(doc, leg, cause, text))) return; // CALL-03
     const tr = this.transfers.get(sid);
     if (leg.role === 'transfer_target' && tr?.newLeg === channelId) {
       this.transfers.delete(sid);
@@ -2071,6 +2095,11 @@ export class CallRuntime extends EventEmitter {
       l.left_at = doc.ended_at;
       if (l.cause === null) l.cause = 16;
     }
+    // CALL-03: a consultation or park that was open ends with the call (the application hears why the transfer did not happen).
+    const consulting = doc.consult ?? null;
+    doc.consult = null;
+    doc.park = null;
+    this.clearParkTimer(sid);
     // Make the call final in the database first: whatever Asterisk does next cannot reopen it.
     await this.persist(doc);
     this.clearRingTimer(sid);
@@ -2078,6 +2107,7 @@ export class CallRuntime extends EventEmitter {
     // The ring row is settled before the final event so the event can carry its outcome; an offer nobody withdrew is withdrawn now.
     if (this.ringOpen.delete(sid)) await this.logEvent(doc, 'ring_cancelled', null, { reason: reason === 'canceled' ? 'caller_hangup' : 'call_ended', fallback: null });
     if (this.ring) await this.ring.callEnded(doc).catch((e) => this.o.log('warn', `ring session of ${sid} could not be closed: ${String(e)}`));
+    if (consulting) await this.logEvent(doc, 'transfer_failed', consulting.target_leg, { reason: 'call_ended', attended: true });
     await this.logEvent(doc, 'ended', null, { reason, cause });
     // The remaining parties hear the matching tone (busy, rejected, congestion, no answer).
     const hangupCause = ({ busy: 17, rejected: 21, congestion: 34, no_answer: 19 } as Partial<Record<EndReason, number>>)[reason];
@@ -2215,6 +2245,7 @@ export class CallRuntime extends EventEmitter {
   async hold(sid: string, legId: string, hold: boolean, actorId: string, meta: RequestMeta = {}): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc); // Phase 10
+      this.assertNoSideSession(doc); // CALL-03
       const leg = this.liveLeg(doc, legId);
       if (!isLive(doc.state) || doc.state === 'answered') throw new CallError('call_state_changed', 'the call is not established');
       if (leg.state !== 'up' && leg.state !== 'held') throw new CallError('call_state_changed', 'the leg is not connected');
@@ -2310,6 +2341,7 @@ export class CallRuntime extends EventEmitter {
   async transfer(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc); // Phase 10
+      this.assertNoSideSession(doc); // CALL-03
       if (!['active', 'held', 'conference'].includes(doc.state)) throw new CallError('call_state_changed', 'the call is not established');
       if (this.transfers.has(sid)) throw new CallError('conflict', 'a transfer is already in progress');
       const old = this.liveLeg(doc, input.legId);
@@ -2329,6 +2361,7 @@ export class CallRuntime extends EventEmitter {
   async addParticipant(sid: string, endpointId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc); // Phase 10
+      this.assertNoSideSession(doc); // CALL-03
       if (!['active', 'held', 'conference'].includes(doc.state)) throw new CallError('call_state_changed', 'the call is not established');
       const other = doc.legs.find((l) => l.state === 'up');
       if (!other) throw new CallError('call_state_changed', 'there is nobody on the call');
@@ -2361,6 +2394,8 @@ export class CallRuntime extends EventEmitter {
         if (!a || !b || isFinal(a.state) || isFinal(b.state)) throw new CallError('call_state_changed', 'one of the calls has already ended');
         this.assertHuman(a); // Phase 10
         this.assertHuman(b);
+        this.assertNoSideSession(a); // CALL-03
+        this.assertNoSideSession(b);
         if (!['active', 'held', 'conference'].includes(a.state) || !['active', 'held', 'conference'].includes(b.state)) throw new CallError('call_state_changed', 'both calls must be established');
         if (this.transfers.has(sid) || this.transfers.has(otherSid)) throw new CallError('conflict', 'a transfer is in progress');
         const bLegs = b.legs.filter((l) => l.state !== 'gone');
@@ -2425,6 +2460,369 @@ export class CallRuntime extends EventEmitter {
       if (action === 'resume') return this.recordings.resume(sid, actorId, meta);
       return this.recordings.stop(sid, actorId, meta);
     });
+  }
+
+  // ======================================================================== CALL-03: attended transfer and park
+
+  /** A consultation, a park or a ring offer owns the call's legs: hold, blind transfer, merge and participants wait until it is over. */
+  private assertNoSideSession(doc: CallSessionDoc): void {
+    if (doc.consult) throw new CallError('conflict', 'an attended transfer is in progress; complete or cancel it first');
+    if (doc.park) throw new CallError('conflict', 'the call is parked; retrieve it first');
+    if (this.managedRing.has(doc._id)) throw new CallError('conflict', 'the call is being offered to a person; wait for the answer');
+  }
+
+  /** Moves a connected party to the holding bridge with music (the same steps as the owner's hold; the party goes back where it was on failure). */
+  private async holdParty(doc: CallSessionDoc, ari: AriClient, leg: CallLegDoc): Promise<void> {
+    let created = false;
+    if (!doc.hold_bridge_id) {
+      const id = `bz-${doc._id}-hold`;
+      await ari.request('POST', '/bridges', { type: 'holding', bridgeId: id });
+      doc.hold_bridge_id = id;
+      created = true;
+    }
+    try {
+      await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/removeChannel`, { channel: leg.channel_id });
+      try {
+        await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/addChannel`, { channel: leg.channel_id });
+        await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/moh`, { mohClass: 'default' });
+      } catch (err) {
+        await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/removeChannel`, { channel: leg.channel_id }).catch(() => undefined);
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id }).catch(() => undefined);
+        throw err;
+      }
+    } catch (err) {
+      if (created) {
+        await ari.request('DELETE', `/bridges/${seg(doc.hold_bridge_id)}`).catch(() => undefined); // a holding bridge that this attempt made and nobody uses
+        doc.hold_bridge_id = null;
+      }
+      throw err;
+    }
+    leg.held = true;
+    leg.state = 'held';
+  }
+
+  /** The reverse of holdParty: the party returns to the call's bridge (and stays on hold when that fails). */
+  private async resumeParty(doc: CallSessionDoc, ari: AriClient, leg: CallLegDoc): Promise<void> {
+    if (!doc.hold_bridge_id) {
+      await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id });
+    } else {
+      await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/removeChannel`, { channel: leg.channel_id });
+      try {
+        await ari.request('POST', `/bridges/${seg(doc.bridge_id!)}/addChannel`, { channel: leg.channel_id });
+      } catch (err) {
+        await ari.request('POST', `/bridges/${seg(doc.hold_bridge_id)}/addChannel`, { channel: leg.channel_id }).catch(() => undefined);
+        throw err;
+      }
+    }
+    leg.held = false;
+    leg.state = 'up';
+    if (doc.hold_bridge_id && !doc.legs.some((l) => l.held && l.state !== 'gone')) {
+      await ari.request('DELETE', `/bridges/${seg(doc.hold_bridge_id)}`).catch(() => undefined);
+      doc.hold_bridge_id = null;
+    }
+  }
+
+  /** The PJSIP username behind a leg. The calling leg of an internal call carries only its extension, so that is looked up. */
+  private async endpointNameOf(doc: CallSessionDoc, leg: CallLegDoc): Promise<string | null> {
+    if (leg.kind !== 'endpoint') return null;
+    if (leg.endpoint) return leg.endpoint;
+    if (leg.role === 'caller' && doc.direction === 'outbound' && doc.endpoint_usernames[0]) return doc.endpoint_usernames[0];
+    if (!leg.number) return null;
+    return (await this.store.col<EndpointDoc>('sip_endpoints').findOne({ extension: leg.number }))?.username ?? null;
+  }
+
+  /** A leg that leaves the call by our own doing: it is no longer a party, and the hang-up event that follows is ignored. */
+  private async dismissLeg(doc: CallSessionDoc, ari: AriClient | null, leg: CallLegDoc, why: string): Promise<void> {
+    if (leg.state === 'gone') return;
+    if (ari) await this.removeFromBridges(doc, leg, ari);
+    leg.state = 'gone';
+    leg.left_at = this.now();
+    leg.cause = 16;
+    leg.cause_txt = why;
+    this.chan.delete(leg.channel_id);
+    await this.dropChannel(ari, leg.channel_id);
+  }
+
+  /**
+   * Starts an attended transfer: the other party goes on hold, the agent (`legId`) is rung through to the target and talks to it.
+   * `transferComplete` connects the held party to the target and drops the agent; `transferCancel` returns the agent to the party.
+   */
+  async transferAttended(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      this.assertHuman(doc);
+      this.assertNoSideSession(doc);
+      if (this.transfers.has(sid)) throw new CallError('conflict', 'a transfer is already in progress');
+      if (doc.state !== 'active') throw new CallError('call_state_changed', 'an attended transfer needs an established call that is not on hold, parked or a conference');
+      const agent = this.liveLeg(doc, input.legId);
+      const live = doc.legs.filter((l) => l.state !== 'gone');
+      if (live.length !== 2 || live.some((l) => l.state !== 'up' || l.held)) throw new CallError('call_state_changed', 'an attended transfer needs exactly two connected parties');
+      if (agent.kind !== 'endpoint') throw new CallError('validation_failed', 'the transferring leg must be an internal phone');
+      const party = live.find((l) => l.channel_id !== agent.channel_id)!;
+      const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: input.targetEndpointId });
+      if (!ep) throw new CallError('not_found', 'endpoint not found');
+      const [agentName, partyName] = await Promise.all([this.endpointNameOf(doc, agent), this.endpointNameOf(doc, party)]);
+      if (ep.username === agentName || ep.username === partyName) throw new CallError('validation_failed', 'the target is already on this call');
+      // Same target policy as the blind transfer: an internal endpoint only (an external target is a toll-fraud risk).
+      const target = await this.newInternalLeg(doc, ari, input.targetEndpointId, 'transfer_target', agent.channel_id);
+      try {
+        await this.holdParty(doc, ari, party);
+      } catch (err) {
+        await this.dismissLeg(doc, ari, target, 'consult_ended');
+        throw err;
+      }
+      doc.consult = { agent_leg: agent.channel_id, held_leg: party.channel_id, target_leg: target.channel_id, target_endpoint: target.endpoint, answered: false, started_at: this.now() };
+      this.applyEvent(doc, 'transfer_start');
+      await this.persist(doc);
+      await this.logEvent(doc, 'consult_started', agent.channel_id, { target: target.endpoint, heldLeg: party.channel_id });
+      await this.auditCmd('calls.transfer_attended', doc, actorId, meta, { legId: input.legId, target: target.endpoint });
+    });
+  }
+
+  /** The target answered the consultation: it is in the bridge with the agent (the party stays on hold). */
+  private async consultAnswered(doc: CallSessionDoc, leg: CallLegDoc): Promise<void> {
+    doc.consult!.answered = true;
+    await this.persist(doc);
+    await this.logEvent(doc, 'consult_answered', leg.channel_id, {});
+  }
+
+  async transferComplete(sid: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      const c = doc.consult;
+      if (!c) throw new CallError('call_state_changed', 'there is no attended transfer in progress');
+      const target = this.findLeg(doc, c.target_leg);
+      if (!target || target.state === 'gone') throw new CallError('call_state_changed', 'the target has already left');
+      if (!c.answered) throw new CallError('conflict', 'the target has not answered yet; wait for it, or cancel the transfer');
+      await this.consultConnect(doc, ari, false);
+      await this.auditCmd('calls.transfer_complete', doc, actorId, meta, { target: target.endpoint });
+    });
+  }
+
+  async transferCancel(sid: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      if (!doc.consult) throw new CallError('call_state_changed', 'there is no attended transfer in progress');
+      await this.consultAbort(doc, ari, 'canceled', null);
+      await this.auditCmd('calls.transfer_cancel', doc, actorId, meta, {});
+    });
+  }
+
+  /** Connects the held party to the target and drops the agent (`implicit`: the agent hung up with the target on the line). */
+  private async consultConnect(doc: CallSessionDoc, ari: AriClient, implicit: boolean): Promise<void> {
+    const c = doc.consult!;
+    const target = this.findLeg(doc, c.target_leg)!;
+    const agent = this.findLeg(doc, c.agent_leg);
+    const party = this.findLeg(doc, c.held_leg);
+    if (!party || party.state === 'gone') throw new CallError('call_state_changed', 'the held party has already left');
+    // The party joins first, so a failure leaves the agent and the target talking and the party still on hold.
+    await this.resumeParty(doc, ari, party);
+    if (agent && agent.state !== 'gone') await this.dismissLeg(doc, ari, agent, 'transferred');
+    else if (agent) agent.cause_txt = 'transferred'; // reconcile reads this: a replaced leg is not a party that "went away"
+    target.role = agent && agent.role !== 'transfer_target' ? agent.role : 'callee';
+    doc.consult = null;
+    this.tryEvent(doc, 'transfer_done');
+    await this.persist(doc);
+    await this.logEvent(doc, 'transfer_done', target.channel_id, { replaced: c.agent_leg, attended: true, implicit });
+  }
+
+  /** Ends a consultation without a transfer: the target is dropped and the party returns to the agent. */
+  private async consultAbort(doc: CallSessionDoc, ari: AriClient, reason: string, cause: number | null): Promise<void> {
+    const c = doc.consult!;
+    const target = this.findLeg(doc, c.target_leg);
+    if (target) await this.dismissLeg(doc, ari, target, 'consult_ended');
+    const party = this.findLeg(doc, c.held_leg);
+    if (party && party.state !== 'gone') await this.resumeParty(doc, ari, party); // on failure the consultation stays open and can be cancelled again
+    doc.consult = null;
+    this.tryEvent(doc, 'transfer_failed');
+    await this.persist(doc);
+    await this.logEvent(doc, 'transfer_failed', c.target_leg, { reason, cause, attended: true });
+  }
+
+  /** Legs that belong to a consultation or a park left the call by themselves. True when the event is dealt with here. */
+  private async onSideLegGone(doc: CallSessionDoc, leg: CallLegDoc, cause: number | null, text: string | null): Promise<boolean> {
+    const sid = doc._id;
+    const ari = this.ariClient;
+    if (!ari || this.hints.has(sid)) return false; // the whole call is being hung up: the final event covers everything
+    const c = doc.consult;
+    if (c && leg.channel_id === c.target_leg) {
+      // Busy, no answer, refused, or hung up after answering: the agent gets the party back.
+      const reason = c.answered ? 'target_hangup' : ((r) => (r === 'normal' ? 'failed' : r))(reasonFromCause(cause));
+      try {
+        await this.consultAbort(doc, ari, reason, cause);
+      } catch (err) {
+        await this.logEvent(doc, 'bridge_failed', leg.channel_id, { error: err instanceof Error ? err.message : 'error' });
+        await this.finalize(sid, 'failed', 34, 'could not restore the call after the consultation', ari);
+      }
+      return true;
+    }
+    if (c && leg.channel_id === c.agent_leg) {
+      // The agent hung up while talking to the target: the transfer completes. With the target still ringing nobody is left to talk to it.
+      if (!c.answered) {
+        await this.finalize(sid, 'normal', cause, text, ari);
+        return true;
+      }
+      try {
+        await this.consultConnect(doc, ari, true);
+      } catch (err) {
+        await this.logEvent(doc, 'bridge_failed', leg.channel_id, { error: err instanceof Error ? err.message : 'error' });
+        await this.finalize(sid, 'failed', 34, 'could not connect the transferred call', ari);
+      }
+      return true;
+    }
+    const p = doc.park;
+    if (p && leg.channel_id === p.pending_leg) {
+      const kind = p.pending_kind;
+      p.pending_leg = null;
+      p.pending_kind = null;
+      await this.persist(doc);
+      await this.logEvent(doc, 'park_retrieve_failed', leg.channel_id, { cause, ringback: kind === 'ringback' });
+      // A failed ring-back ends the call; a failed retrieval leaves it parked (or, when the time is already up, rings the parker back).
+      if (kind === 'ringback') await this.finalize(sid, 'park_timeout', cause, 'the parker did not answer the ring-back', ari);
+      else if (p.expires_at.getTime() <= this.now().getTime()) await this.parkExpire(doc, ari);
+      else this.armParkTimer(sid, p.expires_at);
+      return true;
+    }
+    return false;
+  }
+
+  /** Reconciliation: a consultation or park that was open at the restart is settled against what Asterisk still has. */
+  private async sideReconcile(doc: CallSessionDoc, ari: AriClient, liveCh: Set<string>): Promise<void> {
+    const c = doc.consult;
+    try {
+      if (c) {
+        const live = (id: string) => this.findLeg(doc, id)?.state !== 'gone' && liveCh.has(id);
+        if (!live(c.held_leg)) return; // the party is gone: the call ends below
+        if (!live(c.target_leg) && live(c.agent_leg)) await this.consultAbort(doc, ari, c.answered ? 'target_hangup' : 'runtime_restart', null);
+        else if (!live(c.agent_leg) && live(c.target_leg) && c.answered) await this.consultConnect(doc, ari, true);
+      }
+      const p = doc.park;
+      if (p?.pending_leg && !liveCh.has(p.pending_leg)) {
+        p.pending_leg = null;
+        p.pending_kind = null;
+      }
+    } catch (err) {
+      this.o.log('warn', `consultation of ${doc._id} could not be settled at the restart: ${String(err)}`);
+    }
+  }
+
+  // ---- park
+
+  private clearParkTimer(sid: string): void {
+    const t = this.parkTimers.get(sid);
+    if (t) clearTimeout(t);
+    this.parkTimers.delete(sid);
+  }
+
+  private armParkTimer(sid: string, at: Date): void {
+    this.clearParkTimer(sid);
+    const delay = Math.min(2_000_000_000, Math.max(0, at.getTime() - this.now().getTime()));
+    const t = setTimeout(() => {
+      this.parkTimers.delete(sid);
+      void this.enqueue(sid, async () => {
+        const doc = this.sessions.get(sid);
+        if (!doc || isFinal(doc.state) || !doc.park) return;
+        const ari = this.ariClient;
+        if (!ari) {
+          this.armParkTimer(sid, new Date(this.now().getTime() + 5000)); // the link is down: try again shortly
+          return;
+        }
+        await this.parkExpire(doc, ari);
+      }).catch((err) => this.o.log('error', `park timeout of ${sid}: ${err instanceof Error ? err.message : String(err)}`));
+    }, delay);
+    t.unref();
+    this.parkTimers.set(sid, t);
+  }
+
+  /** The park time is up: the parking phone is rung back once; when that is not possible or not answered the call ends (park_timeout). */
+  private async parkExpire(doc: CallSessionDoc, ari: AriClient): Promise<void> {
+    const p = doc.park;
+    if (!p || p.pending_leg) return; // a retrieval is ringing: its outcome decides what happens next
+    const party = this.findLeg(doc, p.held_leg);
+    if (!p.ringback_tried && party && party.state !== 'gone') {
+      p.ringback_tried = true;
+      try {
+        const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username: p.parker_endpoint, enabled: true });
+        if (!ep) throw new CallError('not_found', 'the parking phone is not available');
+        const leg = await this.newInternalLeg(doc, ari, ep._id, 'transfer_target', party.channel_id);
+        p.pending_leg = leg.channel_id;
+        p.pending_kind = 'ringback';
+        await this.persist(doc);
+        await this.logEvent(doc, 'park_timeout', leg.channel_id, { action: 'ringback', endpoint: p.parker_endpoint });
+        return;
+      } catch (err) {
+        this.o.log('warn', `ring-back of the parked call ${doc._id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    await this.logEvent(doc, 'park_timeout', null, { action: 'end', endpoint: p.parker_endpoint });
+    await this.finalize(doc._id, 'park_timeout', null, 'the parked call was not retrieved in time', ari);
+  }
+
+  /** Parks the call: the other party waits on hold music and the parking agent (`legId`) leaves the call. */
+  async park(sid: string, input: { legId: string; timeoutSeconds?: number }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    const timeout = input.timeoutSeconds ?? PARK_DEFAULT_SECONDS;
+    if (timeout < this.o.parkMinSeconds || timeout > PARK_MAX_SECONDS) throw new CallError('validation_failed', `the park time must be between ${this.o.parkMinSeconds} and ${PARK_MAX_SECONDS} seconds`);
+    await this.command(sid, async (doc, ari) => {
+      this.assertHuman(doc);
+      this.assertNoSideSession(doc);
+      if (this.transfers.has(sid)) throw new CallError('conflict', 'a transfer is in progress');
+      if (doc.state !== 'active') throw new CallError('call_state_changed', 'only an established call that is not on hold or a conference can be parked');
+      const parker = this.liveLeg(doc, input.legId);
+      const live = doc.legs.filter((l) => l.state !== 'gone');
+      if (live.length !== 2 || live.some((l) => l.state !== 'up' || l.held)) throw new CallError('call_state_changed', 'parking needs exactly two connected parties');
+      const parkerName = await this.endpointNameOf(doc, parker);
+      if (!parkerName || (parker.role !== 'caller' && parker.role !== 'callee')) throw new CallError('validation_failed', 'the parking leg must be an internal phone');
+      const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username: parkerName, enabled: true });
+      if (!ep) throw new CallError('validation_failed', 'the parking phone is not available, so it could not be rung back');
+      const party = live.find((l) => l.channel_id !== parker.channel_id)!;
+      await this.holdParty(doc, ari, party);
+      await this.dismissLeg(doc, ari, parker, 'parked');
+      const t = this.now();
+      doc.park = { parker_leg: parker.channel_id, parker_role: parker.role, parker_endpoint: ep.username, held_leg: party.channel_id, parked_at: t, expires_at: new Date(t.getTime() + timeout * 1000), pending_leg: null, pending_kind: null, ringback_tried: false };
+      this.settle(doc);
+      await this.persist(doc);
+      this.armParkTimer(sid, doc.park.expires_at);
+      await this.logEvent(doc, 'parked', party.channel_id, { parker: ep.username, expiresAt: doc.park.expires_at.toISOString(), timeoutSeconds: timeout });
+      await this.auditCmd('calls.park', doc, actorId, meta, { legId: input.legId, timeoutSeconds: timeout });
+    });
+  }
+
+  /** Rings an internal endpoint to take the parked call (same target policy as a transfer: internal endpoints only). */
+  async retrieve(sid: string, input: { targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+    await this.command(sid, async (doc, ari) => {
+      this.assertHuman(doc);
+      const p = doc.park;
+      if (!p) throw new CallError('call_state_changed', 'this call is not parked');
+      if (p.pending_leg) throw new CallError('conflict', 'someone is already being rung to take this call');
+      const party = this.findLeg(doc, p.held_leg);
+      if (!party || party.state === 'gone') throw new CallError('call_state_changed', 'the parked party has already left');
+      const leg = await this.newInternalLeg(doc, ari, input.targetEndpointId, 'transfer_target', party.channel_id);
+      p.pending_leg = leg.channel_id;
+      p.pending_kind = 'retrieve';
+      await this.persist(doc);
+      await this.logEvent(doc, 'park_retrieving', leg.channel_id, { target: leg.endpoint });
+      await this.auditCmd('calls.park_retrieve', doc, actorId, meta, { target: leg.endpoint });
+    });
+  }
+
+  /** The person (or the parker, rung back) answered: the call is whole again and the park is over. */
+  private async parkTaken(doc: CallSessionDoc, leg: CallLegDoc, ari: AriClient): Promise<void> {
+    const p = doc.park!;
+    const party = this.findLeg(doc, p.held_leg);
+    if (!party || party.state === 'gone') throw new CallError('call_state_changed', 'the parked party has already left');
+    await this.resumeParty(doc, ari, party);
+    leg.role = p.parker_role;
+    doc.park = null;
+    this.clearParkTimer(doc._id);
+    this.settle(doc);
+    await this.persist(doc);
+    await this.logEvent(doc, 'park_retrieved', leg.channel_id, { endpoint: leg.endpoint, ringback: p.pending_kind === 'ringback' });
+  }
+
+  /** Parked calls (live sessions only), oldest first. Read from the database, so it is right after a restart too. */
+  async parked(): Promise<ParkedCallsResponse> {
+    const docs = await this.sessionsCol()
+      .find({ park: { $type: 'object' }, state: { $nin: [...FINAL_STATES] } } as never, { limit: 500 })
+      .toArray();
+    docs.sort((a, b) => a.park!.parked_at.getTime() - b.park!.parked_at.getTime());
+    return { parked: docs.map((d) => sessionView(d)) };
   }
 
   // ------------------------------------------------------------------------ originate

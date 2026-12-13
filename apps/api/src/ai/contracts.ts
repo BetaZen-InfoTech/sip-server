@@ -1,6 +1,7 @@
 import type { AuditLog } from '../security/audit-log';
 import type { SecretVault } from '../security/secret-vault';
 import type { Store } from '../database/mongo';
+import type { RecordingDoc } from '../telephony/call-model';
 import type { CallRuntime } from '../telephony/call-runtime';
 import type { EventBus } from '../apps/contracts';
 import type { Actor, AiAgentSpec, ModeHandler, PromptStore, TranslationSpec, VoiceHost, VoiceOrchestratorApi } from '../voice/contracts';
@@ -30,7 +31,7 @@ export interface AiModuleDeps {
   /** 32-byte data key for transcripts at rest, derived from the master keyring (ADR-113). */
   transcriptKey: Buffer;
   /** AI-06: records the separate original and translated tracks of a translated call (consent-gated inside). */
-  recordings?: { startTrack(sessionId: string, t: { channelId: string; role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null }): Promise<unknown | null>; stopTracks(sessionId: string): Promise<void> };
+  recordings?: { startTrack(sessionId: string, t: { channelId: string; role: 'original' | 'translated'; party: 'party' | 'agent'; lang: string | null }): Promise<unknown | null>; stopTracks(sessionId: string): Promise<void>; /** ADR-123: the audio of a stored recording, encrypted or plain. */ openStored?(rec: RecordingDoc): Promise<{ body: AsyncIterable<Uint8Array>; close(): Promise<void> }> };
 }
 export interface AiModule {
   modes: { aiAgent: ModeHandler<AiAgentSpec>; translation: ModeHandler<TranslationSpec> };

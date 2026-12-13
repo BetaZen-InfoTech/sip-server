@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { createAdminApp } from '../../src/http/admin-app';
@@ -172,6 +175,63 @@ describe('call control over HTTP', () => {
     await auth(a().post(`${P}/recordings/${rid}/playback`)).expect(409);
     const run = await auth(a().post(`${P}/recordings/retention/run`)).expect(200);
     expect(run.body).toEqual({ deleted: 0, errors: 0 });
+  });
+
+  it('recordings: ranges, state of the encryption and conversion with step-up', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bz-recapi-'));
+    const enc = h.ctx.recordings.encryption!;
+    (enc as unknown as { o: { dir: string } }).o.dir = dir;
+    await a().get(`${P}/recordings/encryption`).expect(401);
+    await auth(a().put(`${P}/recordings/policy`)).send(POLICY).expect(200);
+    const c = await startActive();
+    const rid = (await auth(a().post(`${P}/calls/${c.sid}/recording/start`)).expect(200)).body.recording.id as string;
+    await auth(a().post(`${P}/calls/${c.sid}/recording/stop`)).expect(200);
+    const row = await until(async () => {
+      const r = await h.db.col<{ _id: string; state: string; name: string }>('recordings').findOne({ _id: rid });
+      return r?.state === 'completed' ? r : null;
+    });
+    const plain = Buffer.from(`RIFF-stub-${row.name}`);
+    expect((await auth(a().get(`${P}/recordings/encryption`)).expect(200)).body).toMatchObject({ available: true, pending: 1, encrypted: 0, currentKeyVersion: 1 });
+
+    const bytes = (r: request.Test) =>
+      auth(r)
+        .buffer(true)
+        .parse((res, cb) => {
+          const parts: Buffer[] = [];
+          res.on('data', (x: Buffer) => parts.push(x));
+          res.on('end', () => cb(null, Buffer.concat(parts)));
+        });
+    const check = async () => {
+      const url = (await auth(a().post(`${P}/recordings/${rid}/playback`)).expect(200)).body.url as string;
+      const full = await bytes(a().get(url)).expect(200);
+      expect(full.headers['accept-ranges']).toBe('bytes');
+      expect(full.body.equals(plain)).toBe(true);
+      const part = await bytes(a().get(url)).set('Range', 'bytes=5-8').expect(206);
+      expect([part.headers['content-range'], part.headers['content-length']]).toEqual([`bytes 5-8/${plain.length}`, '4']);
+      expect(part.body.equals(plain.subarray(5, 9))).toBe(true);
+      expect((await auth(a().get(url)).set('Range', 'bytes=5000-').expect(416)).headers['content-range']).toBe(`bytes */${plain.length}`);
+      await auth(a().get(url)).set('Range', 'bytes=5-8').set('If-Range', '"x"').expect(200);
+    };
+    await check(); // still the plain file
+    while (await enc.runOnce());
+    expect(h.stub.stored.size).toBe(0);
+    await check();
+    expect((await auth(a().get(`${P}/recordings`)).expect(200)).body.recordings[0].encryption).toEqual({ state: 'encrypted', plainCopy: false, error: null });
+
+    // A recording of an older release.
+    h.stub.stored.set('bz-00000000-0000-4000-8000-000000000001-1', Buffer.from('old'));
+    const { _id: _drop, enc: _enc, ...base } = (await h.db.col('recordings').findOne({ _id: rid as never })) as unknown as Record<string, unknown>;
+    await h.db.col('recordings').insertOne({ ...base, _id: '00000000-0000-4000-8000-000000000002', session_id: '00000000-0000-4000-8000-000000000001', name: 'bz-00000000-0000-4000-8000-000000000001-1', sha256: null, size_bytes: 3 } as never);
+    const conv = (body: object) => auth(a().post(`${P}/recordings/encryption/conversion`)).send(body);
+    await staleStepUp();
+    await conv({ action: 'start' }).expect(403);
+    await h.db.col('admin_sessions').updateMany({}, { $set: { mfa_verified_at: new Date() } });
+    await conv({ action: 'stop' }).expect(422);
+    await conv({ action: 'pause' }).expect(409);
+    expect((await conv({ action: 'start' }).expect(200)).body).toMatchObject({ plain: 1, conversion: { state: 'running', total: 1 } });
+    while (await enc.runOnce());
+    expect((await auth(a().get(`${P}/recordings/encryption`)).expect(200)).body).toMatchObject({ plain: 0, encrypted: 2, conversion: { state: 'done' } });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
   it('cdr: status and list', async () => {
