@@ -22,6 +22,10 @@ Attended transfer, call park and encryption of recordings at rest, with one inst
 
 ### Fixed
 - **Security: release archive check.** `bootstrap.sh` and the update helper refuse an archive that holds links or files outside its own folder. On Linux, an archive with such an entry near the start and thousands of entries after it could pass this check, because the checking command was ended early. The signature and sha256 checks were not affected.
+- **Installer faults found by the first live upgrade to 0.8.0.**
+  - The nginx rule for voice prompt uploads was not valid nginx syntax (an unquoted `{` in a regular expression), so `s130_admin_site` stopped every installation and upgrade to 0.8.0. The previous nginx files were restored.
+  - coturn could never be enabled: the check for a wildcard address also read the peer column, which is always `0.0.0.0:*`.
+  - On a server without a VPN interface, `s155_network` printed a line of warnings made of its own error text.
 - A backup with recordings no longer fails because a recording was still being written, or was deleted by the retention rule, while the archive was made.
 - The device selector on the Hardware page's MikroTik tab has a proper name for screen readers.
 

@@ -296,8 +296,9 @@ if [ "$REPAIR" = 1 ] && [ ! -d "$STAGES_DIR" ] && [ ! -f "$STATE/install-started
 CURRENT_STAGE=preflight
 on_error() {
   local line="$1"
-  fail "stage '$CURRENT_STAGE' failed at line $line. Nothing after this stage was changed."
-  fail "Fix the cause shown above, then run the installer again: completed stages are skipped."
+  # stderr: the trap also fires inside $(...), where stdout is the value being captured.
+  fail "stage '$CURRENT_STAGE' failed at line $line. Nothing after this stage was changed." >&2
+  fail "Fix the cause shown above, then run the installer again: completed stages are skipped." >&2
   [ "$MODE" = install ] && echo "$(ts) FAILED stage=$CURRENT_STAGE line=$line version=$INSTALLER_VERSION" >> "$JOURNAL"
   return 0
 }
@@ -2204,7 +2205,8 @@ location ~ ^/admin/v1/(ivr|ai)/ {
     proxy_set_header Connection "";
     proxy_read_timeout 60s;
 }
-location ~ ^/admin/v1/voice-prompts/[0-9a-f-]{36}/audio\$ {
+# Quoted: nginx reads an unquoted "{" in a regex as the start of the block.
+location ~ "^/admin/v1/voice-prompts/[0-9a-f-]{36}/audio\$" {
     include snippets/betazen-admin-access.conf;
     client_max_body_size 8m;
     client_body_timeout 60s;
@@ -2565,7 +2567,8 @@ EOF
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl enable betazen-net-recover.service >/dev/null 2>&1 || warn "could not enable betazen-net-recover.service: an unconfirmed network change would not be rolled back after a reboot"
   local u
-  for u in $(systemctl list-unit-files 'wg-quick@wg-bz*' --no-legend 2>/dev/null | awk '{print $1}' | head -n 4); do
+  # list-unit-files exits 1 when nothing matches (a server without a VPN interface).
+  for u in $({ systemctl list-unit-files 'wg-quick@wg-bz*' --no-legend 2>/dev/null || true; } | awk '{print $1}' | head -n 4); do
     if systemctl is-active --quiet "$u"; then ok "$u active"; else warn "$u is enabled but not active (see the VPN page)"; fi
   done
   ok "Network state directories ready (VPN keys: /etc/wireguard/bz-keys, root only; no forwarding or NAT is configured on this server)"
@@ -2653,7 +2656,7 @@ health() {
     # s118 already warned when turn-apply failed (non-fatal there): the coturn checks stay warnings so the run does not fail over it.
     local turn_fail=fail; [ "${TURN_APPLY_FAILED:-0}" = 1 ] && turn_fail=warn
     if systemctl is-active --quiet coturn; then ok "service coturn active"; else "$turn_fail" "service coturn NOT active"; [ "$turn_fail" = fail ] && problems=$((problems+1)); fi
-    if ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qF "$rtc_pub:3478" && ! ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):'; then
+    if ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qF "$rtc_pub:3478" && ! ss -H -ulpn 2>/dev/null | awk '/"turnserver"/ && $4 ~ /^(0\.0\.0\.0|\*|\[::\]):/ { f = 1 } END { exit !f }'; then
       ok "coturn listens on $rtc_pub:3478 only"
     else "$turn_fail" "coturn is not listening on $rtc_pub:3478 only"; [ "$turn_fail" = fail ] && problems=$((problems+1)); fi
     if nft list table inet betazen_turn >/dev/null 2>&1; then ok "TURN egress rules (nftables) loaded"; else "$turn_fail" "TURN egress rules (nftables table betazen_turn) missing"; [ "$turn_fail" = fail ] && problems=$((problems+1)); fi

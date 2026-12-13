@@ -1955,6 +1955,12 @@ turn_valid_ipv4() {
   for o in $1; do [ "$o" -le 255 ] || return 1; done
 }
 
+# stdin: `ss -H -ulpn`. True when turnserver has a wildcard LOCAL address. The peer column of a listening socket is always 0.0.0.0:*,
+# so the line as a whole must not be searched.
+turn_on_wildcard() {
+  awk '/"turnserver"/ && $4 ~ /^(0\.0\.0\.0|\*|\[::\]):/ { f = 1 } END { exit !f }'
+}
+
 # Relay port range: 1024-65535, 100..16384 ports, clear of the RTP range in force (default 10000-20000, optional 3rd and 4th
 # argument) and every service port of this server (Phase 13: also the ws-auth listener 3002 and the metrics listener 9464).
 valid_turn_range() {
@@ -2271,7 +2277,7 @@ op_turn_apply() {
       sleep 1
     done
     [ "$ok" = 1 ] || { echo "coturn is not listening on $pub:3478 (see journalctl -u coturn)" >&2; return 1; }
-    if ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):'; then echo "coturn listens on a wildcard address" >&2; return 1; fi
+    if ss -H -ulpn 2>/dev/null | turn_on_wildcard; then echo "coturn listens on a wildcard address" >&2; return 1; fi
     return 0
   }
   if ! turn_try; then
