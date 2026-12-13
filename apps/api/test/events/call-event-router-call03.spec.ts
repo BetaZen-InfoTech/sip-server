@@ -33,7 +33,8 @@ describe('CALL-03 events reach the application', () => {
   });
   const rows = () => h.db.col<{ type: string; body: string }>('event_outbox').find({ app_id: 'app-a' }).sort({ sequence: 1 }).toArray();
   const types = async () => (await rows()).map((r) => r.type);
-  const body = async (type: string) => JSON.parse((await rows()).find((r) => r.type === type)!.body);
+  // The runtime stores the state of the call first and the event right after it, so a test that saw the state waits for the event.
+  const body = async (type: string) => JSON.parse((await until(async () => (await rows()).find((r) => r.type === type) ?? null)).body);
   const sess = async (sid: string) => (await h.session(sid))!;
 
   it('attended transfer: consult_started, transferred, one completed; a cancelled one is transfer_failed', async () => {

@@ -46,16 +46,22 @@ describe('test database pool', () => {
   afterAll(async () => real?.close(), 120_000);
 
   it('gives back a used database exactly as migrate() leaves a new one', async () => {
-    const first = await take();
-    const name = first.db.databaseName;
-    for (const c of Object.keys(expected)) await first.db.collection(c).deleteMany({});
-    await first.db.collection('counters').insertOne({ _id: 'left-over' } as never);
-    await first.db.collection('audit_logs').insertOne({ _id: 'left-over' } as never, { bypassDocumentValidation: true });
-    await first.close();
-    const again = await take();
-    expect(again.db.databaseName).toBe(name);
     expect(Object.keys(expected).length).toBeGreaterThan(50);
-    expect(await snapshot(again.db)).toEqual(expected);
+    // The pool is shared by all jest workers: another one may take the database between close() and take(). Then try again.
+    let same = false;
+    for (let i = 0; !same && i < 20; i++) {
+      const first = await take();
+      const name = first.db.databaseName;
+      for (const c of Object.keys(expected)) await first.db.collection(c).deleteMany({});
+      await first.db.collection('counters').insertOne({ _id: 'left-over' } as never);
+      await first.db.collection('audit_logs').insertOne({ _id: 'left-over' } as never, { bypassDocumentValidation: true });
+      await first.close();
+      const again = await take();
+      same = again.db.databaseName === name;
+      if (same) expect(await snapshot(again.db)).toEqual(expected);
+      else await again.close();
+    }
+    expect(same).toBe(true);
   }, 600_000);
 
   it('never hands one database to two open stores', async () => {
