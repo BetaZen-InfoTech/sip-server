@@ -3,6 +3,8 @@
 Status: IMPLEMENTED (not yet VERIFIED; live checks in [TESTING.md](TESTING.md)).
 In the panel: **Network & VPN**, **Network Planner**, **Firewall**, **Downloads Center**, guide "Network, IP addresses and firewall".
 
+Step-by-step runbooks: [server security hardening](runbooks/server-security-hardening.md), [management VPN](runbooks/management-vpn.md), [hardware cabling](runbooks/hardware-cabling-and-ont.md), [CRS326](runbooks/mikrotik-crs326-ports-vlans.md) and [CCR2004](runbooks/mikrotik-ccr2004-routing-vpn.md).
+
 ## Purpose
 
 Show what the server's network really looks like, plan address ranges without overlaps, and change only the parts this product is allowed to change, with a server-side timed rollback.

@@ -3,6 +3,8 @@
 Status: IMPLEMENTED (generators and verification written; **not VERIFIED**: needs a real CRS326/CCR2004 or a RouterOS CHR, see [TESTING.md](TESTING.md)).
 In the panel: **MikroTik Manager**, **Downloads Center**, guide "MikroTik setup (RouterOS)".
 
+Step-by-step runbooks: [CRS326 ports and VLANs](runbooks/mikrotik-crs326-ports-vlans.md) and [CCR2004 routing and office VPN](runbooks/mikrotik-ccr2004-routing-vpn.md). Where they differ from this guide, the runbooks follow the code (file names are `<profile>-<label>.rsc`; the router tunnel interface must exist, and the router must be added as a VPN peer, before any CCR2004 file can be generated).
+
 ## Scope and honesty
 
 * Generated files are for **RouterOS 7.12 or newer** on CRS326 and CCR2004. The version is entered by you or parsed from a pasted `/system/resource/print`.

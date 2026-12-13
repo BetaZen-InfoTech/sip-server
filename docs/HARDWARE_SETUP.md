@@ -3,6 +3,8 @@
 Status: IMPLEMENTED (panel and generators written; not yet VERIFIED against real devices, see the live checks in [TESTING.md](TESTING.md)).
 In the panel: **Hardware Connection Center** (devices, ports, cables, diagram, labels, operator handoffs) and the guide "Hardware connection".
 
+Step-by-step runbooks: [hardware cabling and operator ONT connection](runbooks/hardware-cabling-and-ont.md), [CRS326 ports and VLANs](runbooks/mikrotik-crs326-ports-vlans.md), [CCR2004 routing and office VPN](runbooks/mikrotik-ccr2004-routing-vpn.md). The runbooks follow the code where this guide differs: the router end of the tunnel is `wg-betazen` (the VPS end is `wg-bzoffice`), and the supported models include CRS326-24G-2S+RM/IN, CRS326-24S+2Q+RM, CCR2004-16G-2S+, CCR2004-16G-2S+PC and CCR2004-1G-12S+2XS.
+
 ## Purpose
 
 Describe, record and print how the operator connections, the switch, the router and this server are cabled, and keep the operator-supplied parameters for each handoff.

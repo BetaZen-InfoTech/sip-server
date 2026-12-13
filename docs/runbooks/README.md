@@ -17,6 +17,11 @@ One page per supported operation. Each page names where every command runs (Pane
 | [Diagnostics](diagnostics.md) | Diagnostics |
 | [Command Center (jobs, runs, manual commands)](command-center.md) | Jobs |
 | [Uninstall](uninstall.md) | Server (plan) and console |
+| [Server security hardening](server-security-hardening.md) | Diagnostics, Firewall, Server |
+| [Management VPN (WireGuard)](management-vpn.md) | VPN Manager, Network & VPN |
+| [Hardware cabling and operator ONT connection](hardware-cabling-and-ont.md) | Hardware Connection Center |
+| [MikroTik CRS326 switch: ports and VLANs](mikrotik-crs326-ports-vlans.md) | Hardware Connection Center, MikroTik Manager |
+| [MikroTik CCR2004 router: carrier routing and office VPN](mikrotik-ccr2004-routing-vpn.md) | VPN Manager, MikroTik Manager |
 | [DNS records](dns.md) | Domains & SSL |
 | [TLS certificates](tls.md) | Domains & SSL |
 | [First trunk and test call](sip-first-trunk-and-test-call.md) | SIP |
@@ -45,7 +50,7 @@ The documents are bundled into the panel as plain text. Raw HTML in a document, 
 
 ## Network, VPN and hardware
 
-The Phase 5 pages (Network & VPN, Network Planner, VPN Manager, Firewall, Hardware Connection Center, MikroTik Manager, Downloads Center) are part of the release. Their step-by-step guides are the top-level documents, which the Documentation page lists under Guides: [HARDWARE_SETUP.md](../HARDWARE_SETUP.md), [NETWORK_CONFIGURATION.md](../NETWORK_CONFIGURATION.md), [MIKROTIK_SETUP.md](../MIKROTIK_SETUP.md) (CRS326 and CCR2004) and [VPN_SETUP.md](../VPN_SETUP.md). The four carrier runbooks above link to them. Separate runbook-format pages for these four guides are not written; the guides carry the purpose, prerequisites, steps, expected result, errors and rollback.
+The Phase 5 pages (Network & VPN, Network Planner, VPN Manager, Firewall, Hardware Connection Center, MikroTik Manager, Downloads Center) are part of the release. Their step-by-step guides are the top-level documents, which the Documentation page lists under Guides: [HARDWARE_SETUP.md](../HARDWARE_SETUP.md), [NETWORK_CONFIGURATION.md](../NETWORK_CONFIGURATION.md), [MIKROTIK_SETUP.md](../MIKROTIK_SETUP.md) (CRS326 and CCR2004) and [VPN_SETUP.md](../VPN_SETUP.md). The four carrier runbooks above link to them. The step-by-step runbook pages for these guides are [hardware cabling and operator ONT connection](hardware-cabling-and-ont.md), [MikroTik CRS326 ports and VLANs](mikrotik-crs326-ports-vlans.md), [MikroTik CCR2004 routing and office VPN](mikrotik-ccr2004-routing-vpn.md), [management VPN](management-vpn.md) and [server security hardening](server-security-hardening.md). Where a guide and a runbook differ, the runbook follows the code.
 
 ## Adding a runbook
 

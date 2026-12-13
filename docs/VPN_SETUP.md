@@ -3,6 +3,8 @@
 Status: IMPLEMENTED (not yet VERIFIED; live checks 4 to 6 in [TESTING.md](TESTING.md)).
 In the panel: **VPN Manager**, **Network & VPN**, guide "WireGuard VPN setup".
 
+Step-by-step runbooks: [management VPN](runbooks/management-vpn.md) and, for the office router end, [CCR2004 routing and office VPN](runbooks/mikrotik-ccr2004-routing-vpn.md). See also [server security hardening](runbooks/server-security-hardening.md).
+
 ## Purpose
 
 Two WireGuard server interfaces on this VPS (ADR-70):

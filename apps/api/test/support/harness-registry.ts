@@ -5,6 +5,8 @@
  * after that sweep tears itself down (it compares its generation with `sweepGeneration()`).
  */
 export const liveHarnesses = new Set<() => Promise<void>>();
+/** Resources shared by all tests of one file (the test database pool connection); closed after the harnesses. */
+export const fileCleanups = new Set<() => Promise<void>>();
 let generation = 0;
 export const sweepGeneration = (): number => generation;
 
@@ -13,4 +15,7 @@ export async function closeLeakedHarnesses(): Promise<void> {
   const fns = [...liveHarnesses];
   liveHarnesses.clear();
   await Promise.allSettled(fns.map((f) => f()));
+  const shared = [...fileCleanups];
+  fileCleanups.clear();
+  await Promise.allSettled(shared.map((f) => f()));
 }
