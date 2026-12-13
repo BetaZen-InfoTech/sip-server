@@ -199,40 +199,52 @@ export class MetaCallService implements MetaCallHooks {
     // Atomic claim: of two StasisStart events for one session only one may dial.
     const claimed = await this.requests().findOneAndUpdate({ _id: q.sessionId, state: 'originating', expires_at: { $gte: this.d.now() } }, { $set: { state: 'linked' } });
     if (!claimed) return refuse('the whatsapp call request was already claimed');
-    const c = await this.d.connections.byIdOrNull(req.connection_id);
-    if (!c || c.trunk_name !== q.trunk) return refuse('the call request does not belong to this trunk');
-    if (digitsOf(req.destination) !== digitsOf(q.destination)) return refuse('the destination does not match the call request');
-    if (c.state !== 'active' || !c.outbound_enabled || c.calling_direction === 'inbound') return refuse('business-initiated calling is not active on this connection');
-    // Consent and opt-out are re-checked at dial time: they may have changed since the request.
-    const oo = this.d.optOut();
-    if (oo) {
-      const r = await oo.isOptedOut(req.destination, 'automated', c.app_id).catch(() => ({ optedOut: true }));
-      if (r.optedOut) {
-        await this.requests().updateOne({ _id: q.sessionId }, { $set: { state: 'refused', refusal: 'opted_out' } });
-        return refuse('the destination has opted out of calls', 'opt_out');
-      }
-    }
-    try {
-      await this.d.permissions.gate(c, digitsOf(req.destination));
-    } catch (err) {
-      if (err instanceof MetaError) {
-        await this.requests().updateOne({ _id: q.sessionId }, { $set: { state: 'refused', refusal: err.code } });
-        return refuse(err.message);
-      }
-      throw err;
-    }
-    const ep = await this.d.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: req.endpoint_id, enabled: true });
-    if (!ep) return refuse('the calling endpoint is not available');
-    if (this.d.outboundAllowed && !(await this.d.outboundAllowed(ep.username, `+${digitsOf(req.destination)}`).catch(() => false))) return refuse('the application policy does not allow this call');
-    await this.links().updateOne({ _id: `sid:${q.sessionId}` }, { $set: { updated_at: this.d.now() }, $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'business_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: this.d.now() } }, { upsert: true });
-    return {
-      ok: true,
-      wa: { connection_id: c._id, phone_number_id: c.phone_number_id, wacid: null },
-      owner: { appId: req.app_id, tenantId: req.tenant_id, voiceAccountId: req.voice_account_id, metadata: { ...(req.metadata ?? {}), channel: 'whatsapp' } },
-      dialNumber: `+${digitsOf(req.destination)}`,
-      callerId: c.business_number,
-      endpointUsername: ep.username,
+    // The claim is ours now, and the sweeper only looks at 'originating': from here on nobody else tells the application
+    // how this request ended. So every refusal closes the request and carries its owner, which is what makes the
+    // runtime publish call.failed for it. (The refusals above have no owner: the sweeper, or the call that holds the claim, reports those.)
+    const owner = { appId: req.app_id, tenantId: req.tenant_id, voiceAccountId: req.voice_account_id, metadata: { ...(req.metadata ?? {}), channel: 'whatsapp' } };
+    const refuseClaimed = async (why: string, refusal: string, reason: 'rejected' | 'opt_out' | 'failed' = 'rejected', cause = 21): Promise<MetaOutboundPlan> => {
+      await this.requests()
+        .updateOne({ _id: q.sessionId, state: 'linked' }, { $set: { state: 'refused', refusal } })
+        .catch((e) => this.d.log('warn', `could not close the refused call request ${q.sessionId}: ${String(e)}`));
+      return { ok: false, reason, cause, why, owner };
     };
+    try {
+      const c = await this.d.connections.byIdOrNull(req.connection_id);
+      if (!c || c.trunk_name !== q.trunk) return await refuseClaimed('the call request does not belong to this trunk', 'trunk_mismatch');
+      if (digitsOf(req.destination) !== digitsOf(q.destination)) return await refuseClaimed('the destination does not match the call request', 'destination_mismatch');
+      if (c.state !== 'active' || !c.outbound_enabled || c.calling_direction === 'inbound') return await refuseClaimed('business-initiated calling is not active on this connection', 'not_active');
+      // Consent and opt-out are re-checked at dial time: they may have changed since the request.
+      const oo = this.d.optOut();
+      if (oo) {
+        const r = await oo.isOptedOut(req.destination, 'automated', c.app_id).catch(() => ({ optedOut: true }));
+        if (r.optedOut) {
+          return await refuseClaimed('the destination has opted out of calls', 'opted_out', 'opt_out');
+        }
+      }
+      try {
+        await this.d.permissions.gate(c, digitsOf(req.destination));
+      } catch (err) {
+        if (err instanceof MetaError) return await refuseClaimed(err.message, err.code);
+        throw err;
+      }
+      const ep = await this.d.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: req.endpoint_id, enabled: true });
+      if (!ep) return await refuseClaimed('the calling endpoint is not available', 'no_endpoint');
+      if (this.d.outboundAllowed && !(await this.d.outboundAllowed(ep.username, `+${digitsOf(req.destination)}`).catch(() => false))) return await refuseClaimed('the application policy does not allow this call', 'policy_denied');
+      await this.links().updateOne({ _id: `sid:${q.sessionId}` }, { $set: { updated_at: this.d.now() }, $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'business_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: this.d.now() } }, { upsert: true });
+      return {
+        ok: true,
+        wa: { connection_id: c._id, phone_number_id: c.phone_number_id, wacid: null },
+        owner,
+        dialNumber: `+${digitsOf(req.destination)}`,
+        callerId: c.business_number,
+        endpointUsername: ep.username,
+      };
+    } catch (err) {
+      // A database or Graph failure after the claim: refuse (fail closed), and still tell the application.
+      this.d.log('warn', `whatsapp outbound planning failed: ${err instanceof Error ? err.message : String(err)}`);
+      return await refuseClaimed('whatsapp calling is unavailable', 'planning_failed', 'failed', 34);
+    }
   }
 
   // ------------------------------------------------------------------------ /v1 createWhatsAppCall

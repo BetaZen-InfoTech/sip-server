@@ -43,6 +43,7 @@ Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cut
   - A device that drops its join before the call is touched no longer ends the caller's call (also when Asterisk answers 409 or 412).
   - The DID "after X seconds" fallback also applies to calls that ring through push.
   - A business-initiated WhatsApp call nobody answered ends as `call.failed` with reason `not_answered` (if the event cannot be published, the next sweep tries again).
+  - A business-initiated WhatsApp call that is refused after the employee answered (consent withdrawn, opt-out, connection or endpoint no longer available, policy, kill switch, capacity, fraud limits, or an internal error) now sends the application `call.failed`. Before, the application heard nothing, and some of these requests stayed `linked` for good.
   - A handover offer no longer replaces a ring that is waiting for its agent to reconnect (the call stayed on hold music with owner commands refused). When a handover offer replaces an earlier one while its push is on the way, only the devices that got the old push are cancelled.
   - The spend estimate of a call that was admitted and then refused is released. An extra leg an IVR or AI dials that is refused (capacity or calls per second) no longer releases the estimate of the whole live call.
   - A webhook attempt ends within 30 seconds, inside the worker's lease, so an event is not sent twice.
@@ -56,6 +57,7 @@ Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cut
   - A burst of TURN credential requests larger than the hourly limit admitted nobody; it now admits up to the limit. The limit is still never exceeded.
   - A WhatsApp connection without its Meta app secret answers Meta's own webhook with 503 (Meta retries) until the secret is stored, and the `/v1` relay (`POST /v1/integrations/meta/webhook-relay`) with 409 `meta_not_ready`. Neither counts a signature failure. `meta_not_ready` is now in that route's documented errors (OpenAPI and SDK error lists).
   - Live job output stops about 2 seconds after the owner session ends, and an open stream no longer keeps an unattended session alive.
+  - A job event stream that fails while its headers are being sent no longer keeps its place in the limit of open streams.
   - Job output redaction also covers `--password X` options, escaped JSON, values cut off at the end of a line, and secrets in very long lines.
 - **Panel.**
   - The Diagnostics and Downloads pages no longer go blank on first load.

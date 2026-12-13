@@ -51,7 +51,8 @@ describe('WhatsApp (Meta) calls and SIP fraud protection', () => {
     await w.h.ctx.calls.setOutboundBlocked(true, 'owner-1');
     w.h.stub.answer(`bz-o-${r.id}`);
     const doc = await until(() => sessionOf(r.id));
-    expect(doc).toMatchObject({ state: 'failed', end_reason: 'kill_switch', channel: 'whatsapp' });
+    expect(doc).toMatchObject({ state: 'failed', end_reason: 'kill_switch', channel: 'whatsapp', app_id: w.a.app._id, voice_account_id: vaId });
+    await until(async () => (await w.h.db.col('event_outbox' as never).countDocuments({ session_id: r.id, type: 'call.failed' } as never)) === 1);
     expect(trunkLegs()).toHaveLength(0);
   });
 

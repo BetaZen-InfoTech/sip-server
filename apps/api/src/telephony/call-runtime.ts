@@ -1314,6 +1314,8 @@ export class CallRuntime extends EventEmitter {
       return null;
     });
     if (!plan) return refuse('failed', 34, 'whatsapp calling is unavailable');
+    // The owner goes on the session before any refusal below: without it the application never hears how its call ended.
+    if (plan.owner) Object.assign(extra, { app_id: plan.owner.appId, tenant_id: plan.owner.tenantId, voice_account_id: plan.owner.voiceAccountId ?? null, app_metadata: plan.owner.metadata ?? null });
     if (!plan.ok) return refuse(plan.reason, plan.cause, plan.why);
     const settings = await this.settings();
     if (settings.outboundBlocked) return refuse('kill_switch', 21, 'outbound calling is blocked');

@@ -33,7 +33,7 @@ export interface MetaInboundQuery {
 }
 
 /** A refusal may carry the connection's ownership so the refused call is still recorded under its application. */
-export type MetaRefusal = { ok: false; reason: EndReason; cause: number; why: string; wa?: WaCallInfo; owner?: { appId: string; tenantId: string | null } };
+export type MetaRefusal = { ok: false; reason: EndReason; cause: number; why: string; wa?: WaCallInfo; owner?: { appId: string; tenantId: string | null; voiceAccountId?: string | null; metadata?: Record<string, string> | null } };
 
 export type MetaInboundPlan =
   | MetaRefusal

@@ -106,6 +106,7 @@ import { cert, makeApp, makeEnv, startReceiver, until, type Env, type Receiver }
 
     rx.respond.status = 302;
     rx.respond.headers.Location = 'https://127.0.0.1:1/elsewhere';
+    rx.respond.headers['Retry-After'] = '60'; // keeps it in 'retrying': with the 30 ms test backoff a slow machine sees it dead already
     const e2 = (await publish(app._id))!;
     await until(async () => (await state(e2.eventId)).attempts >= 1 && (await state(e2.eventId)).state !== 'in_flight');
     expect(await state(e2.eventId)).toMatchObject({ state: 'retrying', last_http_status: 302 });

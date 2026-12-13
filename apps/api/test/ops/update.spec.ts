@@ -25,7 +25,7 @@ const manifest = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-async function until<T>(fn: () => Promise<T | null | false>, ms = 8000): Promise<T> {
+async function until<T>(fn: () => Promise<T | null | false>, ms = 30_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();

@@ -194,5 +194,38 @@ describe('WhatsApp (Meta) calls through the call runtime', () => {
     const doc = await until(() => w.h.db.col<CallSessionDoc>('call_sessions').findOne({ _id: r.id as never }));
     expect(doc).toMatchObject({ state: 'failed', channel: 'whatsapp' });
     expect(await w.h.db.col('meta_outbound_requests').findOne({ _id: r.id as never })).toMatchObject({ state: 'refused', refusal: 'whatsapp_permission_required' });
+    await heardFailedOnce(r.id);
+  });
+
+  /** The application heard call.failed for the id it was given, exactly once, and no sweep adds a second one. */
+  async function heardFailedOnce(id: string): Promise<void> {
+    const failed = () => w.h.db.col('event_outbox' as never).countDocuments({ session_id: id, type: 'call.failed' } as never);
+    await until(async () => (await failed()) === 1);
+    await w.h.ctx.meta.calls.sweepOnce();
+    expect(await failed()).toBe(1);
+  }
+
+  it.each([
+    ['the connection stopped taking outbound calls', 'not_active', () => w.h.ctx.meta.connections.update(c._id, { outboundEnabled: false }, OWNER)],
+    ['the employee endpoint was disabled', 'no_endpoint', () => w.h.db.col('sip_endpoints').updateOne({ username: endpointUser } as never, { $set: { enabled: false } } as never)],
+    [
+      'planning failed with an unexpected error',
+      'planning_failed',
+      async () => {
+        (w.h.ctx.meta.calls as unknown as { d: { permissions: { gate: () => Promise<never> } } }).d.permissions.gate = () => Promise.reject(new Error('db down'));
+      },
+    ],
+  ])('a call refused between ring and answer closes its request and the application hears call.failed once: %s', async (_name, refusal, change) => {
+    await w.h.ctx.meta.connections.setRoute(c._id, { kind: 'voice_account', voiceAccountId: vaId }, OWNER);
+    await activate();
+    w.graph.state.perms.set(WA_DIGITS, { status: 'temporary', allowed: true });
+    const r = await create({ metadata: { orderId: 'A-2' } });
+    await change();
+    w.h.stub.answer(`bz-o-${r.id}`);
+    const doc = await until(() => w.h.db.col<CallSessionDoc>('call_sessions').findOne({ _id: r.id as never }));
+    expect(doc).toMatchObject({ state: 'failed', channel: 'whatsapp', app_id: w.a.app._id, voice_account_id: vaId });
+    expect(doc.app_metadata).toMatchObject({ orderId: 'A-2' });
+    expect(await w.h.db.col('meta_outbound_requests').findOne({ _id: r.id as never })).toMatchObject({ state: 'refused', refusal });
+    await heardFailedOnce(r.id);
   });
 });

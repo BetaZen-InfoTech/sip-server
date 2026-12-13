@@ -130,25 +130,27 @@ export class OperationsController {
     const first = await this.ctx.jobs.linesAfter(id, next);
     if (!first) throw new ApiError(404, 'not_found', 'job not found');
     if (openStreams >= MAX_STREAMS) throw new ApiError(429, 'too_many_streams', 'too many open event streams; use polling', { retryAfter: 5 });
+    // Count this stream and open the try in one step: every path out of here, including a throw from
+    // setHeader/flushHeaders on an already-aborted client, must reach the finally that decrements.
     openStreams++;
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store, no-transform');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders();
-    let closed = false;
-    req.on('close', () => {
-      closed = true;
-    });
-    const send = (event: string, data: unknown, eventId?: number) => {
-      res.write(`${eventId !== undefined ? `id: ${eventId}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-    let lastStatus = '';
-    let lastBeat = Date.now();
-    let lastCheck = Date.now(); // the guard has just validated the session
-    const token = String(req.cookies?.[sessionCookieName(this.ctx.config.COOKIE_SECURE)] ?? '');
-    const startedAt = Date.now();
     try {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      let closed = false;
+      req.on('close', () => {
+        closed = true;
+      });
+      const send = (event: string, data: unknown, eventId?: number) => {
+        res.write(`${eventId !== undefined ? `id: ${eventId}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      let lastStatus = '';
+      let lastBeat = Date.now();
+      let lastCheck = Date.now(); // the guard has just validated the session
+      const token = String(req.cookies?.[sessionCookieName(this.ctx.config.COOKIE_SECURE)] ?? '');
+      const startedAt = Date.now();
       for (let snap: typeof first | null = first; !closed && Date.now() - startedAt < MAX_STREAM_MS; snap = await this.ctx.jobs.linesAfter(id, next)) {
         if (!snap) break;
         if (Date.now() - lastCheck >= SESSION_CHECK_MS) {
