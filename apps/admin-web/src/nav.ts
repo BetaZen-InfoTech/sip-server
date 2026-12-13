@@ -42,3 +42,17 @@ export const PAGES = [
 ] as const;
 
 export const pageExists = (id: string): boolean => PAGES.some((p) => p.id === id);
+
+export type PageId = (typeof PAGES)[number]['id'];
+
+/** Sidebar sections. Visual headers only; every page appears in exactly one group. */
+export const NAV_GROUPS: { title: string; ids: readonly PageId[] }[] = [
+  { title: 'Overview', ids: ['overview'] },
+  { title: 'Setup & Server', ids: ['setup', 'server', 'ssh', 'config', 'diagnostics'] },
+  { title: 'Network', ids: ['domains', 'network', 'network-planner', 'vpn', 'firewall', 'hardware', 'mikrotik', 'downloads'] },
+  { title: 'Telephony', ids: ['sip', 'sip-security', 'calls', 'ivr'] },
+  { title: 'AI & Voice', ids: ['ai-providers', 'ai-agents', 'translation', 'ai-sessions'] },
+  { title: 'Operations', ids: ['monitoring', 'alerts', 'billing', 'backups', 'updates', 'recovery', 'compliance'] },
+  { title: 'Integrations', ids: ['applications', 'webrtc', 'whatsapp', 'api', 'guides'] },
+  { title: 'System', ids: ['docs', 'jobs', 'sessions', 'audit', 'security'] },
+];

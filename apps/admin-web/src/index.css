@@ -21,3 +21,30 @@
 @utility label {
   @apply mb-1 block text-sm font-medium text-slate-700;
 }
+
+/* App shell: the document fills the viewport; the shell root sets its own overflow-hidden. */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Thin, neutral scrollbars for internal scroll containers (works on dark and light backgrounds). */
+.scrollbar-slim {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.5) transparent;
+}
+.scrollbar-slim::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scrollbar-slim::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.45);
+  border-radius: 9999px;
+}
+.scrollbar-slim:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.7);
+}
