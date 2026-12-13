@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, onAuthLost, type AuthState } from './api';
 import { Enrollment } from './auth/Enrollment';
 import { Login } from './auth/Login';
@@ -116,7 +116,14 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
+  const mainRef = useRef<HTMLElement>(null);
   useTick(30_000);
+
+  // <main> is the scroll container, so it would keep its position when another page opens. A layout effect runs before the
+  // pages' own effects: a documentation link that scrolls to its heading still wins.
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [page]);
 
   useEffect(() => {
     const onHash = () => setPage(pageFromHash());
@@ -226,7 +233,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
             </aside>
           </>
         )}
-        <main className="flex-1 overflow-y-auto scrollbar-slim">
+        <main ref={mainRef} className="flex-1 overflow-y-auto scrollbar-slim">
           <div className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
           {page === 'overview' && <Overview />}
           {page === 'setup' && <Setup />}

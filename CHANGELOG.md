@@ -2,6 +2,18 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.8.2] - 2026-12-14
+
+A new shell for the admin panel. No migration, no change to the API.
+
+### Changed
+- The sidebar groups its links in eight labelled sections (Overview, Setup & Server, Network, Telephony, AI & Voice, Operations, Integrations, System). Page addresses are unchanged.
+- The sidebar and the page scroll independently; the header stays in place.
+- On phones the menu opens as a drawer over the page. Escape, a tap outside or choosing a page closes it, and the keyboard focus moves into it and back.
+
+### Fixed
+- A page now always opens at its top, whatever the scroll position of the page before it.
+
 ## [0.8.1] - 2026-12-14
 
 Attended transfer, call park and encryption of recordings at rest, with one installer security fix.

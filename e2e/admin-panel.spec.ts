@@ -128,6 +128,10 @@ async function signIn(page: Page, secret: string, second: { recoveryCode?: strin
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
+/** How far the page can scroll sideways. The shell scrolls <main>, so the document alone would not show content that is too wide. */
+const sideways = (page: Page) =>
+  page.evaluate(() => Math.max(0, ...[document.documentElement, ...document.querySelectorAll('main')].map((e) => e.scrollWidth - e.clientWidth)));
+
 /** Opens a page from the navigation; on phones the sidebar is behind the menu button. */
 async function openPage(page: Page, name: string) {
   // After a reload the shell may not be rendered yet; deciding on the menu button before then skips opening it.
@@ -639,7 +643,7 @@ test.describe.serial('owner admin panel', () => {
     await page.getByTestId('did-alloc-+919876500001').getByRole('button', { name: 'Release' }).click();
     await expect(page.getByTestId('did-alloc-+919876500001')).toHaveCount(0);
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on application tabs').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -710,7 +714,7 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('button', { name: 'Save APNs key' }).click();
     await expect(page.getByText('Exactly 10 capital letters or digits.').first()).toBeVisible();
     await expect(page.getByText('Paste the .p8 key including the BEGIN/END PRIVATE KEY lines.')).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on the Push tab').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -778,7 +782,7 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('tab', { name: 'Softphone (test)' }).click();
     if (!REMOTE) await expect(page.getByTestId('softphone-unavailable')).toContainText('not installed');
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on WebRTC & Devices').toBeLessThanOrEqual(1);
     // Applying TURN settings where nothing is installed is answered with an honest 503; that is the outcome asserted above.
     expect(problems.filter((p) => !/^HTTP 503 POST \/admin\/v1\/rtc\/apply$/.test(p) && !/status of 503/.test(p))).toEqual([]);
@@ -912,7 +916,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(op.getByText('curl', { exact: true })).toBeVisible();
     await expect(page.getByTestId('api-websocket')).toBeVisible();
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on API reference').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -941,7 +945,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('recording-policy')).toBeVisible();
     await expect(page.getByTestId('kill-switch')).toContainText('outbound allowed');
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on Calls').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -1103,7 +1107,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('runs-empty')).toBeVisible();
 
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on the IVR editor').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -1147,7 +1151,7 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('ai-media')).toBeVisible();
     await expect(page.getByTestId('ai-settings')).toBeVisible();
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on AI providers').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -1201,7 +1205,7 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('button', { name: 'IVR, AI agents and translation' }).click();
     await expect(page.getByTestId('guide-ai')).toBeVisible();
     await expect(page.locator('[role="alert"].bg-rose-50')).toHaveCount(0);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, 'horizontal overflow on AI sessions or the guide').toBeLessThanOrEqual(1);
     expect(problems).toEqual([]);
   });
@@ -1209,7 +1213,7 @@ test.describe.serial('owner admin panel', () => {
   // ---------------------------------------------------------------- Phase 12 (monitoring, billing, backups, updates, recovery, compliance)
 
   const noOverflow = async (page: Page, where: string) => {
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await sideways(page);
     expect(overflow, `horizontal overflow on ${where}`).toBeLessThanOrEqual(1);
   };
 
@@ -1958,15 +1962,18 @@ test.describe.serial('owner admin panel', () => {
     await page.goto('/');
     await signIn(page, secret);
     for (const name of ['Overview', 'Setup Center', 'Server', 'SSH & root', 'Configuration Center', 'Diagnostics', 'Domains & SSL', 'Network & VPN', 'Network Planner', 'VPN Manager', 'Firewall', 'Hardware Connection Center', 'MikroTik Manager', 'Downloads Center', 'SIP', 'SIP security', 'Calls', 'IVR', 'AI providers', 'AI agents', 'Translation', 'AI sessions & usage', 'Monitoring', 'Alerts', 'Billing', 'Backups', 'Update Center', 'Recovery Center', 'Compliance', 'Applications', 'WebRTC & Devices', 'WhatsApp calling', 'API reference', 'Integration guides', 'Documentation', 'Jobs', 'Sessions', 'Audit log', 'Security']) {
+      await page.locator('main').evaluate((e) => e.scrollTo(0, e.scrollHeight));
       await openPage(page, name);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      // A page opens at its top, wherever the previous one was scrolled to.
+      expect(await page.locator('main').evaluate((e) => e.scrollTop), `scroll position of ${name}`).toBe(0);
       await page.waitForLoadState('networkidle');
       await page.reload();
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       await page.waitForLoadState('networkidle');
       await expect(page.locator('[role="alert"].bg-rose-50'), `error banner on ${name}`).toHaveCount(0);
       // No page may scroll sideways (phones): wide content must scroll inside its own container.
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const overflow = await sideways(page);
       expect(overflow, `horizontal overflow on ${name}`).toBeLessThanOrEqual(1);
     }
     expect(problems).toEqual([]);

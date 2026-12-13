@@ -40,7 +40,7 @@ export function Docs() {
   useEffect(() => {
     if (!doc) return;
     if (loc.anchor) document.getElementById(`doc-${loc.anchor}`)?.scrollIntoView({ block: 'start' });
-    else window.scrollTo({ top: 0 });
+    else document.querySelector('main')?.scrollTo({ top: 0 }); // the shell scrolls <main>, not the window
   }, [doc, loc.anchor]);
 
   return (

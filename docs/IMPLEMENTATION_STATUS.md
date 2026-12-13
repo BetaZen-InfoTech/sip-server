@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-14. State of `main`: release 0.8.1 (0.8.0 plus attended transfer, call park and recording encryption; 0.8.0 was Phases 5, 11, 13 and 15, the gap round and two bug-hunt rounds). History: 0.4.0 to 0.5.1 are in the CHANGELOG.
+Last updated: 2026-12-14. State of `main`: release 0.8.2 (a new sidebar for the panel on top of 0.8.1; 0.8.1 was 0.8.0 plus attended transfer, call park and recording encryption; 0.8.0 was Phases 5, 11, 13 and 15, the gap round and two bug-hunt rounds). History: 0.4.0 to 0.5.1 are in the CHANGELOG.
 
 ## Phase summary
 
