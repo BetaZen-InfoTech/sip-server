@@ -75,7 +75,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.7.0"
+INSTALLER_VERSION="0.8.0"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -422,7 +422,11 @@ pf_fail() { fail "$*"; PREFLIGHT_FAILS=$((PREFLIGHT_FAILS + 1)); }
 # (upgrades staged by the helper, which verified it already) nothing is checked here.
 verify_signed_chain() {
   local m="$SCRIPT_DIR/release-manifest.json" sig="$SCRIPT_DIR/release-manifest.json.sig" key=/etc/betazen-sip/release-signing.pub raw want got
-  { [ -f "$m" ] || [ -f "$sig" ]; } || return 0
+  if ! { [ -f "$m" ] || [ -f "$sig" ]; }; then
+    # Not a failure: a console tarball is checked by its .sha256, and a modified installer could skip any check here anyway.
+    [ ! -s "$key" ] || case "$SCRIPT_DIR" in /var/lib/betazen-sip/updates/*) true;; *) false;; esac || warn "a release key is pinned but this bundle carries no signed manifest: verify the tarball's sha256 against the release page before continuing"
+    return 0
+  fi
   [ -f "$m" ] && [ -f "$sig" ] || { pf_fail "release-manifest.json and release-manifest.json.sig must both sit next to the installer"; return 0; }
   [ -s "$key" ] || { pf_fail "a signed manifest is present but no release key is pinned: run 'sudo bash install.sh --release-key=FILE' with the public key you trust"; return 0; }
   raw="$(mktemp)"
@@ -471,7 +475,9 @@ preflight() {
 
   if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then ok "Clock synchronized (NTP)"; else warn "clock is not NTP-synchronized; TOTP, TLS and CDR times depend on it"; fi
 
-  if curl -fsSI -m 15 "$ASTERISK_URL" >/dev/null; then ok "Internet: downloads.asterisk.org reachable"; else pf_fail "cannot reach downloads.asterisk.org over HTTPS"; fi
+  # Only needed while the Asterisk build is still pending (an upgrade of a built server downloads nothing from there).
+  if [ "$previously_installed" = yes ] && [ "$REPAIR" != 1 ] && stage_done s60_asterisk_build; then info "Asterisk build already done: downloads.asterisk.org not needed"
+  elif curl -fsSI -m 15 "$ASTERISK_URL" >/dev/null; then ok "Internet: downloads.asterisk.org reachable"; else pf_fail "cannot reach downloads.asterisk.org over HTTPS"; fi
 
   [ -d /usr/local/cpanel ] && pf_fail "cPanel detected: not supported on a cPanel server (blueprint 8)"
 
@@ -506,6 +512,9 @@ preflight() {
     name="$(sed -n 's/.*(("\([^"]*\)".*/\1/p' <<<"$proc")"
     pid="$(sed -n 's/.*pid=\([0-9]*\).*/\1/p' <<<"$proc")"
     [ -z "$name" ] && name="unknown"
+    # A kernel WireGuard socket has no owning process: on a re-run its UDP port is the panel's own VPN (wg show lists it).
+    if [ "$previously_installed" = yes ] && [ "$name" = unknown ] && [ -z "$pid" ] \
+       && wg show all listen-port 2>/dev/null | awk '{print $2}' | grep -qx "${local_addr##*:}"; then continue; fi
     # Our own Node.js services are recognised by executable path (Node names its thread "MainThread").
     exe="$( [ -n "$pid" ] && readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
     if [ "$previously_installed" = yes ] && [ "${exe#"$PREFIX"/runtime/}" != "$exe" ]; then continue; fi
@@ -523,7 +532,8 @@ preflight() {
   if [ "$DB_MODE" = local ]; then
     # MongoDB 5.0+ on x86_64 needs AVX.
     if grep -qw avx /proc/cpuinfo; then ok "Database: local MongoDB $MONGODB_SERIES (CPU supports AVX)"; else pf_fail "this CPU lacks AVX, which MongoDB $MONGODB_SERIES requires: use --mongodb=remote"; fi
-    if curl -fsSI -m 15 "$MONGODB_KEY_URL" >/dev/null; then ok "Internet: MongoDB repository reachable"; else pf_fail "cannot reach $MONGODB_KEY_URL"; fi
+    if [ "$previously_installed" = yes ] && [ "$REPAIR" != 1 ] && stage_done s40_mongodb; then info "MongoDB repository already set up: key URL not needed"
+    elif curl -fsSI -m 15 "$MONGODB_KEY_URL" >/dev/null; then ok "Internet: MongoDB repository reachable"; else pf_fail "cannot reach $MONGODB_KEY_URL"; fi
   else
     ok "Database: remote MongoDB${REMOTE_URI:+ ($(sed -E 's#^(mongodb(\+srv)?://)([^@/]*@)?([^/?]+).*#\1\4#' <<<"$REMOTE_URI"))}"
   fi
@@ -1304,7 +1314,11 @@ EOF
 
   # Database checks and migrations run from the NEW release before traffic is switched to it.
   cli_admin "$dest" db-check || die "MongoDB check failed: the database must be reachable, version 7.0+, and a replica set"
-  local migrate_out; migrate_out="$(cli_admin "$dest" migrate)" || { printf '%s\n' "$migrate_out"; die "database migration failed"; }
+  local migrate_out; migrate_out="$(cli_admin "$dest" migrate)" || {
+    printf '%s\n' "$migrate_out"
+    warn "Migrations are recorded one by one: some may already be applied. If so, the previous release can no longer restart (its schema check refuses newer migrations). Fix the cause and run this installer again (it resumes) before any restart or reboot of the API, or restore the pre-upgrade backup."
+    die "database migration failed"
+  }
   printf '%s\n' "$migrate_out"
   local migrated=0
   case "$migrate_out" in applied:*) migrated=1 ;; esac
@@ -1796,6 +1810,7 @@ EOF
   if "$HELPER" turn-apply "$want" "$(env_get "$rtenv" TURN_RELAY_MIN)" "$(env_get "$rtenv" TURN_RELAY_MAX)"; then
     ok "WebRTC: coturn $want (STUN/TURN on $pub:3478), WSS signalling at /rtc/ws"
   else
+    TURN_APPLY_FAILED=1
     warn "WebRTC: coturn could not be applied (see above); WebRTC calling is unavailable until it is fixed. Re-run the installer or use WebRTC & Devices in the panel."
   fi
 }
@@ -1894,7 +1909,7 @@ s152_sip_guard() {
     die "nginx has no http_auth_request_module: the WebRTC ticket check cannot work. Install the distribution nginx package (nginx-full or nginx-core) and run the installer again"
   fi
   # fail2ban reads the Asterisk security log (logger.conf routes the security channel to it).
-  install -d -m 0755 -o asterisk -g asterisk /var/log/asterisk
+  install -d -m 0750 -o asterisk -g asterisk /var/log/asterisk
   [ -f /var/log/asterisk/security.log ] || install -m 0640 -o asterisk -g asterisk /dev/null /var/log/asterisk/security.log
   install -d -m 0755 -o root -g root /etc/fail2ban/jail.d
   if [ ! -f /etc/fail2ban/jail.d/betazen-sip.local ]; then
@@ -2402,7 +2417,7 @@ UNIT
 # service fail to start is removed again and the service restarted: this stage warns, it never aborts.
 s155_hardening() {
   info "Applying systemd hardening drop-ins"
-  local unit dir f changed
+  local unit dir f changed restart_units=""
   harden_unit() { # <unit> <dropin-body-file-content from stdin>
     unit="$1"; dir="/etc/systemd/system/$unit.d"; f="$dir/20-betazen-hardening.conf"
     local body; body="$(cat)"
@@ -2411,21 +2426,31 @@ s155_hardening() {
     install -d -m 0755 "$dir"
     printf '%s\n' "$body" > "$f"; chmod 0644 "$f"
     changed=1
+    restart_units="$restart_units $unit"
     systemctl daemon-reload
     return 0
   }
   restart_checked() { # <unit> [only-if-idle-asterisk]
     local u="$1"
     systemctl is-active --quiet "$u" || return 0
-    if [ "$u" = asterisk.service ]; then
-      local n; n="$(asterisk -rx 'core show channels count' 2>/dev/null | awk '/active call/ {print $1}' | head -1)"
-      if [ "${n:-1}" != 0 ]; then warn "asterisk has active calls: hardening applies at its next restart"; return 0; fi
+    # Only asterisk and coturn drop calls when restarted; mongod is restarted normally (the API reconnects).
+    if [ "$u" = asterisk.service ] || [ "$u" = coturn.service ]; then
+      if systemctl is-active --quiet asterisk.service; then
+        local n; n="$(asterisk -rx 'core show channels count' 2>/dev/null | awk '/active call/ {print $1}' | head -1 || true)"
+        # A deferred restart is remembered, so the next installer run restarts (and checks) the unit with its drop-in.
+        if [ -z "$n" ]; then warn "could not read the active call count: hardening of $u applies at the next installer run or restart"; touch "$STATE/hardening-pending-$u"; return 0; fi
+        if [ "$n" != 0 ]; then warn "asterisk has active calls: hardening of $u applies at the next installer run or restart"; touch "$STATE/hardening-pending-$u"; return 0; fi
+      fi
     fi
     if ! systemctl restart "$u" 2>/dev/null || ! systemctl is-active --quiet "$u"; then
       warn "$u failed with the hardening drop-in: removing it"
       rm -f "/etc/systemd/system/$u.d/20-betazen-hardening.conf"
       systemctl daemon-reload; systemctl restart "$u" 2>/dev/null || true
       return 1
+    fi
+    rm -f "$STATE/hardening-pending-$u"
+    if [ "$u" = asterisk.service ]; then
+      local w; for w in $(seq 1 30); do asterisk -rx 'core show version' >/dev/null 2>&1 && break; sleep 1; done
     fi
     return 0
   }
@@ -2480,6 +2505,7 @@ RestrictSUIDSGID=yes
 EOF
   fi
   for u in betazen-api.service betazen-agent.service asterisk.service coturn.service mongod.service; do
+    case " $restart_units " in *" $u "*) ;; *) [ -f "$STATE/hardening-pending-$u" ] || continue;; esac
     [ -f "/etc/systemd/system/$u.d/20-betazen-hardening.conf" ] || continue
     systemctl is-active --quiet "$u" || continue
     restart_checked "$u" || continue
@@ -2621,11 +2647,13 @@ health() {
   local rtenv="$ETC/runtime.env" rtc_pub rmin rmax hdrs_ws
   rtc_pub="$(env_get "$rtenv" RTC_PUBLIC_IPV4)"; rmin="$(env_get "$rtenv" TURN_RELAY_MIN)"; rmax="$(env_get "$rtenv" TURN_RELAY_MAX)"
   if [ "$(env_get "$rtenv" TURN_ENABLED)" = 1 ]; then
-    if systemctl is-active --quiet coturn; then ok "service coturn active"; else fail "service coturn NOT active"; problems=$((problems+1)); fi
+    # s118 already warned when turn-apply failed (non-fatal there): the coturn checks stay warnings so the run does not fail over it.
+    local turn_fail=fail; [ "${TURN_APPLY_FAILED:-0}" = 1 ] && turn_fail=warn
+    if systemctl is-active --quiet coturn; then ok "service coturn active"; else "$turn_fail" "service coturn NOT active"; [ "$turn_fail" = fail ] && problems=$((problems+1)); fi
     if ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qF "$rtc_pub:3478" && ! ss -H -ulpn 2>/dev/null | grep -F turnserver | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):'; then
       ok "coturn listens on $rtc_pub:3478 only"
-    else fail "coturn is not listening on $rtc_pub:3478 only"; problems=$((problems+1)); fi
-    if nft list table inet betazen_turn >/dev/null 2>&1; then ok "TURN egress rules (nftables) loaded"; else fail "TURN egress rules (nftables table betazen_turn) missing"; problems=$((problems+1)); fi
+    else "$turn_fail" "coturn is not listening on $rtc_pub:3478 only"; [ "$turn_fail" = fail ] && problems=$((problems+1)); fi
+    if nft list table inet betazen_turn >/dev/null 2>&1; then ok "TURN egress rules (nftables) loaded"; else "$turn_fail" "TURN egress rules (nftables table betazen_turn) missing"; [ "$turn_fail" = fail ] && problems=$((problems+1)); fi
     if ufw status | grep -qE "(^|[[:space:]])$rmin[:-]$rmax"; then fail "firewall allows the TURN relay port range $rmin-$rmax"; problems=$((problems+1)); else ok "TURN relay ports $rmin-$rmax are not open to the internet"; fi
   else
     info "WebRTC/TURN disabled (TURN_ENABLED=$(env_get "$rtenv" TURN_ENABLED)); skipping coturn checks"
@@ -2904,6 +2932,8 @@ if [ "$REPAIR" = 1 ] && [ "$ALLOW_CALL_DROP" != 1 ] && command -v asterisk >/dev
 fi
 [ "$REPAIR" != 1 ] || info "Repair: every stage runs again (services are restarted); existing secrets, data and the Asterisk build (when the pinned version is installed) are kept"
 journal "START installer=$INSTALLER_VERSION mode=$MODE${REPAIR:+ repair=$REPAIR}"
+# On an upgrade s10/s40 are skipped, so the first apt calls (s117, s118) must not trigger needrestart's service restarts either.
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
 for s in "${STAGES[@]}"; do
   if [ "$REPAIR" != 1 ] && stage_done "$s"; then info "stage $s already done: skipping"; continue; fi
   CURRENT_STAGE="$s"

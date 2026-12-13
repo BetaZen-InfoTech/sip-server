@@ -21,7 +21,7 @@ export function SecurityKeysCard() {
   async function register() {
     const label = name.trim();
     if (!label || label.length > 60) return;
-    await reg.run(
+    const ok = await reg.run(
       () =>
         withStepUp(async () => {
           const options = await api<CreationOptionsJSON>('POST', '/security/webauthn/register/options', {});
@@ -35,7 +35,7 @@ export function SecurityKeysCard() {
         }),
       'Security key added.',
     );
-    setName('');
+    if (ok !== undefined) setName('');
     void state.reload();
   }
 

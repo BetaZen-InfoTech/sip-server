@@ -164,7 +164,7 @@ export class NetworkPlanner implements NetworkPlannerApi {
           if (input.purpose !== 'reserved' && !isPrivate(chosen)) throw new NetError('cidr_invalid', `${chosen.cidr} is not a private (RFC 1918 / CGNAT) range`);
           const findings = await this.checkIn([chosen.cidr], { asPlanned: true }, tx);
           // A declared office/management LAN may overlap observed or carrier networks: that becomes a recorded conflict.
-          const blocking = findings.filter((f) => !(manual && f.other.source !== 'planned'));
+          const blocking = findings.filter((f) => !(manual && (f.other.source === 'observed' || f.other.source === 'carrier_supplied')));
           if (blocking.length) throw new NetError('cidr_overlap', `${chosen.cidr} overlaps ${blocking.map((f) => f.other.cidr).join(', ')}`, { findings: blocking });
         } else {
           const prefix = input.prefixLength ?? DEFAULT_PREFIX[input.purpose]!;

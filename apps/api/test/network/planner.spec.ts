@@ -82,6 +82,8 @@ describe('CIDR planner', () => {
     expect(await h.planner.conflictCount()).toBe(1);
     await alloc('vps_private', { cidr: '192.168.50.0/24' });
     await expect(alloc('office_lan', { cidr: '192.168.50.0/25' })).rejects.toMatchObject({ code: 'cidr_overlap' });
+    // a second declared LAN inside the first declared one is refused too
+    await expect(alloc('office_lan', { cidr: '192.168.1.0/25' })).rejects.toMatchObject({ code: 'cidr_overlap' });
   });
 
   it('releases an allocation and frees the range; the unique index covers planned ranges', async () => {

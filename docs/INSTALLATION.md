@@ -1,6 +1,6 @@
 # Installation
 
-> **Installer** (`INSTALLER_VERSION` 0.7.0 in the file; the stage list below is the one on `main`, which also contains Phases 5, 11, 13 and 15).
+> **Installer** (`INSTALLER_VERSION` 0.8.0 in the file).
 > It installs the infrastructure layer plus the controller application: Node.js runtime, MongoDB (local) or a connection to your
 > MongoDB (remote), owner admin API, public `/v1` API, the privileged agent and the admin panel, served over HTTPS on the server IP
 > (and on `sip-admin.<your-domain>` once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
@@ -64,13 +64,13 @@ Unattended installs: `sudo bash install.sh --config=/root/install.conf` (see sec
 ## 3. Run (VPS SSH shell, as root)
 
 ```bash
-scp dist-release/betazen-sip-0.7.0.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.8.0.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.7.0.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.7.0.tar.gz
-sudo bash betazen-sip-0.7.0/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.7.0/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.7.0/install.sh
+sha256sum betazen-sip-0.8.0.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.8.0.tar.gz
+sudo bash betazen-sip-0.8.0/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.8.0/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.0/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
 
@@ -79,7 +79,7 @@ sudo tail -f /var/log/betazen-sip/install.log
 Before the run, create A records for `sip-admin.<domain>` and `sip-api.<domain>` with the server's IPv4 address. If you use Cloudflare, set them to DNS only (grey cloud). Then add the domain to the command:
 
 ```bash
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.7.0/install.sh --domain=example.com
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.0/install.sh --domain=example.com
 ```
 
 At the end of the run the installer:
@@ -106,7 +106,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.7.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 
@@ -148,7 +148,7 @@ Later sign-ins need the password, a **console code** and the authenticator code.
 `betazen-sip login-token` (valid 10 minutes). The email OTP replaces the console code once SMTP is set up.
 
 Local console commands (root): `betazen-sip status | enroll-token | login-token | verify-audit | self-test |
-owner reset --confirm`, and for maintenance `db-check | migrate | db-provision-user`. The wrapper runs as the
+owner reset --confirm`, and for maintenance `db-check | migrate | db-provision-user | domain-auto | email-otp status|off --confirm | import-legacy-pg | sdk-generate`. The wrapper runs as the
 unprivileged `betazen-api` user; maintenance commands receive the schema-owner connection through a file
 descriptor opened by root.
 
@@ -183,7 +183,7 @@ Extra installer option: `--rotate-turn-secret` makes a new TURN secret. Credenti
 
 Ports added in 0.7.0: **3478 udp+tcp** (TURN/STUN) and **5349 tcp** (TURN over TLS, only when configured). WebRTC signalling uses 443. The relay range (default 49152-49999) and ARI 8088 are never public. After an upgrade, open WebRTC & Devices in the panel and run the checks.
 
-The stages added since 0.7.0 (`s147_meta_tls`, `s152_sip_guard`, `s155_network`, `s155_setup_ops`, `s155_hardening`) are described in sections 10, 14 and 15.
+The stages added in 0.8.0 (`s147_meta_tls`, `s152_sip_guard`, `s155_network`, `s155_setup_ops`, `s155_hardening`) are described in sections 10, 14 and 15.
 
 Managed config files start with `Managed by BetaZen SIP Controller`. Before a managed file is changed its
 previous version is copied to `/var/lib/betazen-sip/config-backups/<timestamp>/`. Files without the marker
@@ -248,7 +248,7 @@ Two stages run on every install and upgrade (they are in `ALWAYS_STAGES`) and ar
 | Stage | What it does |
 |---|---|
 | `s152_sip_guard` | Checks that nginx has `ngx_http_auth_request_module` (needed for the WebSocket ticket check; stops with a clear message when missing), makes sure `/var/log/asterisk/security.log` exists, writes the default fail2ban jail `betazen-asterisk` (SIP ports 5060 and 5061 only) **only when the file does not exist**, reloads fail2ban, and reports whether the ticket listener `127.0.0.1:3002` is up (it starts with `betazen-api`; warns when it is bound to anything else). |
-| `s155_hardening` | Writes systemd drop-ins `20-betazen-hardening.conf` for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod` (a local one only). It never edits the base units; a service that fails to restart with its drop-in gets the drop-in removed again and the installer warns. Asterisk with active calls is not restarted: the drop-in applies at its next restart. |
+| `s155_hardening` | Writes systemd drop-ins `20-betazen-hardening.conf` for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod` (a local one only). It never edits the base units; a service that fails to restart with its drop-in gets the drop-in removed again and the installer warns. Asterisk and coturn are not restarted while Asterisk has active calls (or the count cannot be read): the next installer run restarts them. |
 
 Also changed on upgrade: the nginx `/rtc/ws` snippet (ticket check, no query string in the access log, `proxy_bind 127.0.0.2`), two lines in `betazen-ratelimit.conf` (`betazen_rtcws` zone and the `betazen_noargs` log format), the RTP range written to `runtime.env` by `s118_webrtc`, and one directory for backup holds in `s150_ops`.
 
@@ -316,11 +316,13 @@ The always-stages, in order: `s110_app_release s115_agent s116_asterisk_generate
 | `s152_sip_guard` | Checks nginx has `ngx_http_auth_request_module` (stops with a clear message if not); creates `/var/log/asterisk/security.log`; writes the fail2ban jail `betazen-asterisk` only if absent, and **disabled** on an existing server; WebSocket ticket listener 127.0.0.1:3002 (loopback only) | Review SIP security > Bans and the ignore list, then enable the jail. Update WebRTC clients to request a ticket; the ticket mode starts in monitor for 7 days on an upgrade |
 | `s155_network` | `wireguard-tools`, `jq`, `/etc/wireguard/bz-keys` (0700), state directories, and `betazen-net-recover.service` (rolls back an unconfirmed network change after a reboot). Never writes `wg-bz*.conf`, sysctl, forwarding, netplan or the default route | Use Network Planner, VPN Manager, Firewall as needed; nothing changes by itself |
 | `s155_setup_ops` | logrotate for the BetaZen logs, journald limits (an existing retention is not shortened), the hourly drift timer, and the managed-file baselines (existing baselines are never replaced) | Open Configuration Center and Diagnostics; run the setup wizard probes |
-| `s155_hardening` | systemd hardening drop-ins for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod`; a drop-in that stops a service from starting is removed again with a warning. Asterisk with active calls is not restarted by the stage | Check the warnings in `install.log`; restart Asterisk in a quiet hour so its drop-in takes effect |
+| `s155_hardening` | systemd hardening drop-ins for `betazen-api`, `betazen-agent`, `asterisk`, `coturn` and `mongod`; a drop-in that stops a service from starting is removed again with a warning. Asterisk and coturn are not restarted by the stage while Asterisk has active calls | Check the warnings in `install.log`; run the installer again in a quiet hour (it restarts the units it put off) |
 | `s130_admin_site`, `s118_webrtc` | nginx snippets updated: the `/rtc/ws` ticket check (no query string in the access log, `proxy_bind 127.0.0.2`), body limits for the new import and upload routes | none |
 | `s115_agent` | The agent unit no longer sets `ProtectHome` (the helper manages `authorized_keys` of server users) and the helper has the new operations (network, SSH, secret rotation, config validation) | none |
 | `s117_call_runtime` | Also writes the minimal managed `confbridge.conf`, `queues.conf`, `features.conf`, `voicemail.conf` (only if absent or managed) | none |
 
 Behaviour that is deliberately **off or in monitor mode** on an upgrade, so existing traffic keeps working: the WebSocket ticket (monitor, 7 days), the fail2ban SIP jail (disabled), endpoint limits (loose: 100 calls per second and 1000 concurrent until you set them), AI disclosure templates (not required for existing application agents), the IVR external-number prefixes (merged into the fraud allow list). No new public port is opened by an upgrade; 3002 is loopback only.
+
+Release 0.8.0 installer behaviour on an upgrade: when the server is already built, the preflight no longer needs `downloads.asterisk.org` or the MongoDB key URL. A bundle without a signed manifest while a release key is pinned only warns (the tarball sha256 is the check). A failed `turn-apply` makes the coturn health checks warn, not fail. If a migration fails, a warning says the previous release may not restart and that you should run the installer again. `/var/log/asterisk` is mode 0750 and `needrestart` is suppressed during the upgrade. Asterisk and coturn are not restarted while Asterisk has active calls (the next installer run restarts them); `turn-apply` restarts coturn when a renewed TLS certificate (or an upgraded coturn binary) is newer than the running process, and reloads the TURN egress rules on every run. `mongod` is not gated on calls.
 
 An upgrade does not enable anything that costs money or calls out: AI stays off, the Meta, DNS provider and SMTP settings are yours to enter. Live checks of every stage are listed in [TESTING.md](TESTING.md); none has been run on a real server for this release.

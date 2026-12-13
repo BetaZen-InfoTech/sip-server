@@ -3,6 +3,7 @@ import type { RingSessionDoc } from '../../src/rtc/ring-model';
 import { until } from '../support/call-harness';
 import { eventData, eventTypes, inboundCall, internalCall, joinInvite, makeRingEnv, ringRow, sha256, type RingEnv } from '../support/ring-harness';
 
+import { RingService } from '../../src/rtc/ring.service';
 let e: RingEnv;
 afterEach(async () => {
   if (e) await e.close();
@@ -436,5 +437,76 @@ describe('ring session: losing and regaining the agent connection', () => {
     await until(async () => (await sess(e, sid))?.state === 'active');
     e.h.stub.hangup(j, 34);
     await until(async () => (await sess(e, sid))?.state === 'completed');
+  });
+});
+
+describe('ring session: a controller handover re-offer', () => {
+  const policy = { ringTimeoutSec: 30, joinTimeoutSec: 20, reconnectSec: 30, fallback: 'none' as const, directPush: false, pushTargets: 'voice_account' as const };
+
+  it('open() over a reconnecting row is refused: the row stays reconnecting and the reconnect window is untouched', async () => {
+    e = await makeRingEnv();
+    const { sid } = await internalCall(e);
+    const r = await answer(e, sid, { voiceAccountId: e.callee.id }).expect(200);
+    const j = joinInvite(e, e.callee.username, r.body.join.token);
+    await until(async () => (await sess(e, sid))?.state === 'active');
+    e.h.stub.hangup(j, 34);
+    await until(async () => (await ringRow(e, sid))?.state === 'reconnecting');
+    const before = (await ringRow(e, sid))!;
+    const doc = (await sess(e, sid))!;
+    const out = await e.h.ctx.ring.open(doc, policy, e.other.username);
+    expect(out.targetVoiceAccountId).toBe(e.callee.id); // the existing row's target, not the offered one
+    const after = (await ringRow(e, sid))!;
+    expect(after).toMatchObject({ state: 'reconnecting', target_voice_account_id: e.callee.id, version: before.version });
+    expect(after.offered_at.getTime()).toBe(before.offered_at.getTime());
+    expect(after.reconnect_deadline).toEqual(before.reconnect_deadline);
+  });
+
+  it('a re-offer that replaces the row while the first incoming push is in flight cancels the old targets only', async () => {
+    e = await makeRingEnv();
+    const { sid } = await internalCall(e);
+    const doc = (await sess(e, sid))!;
+    await e.h.ctx.ring.expire(sid); // the first offer ended unanswered: handover may offer again
+    const target = (deviceId: string) => ({ deviceId, platform: 'android' as const, kind: 'fcm' as const, token: `tok-${deviceId}`, environment: null, topic: null });
+    const byAccount: Record<string, ReturnType<typeof target>[]> = { [e.callee.id]: [target('dev-old')], [e.other.id]: [target('dev-new')] };
+    const sent: { type: string; deviceIds: string[] }[] = [];
+    let gate!: () => void;
+    const held = new Promise<void>((res) => (gate = res));
+    let first = true;
+    const svc = new RingService({
+      store: e.h.ctx.store,
+      audit: e.h.ctx.audit,
+      now: () => new Date(),
+      tenancy: e.h.ctx.tenancy,
+      policies: e.h.ctx.policies,
+      devices: { targetsFor: async (_a: string, _t: string | null, va: string) => byAccount[va] ?? [], markPushResult: async () => undefined } as never,
+      rtc: e.h.ctx.rtc,
+      push: {
+        send: async (_app: string, targets: { deviceId: string }[], msg: { type: string }) => {
+          sent.push({ type: msg.type, deviceIds: targets.map((t) => t.deviceId) });
+          if (msg.type === 'bz.incoming_call' && first) {
+            first = false;
+            await held;
+          }
+          return targets.map((t) => ({ deviceId: t.deviceId, ok: true, status: 200, error: null, tokenInvalid: false }));
+        },
+      } as never,
+      runtime: () => e.h.ctx.calls as never,
+    });
+    const pushing = { ...policy, directPush: true };
+    await svc.open(doc, pushing, e.callee.username); // replaces the missed row; its push to dev-old is held
+    await until(() => sent.length === 1);
+    await e.h.db.col('ring_sessions').updateOne({ _id: sid as never }, { $set: { state: 'missed' } });
+    await new Promise((r) => setTimeout(r, 5)); // a different offered_at
+    await svc.open(doc, pushing, e.other.username); // the re-offer replaces the row again; push to dev-new
+    await until(() => sent.length === 2);
+    gate();
+    await until(() => sent.length === 3);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([
+      { type: 'bz.incoming_call', deviceIds: ['dev-old'] },
+      { type: 'bz.incoming_call', deviceIds: ['dev-new'] },
+      { type: 'bz.call_cancelled', deviceIds: ['dev-old'] },
+    ]);
+    expect(await ringRow(e, sid)).toMatchObject({ state: 'ringing', target_voice_account_id: e.other.id });
   });
 });

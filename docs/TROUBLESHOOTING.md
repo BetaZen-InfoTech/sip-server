@@ -94,6 +94,7 @@ Each entry: what you see, what it means, what to do. Error codes are the `error.
 | `not_cloud_api` | The number is on the WhatsApp Business app, not the Cloud API. Migrate it at Meta. |
 | `can_receive_call_sip_blocked`, Meta codes 138024 / 138025 | SIP is not enabled for the number, or the app has no SIP server for it. Configure SIP at Meta, then run the checks again. |
 | Webhook verification fails at Meta | The callback URL must be the public HTTPS address with a valid certificate, and the verify token must match (reveal it again). |
+| Meta webhook answers 503, or the `/v1` relay answers `meta_not_ready` | The connection's app secret is not stored (Meta retries 503 by itself). Enter it under WhatsApp calling > the connection (app secret step), then run **Run checks**. |
 | Webhook events arrive but "rejected signatures" grows | The app secret stored here is not the secret of the Meta app that sends the events. Store the right secret. |
 | Calls to the number never arrive | Calling disabled at Meta (**Enable calling**), the number not eligible, SIP not applied, Meta IP ranges not confirmed (firewall closed), or the sip-meta hostname does not resolve to this server. WhatsApp clients can take up to 7 days to show changes. |
 | `407` repeats | Digest username or password mismatch. Use **Reset SIP password** (disables SIP for the number for a moment, then re-enables it), apply, and retry. If it persists, switch the username form (with or without `+`) and record which one Meta uses. |

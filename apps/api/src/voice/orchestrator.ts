@@ -139,8 +139,10 @@ export class VoiceOrchestrator implements VoiceController, VoiceOrchestratorApi 
       apiTool: async (c, req) => (this.tasks ? this.tasks.callTool(c.info(), req).catch(() => ({ ok: false })) : { ok: false }),
       callback: async (c, req) => {
         try {
-          const row = await this.tasks?.requestCallback(c.info(), { ...req, lang: st.runner?.engine.lang ?? '' });
+          const seen: { replayed?: boolean } = {};
+          const row = await this.tasks?.requestCallback(c.info(), { ...req, lang: st.runner?.engine.lang ?? '' }, seen);
           if (!row) return false;
+          if (seen.replayed) return true; // the same step again: the application already heard of this callback id
           await c.logEvent('callback_requested', { callbackId: row._id, flowId: req.flowId, node: req.node, number: row.number, dueAt: row.due_at.toISOString() }).catch(() => undefined);
           return true;
         } catch (err) {

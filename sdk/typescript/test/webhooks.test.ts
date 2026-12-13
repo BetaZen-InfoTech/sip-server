@@ -45,4 +45,7 @@ test('rejects tampering, wrong secrets, stale and malformed timestamps, missing 
   assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: { ...base, 'x-betazen-timestamp': 'abc' }, secrets: [v.secret], now })), 'bad_timestamp');
   assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: {}, secrets: [v.secret], now })), 'missing_header');
   assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: base, secrets: [], now })), 'no_secret');
+  // An empty secret is refused even next to a real one, and even when the signature was made with the empty key.
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: base, secrets: [v.secret, ''], now })), 'no_secret');
+  assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: { ...base, 'x-betazen-signature': signWebhook('', Number(base['x-betazen-timestamp']), v.body) }, secrets: [''], now })), 'no_secret');
 });

@@ -153,7 +153,8 @@ export class ArtifactService {
     if (filter.cursor) {
       const [t, id] = filter.cursor.split('|');
       const d = new Date(t ?? '');
-      if (!Number.isNaN(d.getTime()) && id) q.$or = [{ created_at: { $lt: d } }, { created_at: d, _id: { $lt: id } }];
+      if (Number.isNaN(d.getTime()) || !id) throw new NetError('validation_failed', 'invalid cursor');
+      q.$or = [{ created_at: { $lt: d } }, { created_at: d, _id: { $lt: id } }];
     }
     const docs = await this.col()
       .find(q, { sort: { created_at: -1, _id: -1 }, limit: limit + 1, projection: { content: 0, content_template: 0 } })

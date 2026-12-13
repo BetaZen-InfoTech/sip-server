@@ -10,7 +10,12 @@ export const DEV_MONGOD_VERSION = '8.0.40';
 
 export async function openDevMongo(): Promise<MongoStore> {
   const { MongoMemoryReplSet } = (await import('mongodb-memory-server-core')) as typeof import('mongodb-memory-server-core');
-  const rs = await MongoMemoryReplSet.create({ binary: { version: DEV_MONGOD_VERSION }, replSet: { count: 1, storageEngine: 'wiredTiger' } });
+  // launchTimeout: the library default (10 s) is too short on a loaded development machine (dev-only code path).
+  const rs = await MongoMemoryReplSet.create({
+    binary: { version: DEV_MONGOD_VERSION },
+    instanceOpts: [{ launchTimeout: 50_000 }],
+    replSet: { count: 1, storageEngine: 'wiredTiger' },
+  });
   const store = await MongoStore.connect(rs.getUri(), { dbName: 'betazen_dev' });
   const close = store.close.bind(store);
   // Stopping the store also stops the throw-away server.

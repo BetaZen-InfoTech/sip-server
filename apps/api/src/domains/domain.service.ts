@@ -55,7 +55,7 @@ export interface DomainUpdate {
   /** null clears an override and returns to auto-detection. */
   publicIpv4?: string | null;
   /** Per-role overrides of the hostname and whether the role is in use. */
-  hosts?: Record<string, { fqdn?: string; enabled?: boolean }>;
+  hosts?: Partial<Record<string, { fqdn?: string; enabled?: boolean }>>;
 }
 
 export interface RequestMeta {

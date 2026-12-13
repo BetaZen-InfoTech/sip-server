@@ -46,7 +46,7 @@ export class V1MetaController {
       b.tenantId = allowed[0]!;
     }
     return metaGuarded(async () => {
-      const r = await this.meta.connections.provisionFromApp(req.application!.app, b, metaOf(req));
+      const r = await this.meta.connections.provisionFromApp(req.application!.app, b, metaOf(req), allowed);
       return { connection: await this.meta.connections.appView(r.connection), created: r.created, ownerActionsRequired: r.created ? await this.meta.connections.ownerActionsRequired(r.connection) : [] };
     });
   }

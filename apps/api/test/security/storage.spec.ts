@@ -64,6 +64,20 @@ describe('SecretVault (SEC-11)', () => {
     await expect(new SecretVault(store, onlyNew).getByName('a.secret')).resolves.toBe('value-a');
   });
 
+  it('re-encrypts and counts a secret that holds both an old-key and a current-key version', async () => {
+    const vault1 = new SecretVault(store, keyring);
+    await vault1.put('mixed.secret', 'test', 'v-one');
+    const rotated: MasterKeyring = { current: 2, keys: new Map([...keyring.keys, [2, randomBytes(32)]]) };
+    const vault2 = new SecretVault(store, rotated);
+    await vault2.put('mixed.secret', 'test', 'v-two'); // new version under key 2, old version still under key 1
+    const doc = (await store.col<SecretDoc>('secrets').findOne({ name: 'mixed.secret' }))!;
+    expect(new Set(doc.versions.map((v) => v.key_version))).toEqual(new Set([1, 2]));
+    await expect(vault2.staleCount()).resolves.toBeGreaterThanOrEqual(1);
+    await expect(vault2.reencryptToCurrentKey()).resolves.toBe(1);
+    const after = (await store.col<SecretDoc>('secrets').findOne({ name: 'mixed.secret' }))!;
+    expect(after.versions.every((v) => v.key_version === 2)).toBe(true);
+  });
+
   it('validates keyring files and derives distinct purpose keys', () => {
     expect(() => parseKeyring('{}')).toThrow(SecretVaultError);
     expect(() => parseKeyring('{"current":1,"keys":{"1":"c2hvcnQ="}}')).toThrow(/32 bytes/);

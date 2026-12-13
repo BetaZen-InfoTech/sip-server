@@ -71,6 +71,9 @@ export function CallbacksTab({ flowId }: { flowId: string }) {
           </table>
         </TableWrap>
       )}
+      {rows && rows.length >= 100 && (
+        <p className="mt-2 text-xs text-slate-500" data-testid="callbacks-truncated">Showing the 100 most recent requests. Older ones are not listed.</p>
+      )}
     </div>
   );
 }

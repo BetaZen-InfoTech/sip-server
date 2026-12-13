@@ -44,12 +44,14 @@ function Inner({ session, policy }: { session: CallSessionView; policy: Supervis
   const prompt = policy.notice === 'prompt';
   const legs = session.legs.filter((l) => l.state === 'up');
 
+  const confirmBarge = (mode: SupervisionMode) => mode !== 'barge' || window.confirm('Barge joins the call. Everyone on the call will hear you and the recording will include your voice. Continue?');
   async function start(mode: SupervisionMode) {
+    if (!confirmBarge(mode)) return;
     await act.run(() => withStepUp(() => api('POST', `/supervision/calls/${session.id}/start`, { mode, supervisorEndpointId: chosen, ...(leg ? { targetLegId: leg } : {}) })));
     void sessions.reload();
   }
   async function change(mode: SupervisionMode) {
-    if (!current) return;
+    if (!current || !confirmBarge(mode)) return;
     await act.run(() => withStepUp(() => api('POST', `/supervision/sessions/${current.id}/mode`, { mode })));
     void sessions.reload();
   }

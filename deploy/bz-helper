@@ -2152,6 +2152,24 @@ op_turn_apply() {
     fi
   done
   local was_active=no; systemctl is-active --quiet coturn && was_active=yes
+  # Installer re-runs and upgrades call turn-apply every time: when every rendered file equals the live one and both units run,
+  # coturn is not restarted (a restart drops every relayed call).
+  local unchanged=no
+  if [ "$was_active" = yes ] && systemctl is-active --quiet betazen-turn-egress \
+     && cmp -s "$stage/turnserver.conf" "$TURN_CONF" && cmp -s "$stage/turn-egress.nft" "$TURN_NFT" \
+     && cmp -s "$stage/egress.service" "$TURN_EGRESS_UNIT" && cmp -s "$stage/dropin.conf" "$TURN_DROPIN"; then unchanged=yes; fi
+  # A renewed TLS certificate is only read at start: restart when a PEM is newer than the running coturn.
+  # An upgraded coturn package (unattended-upgrades) leaves the old binary running: restart when the binary is newer than the process.
+  local cstart=0
+  if [ "$unchanged" = yes ]; then
+    cstart="$(date -d "$(systemctl show -p ActiveEnterTimestamp --value coturn)" +%s 2>/dev/null || echo 0)"
+    local bin; bin="$(command -v turnserver 2>/dev/null || true)"
+    # Change time, not modification time: dpkg keeps the package's build time as the mtime of an installed file.
+    if [ -n "$bin" ] && [ -n "$(find "$bin" -newerct "@$cstart" 2>/dev/null)" ]; then unchanged=no; fi
+  fi
+  if [ "$unchanged" = yes ] && [ "$tls" = yes ]; then
+    if [ -n "$(find "$TURN_TLS_DIR" -name '*.pem' -newermt "@$cstart" 2>/dev/null)" ]; then unchanged=no; fi
+  fi
   local default_file=/etc/default/coturn default_backup=""
   if [ -f "$default_file" ]; then default_backup="$stage/prev/default"; cp -a "$default_file" "$default_backup"; fi
   local prev_env; prev_env="$stage/prev/runtime.env"; cp -a "$RUNTIME_ENV" "$prev_env"
@@ -2180,10 +2198,11 @@ op_turn_apply() {
     fi
     systemctl daemon-reload || return 1
     systemctl enable betazen-turn-egress >/dev/null 2>&1 || return 1
+    # The egress rules are always reloaded (that drops no relayed call): a flushed ruleset comes back even when nothing changed.
     systemctl restart betazen-turn-egress || { echo "nftables egress rules could not be loaded" >&2; return 1; }
     nft list table inet betazen_turn >/dev/null 2>&1 || { echo "nftables table betazen_turn is missing" >&2; return 1; }
     systemctl enable coturn >/dev/null 2>&1 || return 1
-    systemctl restart coturn || { echo "coturn did not start" >&2; return 1; }
+    if [ "$unchanged" = no ]; then systemctl restart coturn || { echo "coturn did not start" >&2; return 1; }; fi
     local ok=0 out
     for i in $(seq 1 10); do
       out="$(ss -H -ulpn 2>/dev/null | grep -F "$pub:3478" | grep -F turnserver || true)"

@@ -53,7 +53,7 @@ export function RingSessions() {
         if (!background) setNext(r.nextCursor);
         setError(null);
       } catch (e) {
-        if (!background) setError(e);
+        setError(e);
       } finally {
         setLoading(false);
       }
@@ -92,6 +92,12 @@ export function RingSessions() {
           ))}
         </select>
       </div>
+      {error && items ? (
+        <div data-testid="ring-refresh-failed">
+          <ErrorNote error={error} />
+          <p className="text-xs text-slate-500">The live refresh failed, the rows below may be out of date.</p>
+        </div>
+      ) : null}
       {loading && !items ? (
         <Loading />
       ) : error && !items ? (

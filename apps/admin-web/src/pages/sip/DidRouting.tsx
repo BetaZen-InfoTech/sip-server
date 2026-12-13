@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type DidFallback, type DidRoutingList, type DidSchedule, type DidTarget, type SipEndpoint, type SipOverview } from '../../api';
+import { api, ApiFailure, type DidFallback, type DidRoutingList, type DidSchedule, type DidTarget, type SipEndpoint, type SipOverview } from '../../api';
 import { useStepUp } from '../../StepUp';
 import { Badge, ErrorNote, Field, Spinner } from '../../ui';
 
@@ -90,7 +90,7 @@ function Editor({ did, current, endpoints, flows, onChanged }: { did: string; cu
       await withStepUp(fn);
       await onChanged();
     } catch (e) {
-      setError(e);
+      if (!(e instanceof ApiFailure && e.code === 'step_up_cancelled')) setError(e);
     } finally {
       setBusy('');
     }
@@ -183,6 +183,7 @@ function Editor({ did, current, endpoints, flows, onChanged }: { did: string; cu
 export function DidRoutingSection({ data }: { data: SipOverview }) {
   const [list, setList] = useState<DidRoutingList | null>(null);
   const [flows, setFlows] = useState<FlowRow[]>([]);
+  const [flowsError, setFlowsError] = useState<unknown>(null);
   const [error, setError] = useState<unknown>(null);
   const [open, setOpen] = useState<string | null>(null);
   const endpoints = data.endpoints.filter((e) => !e.appId && e.enabled);
@@ -195,12 +196,18 @@ export function DidRoutingSection({ data }: { data: SipOverview }) {
       setError(e);
     }
   }, []);
+  const loadFlows = useCallback(() => {
+    api<{ items?: FlowRow[]; flows?: FlowRow[] }>('GET', '/ivr/flows?limit=100', undefined, { background: true })
+      .then((r) => {
+        setFlows((r.items ?? r.flows ?? []).filter((f) => f.publishedVersion != null && !f.archived));
+        setFlowsError(null);
+      })
+      .catch((e) => setFlowsError(e));
+  }, []);
   useEffect(() => {
     void load();
-    api<{ items?: FlowRow[]; flows?: FlowRow[] }>('GET', '/ivr/flows?limit=100', undefined, { background: true })
-      .then((r) => setFlows((r.items ?? r.flows ?? []).filter((f) => f.publishedVersion != null && !f.archived)))
-      .catch(() => setFlows([]));
-  }, [load]);
+    loadFlows();
+  }, [load, loadFlows]);
 
   const dids = data.dids.filter((d) => d.enabled);
   const byDid = new Map((list?.items ?? []).map((i) => [i.did, i]));
@@ -208,6 +215,14 @@ export function DidRoutingSection({ data }: { data: SipOverview }) {
     <section className="card p-5" data-testid="sip-did-routing">
       <h2 className="font-medium">4c. Business hours and fallback per number</h2>
       <ErrorNote error={error} />
+      {flowsError ? (
+        <div data-testid="flows-load-failed">
+          <ErrorNote error={flowsError} />
+          <p className="mb-2 text-xs text-slate-500">
+            The list of IVR flows could not be read, so IVR targets are unavailable. <button type="button" className="underline" onClick={loadFlows}>Retry</button>
+          </p>
+        </div>
+      ) : null}
       {list && !list.active && (
         <div className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900" data-testid="routing-inactive">
           {list.inactiveReason}

@@ -73,6 +73,11 @@ export class SpendTracker {
     this.pending.push({ at: this.d.now().getTime(), app: appId, endpoint, micros, sessionId });
   }
 
+  /** Drops the admission estimate of a session that never became a call. */
+  removePending(sessionId: string): void {
+    if (this.pending.some((p) => p.sessionId === sessionId)) this.pending = this.pending.filter((p) => p.sessionId !== sessionId);
+  }
+
   /**
    * The watcher's running estimate of a live call replaces the 60 s admission estimate of that session and keeps it for another
    * SPEND_PENDING_TTL_MS after the last tick, so the cost of a long call that has just ended still counts until the rater has booked it.

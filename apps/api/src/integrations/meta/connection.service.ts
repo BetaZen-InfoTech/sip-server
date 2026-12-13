@@ -384,8 +384,10 @@ export class MetaConnectionService {
   }
 
   /** /v1: idempotent per (application, phone number id). */
-  async provisionFromApp(app: ApplicationDoc, raw: unknown, meta: RequestMeta = {}): Promise<{ connection: MetaConnectionDoc; created: boolean }> {
+  async provisionFromApp(app: ApplicationDoc, raw: unknown, meta: RequestMeta = {}, allowedTenants: string[] | null = null): Promise<{ connection: MetaConnectionDoc; created: boolean }> {
     const body = ProvisionMetaInput.parse(raw);
+    // A tenant-bound token may only provision inside its own tenants; a foreign tenant looks like an unknown one.
+    if (allowedTenants && (!body.tenantId || !allowedTenants.includes(body.tenantId))) throw new MetaError(404, 'not_found', 'tenant not found');
     const existing = await this.col().findOne({ phone_number_id: body.phoneNumberId });
     if (existing) {
       // No existence oracle: an application not mapped to this number gets the eligibility answer, never 'already connected'.

@@ -245,8 +245,8 @@ function ImportExport() {
   const [ok, setOk] = useState<string | null>(null);
 
   async function exportPlan(format: 'json' | 'yaml') {
-    const art = await a.run(() => api<ArtifactView>('POST', '/artifacts/export-plan', { format }));
-    if (art) saveBlob(await downloadArtifact(art.id));
+    const file = await a.run(async () => downloadArtifact((await api<ArtifactView>('POST', '/artifacts/export-plan', { format })).id));
+    if (file) saveBlob(file);
   }
   async function doPreview() {
     setLocal(null); setOk(null);

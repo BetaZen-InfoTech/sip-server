@@ -14,7 +14,7 @@ if (args[0] === 'asterisk-apply') {
     console.log(`stdin bytes=${all.length}`);
     console.log(`pjsip sha256=${createHash('sha256').update(pjsip).digest('hex')} matches=${createHash('sha256').update(pjsip).digest('hex') === args[3]}`);
     console.log(`dialplan sha256=${createHash('sha256').update(dialplan).digest('hex')} matches=${createHash('sha256').update(dialplan).digest('hex') === args[5]}`);
-    console.log(`plaintext-credentials-in-stdin=${/password = /.test(pjsip.toString())}`);
+    console.log(`carrier-login-line-in-stdin=${/password = /.test(pjsip.toString())}`);
   });
 } else if (args[0] === 'firewall-sip' && args.includes('198.51.100.99')) {
   console.error('ERROR: simulated firewall failure');

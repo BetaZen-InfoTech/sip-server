@@ -45,7 +45,7 @@ WhatsApp calling > the connection's tabs and checks, Applications > WAapi tab (s
 | Error | What to do |
 |---|---|
 | `409 qr_session_not_supported` | The application is a QR session. Register an official Cloud API number or use plain SIP voice accounts. |
-| `meta_not_ready` | The connection is not active or outbound is not enabled; finish the wizard. |
+| `meta_not_ready` | The connection is not active or outbound is not enabled; finish the wizard. On the webhook relay (409) or as Meta's webhook answering 503 it means the connection's app secret is not stored: enter it under WhatsApp calling > the connection. |
 | `whatsapp_permission_required` | The user has not granted call permission yet; request it and wait. |
 | `business_initiated_unavailable` | Meta does not offer business-initiated calls for that business number or country. |
 | 403 `binding_required` | The profile requires token binding; issue the token bound to the tenant. |

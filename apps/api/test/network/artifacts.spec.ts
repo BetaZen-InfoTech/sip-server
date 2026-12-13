@@ -94,6 +94,7 @@ describe('Downloads Center', () => {
     const p2 = await h.infra.artifacts.list({ kind: 'port_labels', limit: 2, cursor: p1.nextCursor! });
     expect(p2.items.length).toBeGreaterThanOrEqual(1);
     expect(new Set([...p1.items, ...p2.items].map((x) => x.id)).size).toBe(p1.items.length + p2.items.length);
+    await expect(h.infra.artifacts.list({ kind: 'port_labels', limit: 2, cursor: 'junk' })).rejects.toMatchObject({ code: 'validation_failed' });
   });
 });
 

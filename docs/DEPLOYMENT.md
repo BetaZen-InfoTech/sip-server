@@ -95,7 +95,7 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 - **Stages.** `s152_sip_guard` and `s155_hardening` run on every install and upgrade (see [INSTALLATION.md](INSTALLATION.md) section 10). Neither needs a flag.
 - **Port 3002** (WebSocket ticket check) is loopback only and has no firewall rule. Nginx must have `ngx_http_auth_request_module` (Ubuntu's `nginx`, `nginx-core` and `nginx-full` packages have it). The installer refuses to continue without it, because without the check `/rtc/ws` would be unauthenticated.
 - **Environment.** `BETAZEN_WS_AUTH_HOST` (loopback address only, default `127.0.0.1`) and `BETAZEN_WS_AUTH_PORT` (default `3002`, `0` switches the listener off for tests). They are not secrets and need no change.
-- **Client change.** WebRTC clients must send a ticket (`?bzt=...`) obtained from `POST /v1/webrtc/session` or `/v1/webrtc/ws-ticket`. For a rollout, switch the ticket mode to `monitor` (up to 7 days) in SIP security > WebSocket access, update the clients, watch the "without ticket" counter fall to zero, then return to `enforce`.
+- **Client change.** WebRTC clients must send a ticket (`?bzt=...`) obtained from `POST /v1/webrtc/session` or `/v1/webrtc/ws-ticket`. For a rollout, switch the ticket mode to `monitor` (up to 7 days) in SIP security > WebSocket access, update the clients, watch the "without ticket" counter fall to zero, then return to `enforce`. While the mode is `monitor`, the Setup Center shows the `security.ws_tickets` item as a warning; it turns done in `enforce`.
 - **Rolling back.** The code rollback of the Update Center works when migration `0011_hardening` was not applied; after it was applied use a restore of the pre-upgrade backup (the Update Center says which). The nginx and systemd changes are managed files that the previous release's installer rewrites.
 - **Checks after a deployment** are listed in [TESTING.md](TESTING.md) (Phase 13 live checks 1 to 13). Until they have run, none of the Phase 13 controls is VERIFIED.
 
@@ -104,7 +104,7 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 - `apps/api/test/ops/release-pipeline.spec.ts` runs sign, publish, bootstrap and the installer chain check with a throwaway key and a tiny fake release, and shows that a tampered manifest, tarball or signature, a swapped key and a wrong fingerprint are refused. It does not replace a real release.
 - `scripts/live/ins13-drill.sh` is the **live drill** for a disposable clean Ubuntu 24.04 server: two clean installs, SIGKILL mid-stage and resume, repair, a signed upgrade from the inbox, a forced failed upgrade with rollback, a port scan, and an evidence JSON. It refuses to run when it finds a production marker (`/etc/betazen-sip/PRODUCTION`), an installation it did not create, active calls, or when the hostname is not given. It has **not been run**: INS-13 stays BLOCKED until it is, on a server you can wipe.
 
-## 11. Upgrading from 0.7.0 to the current main
+## 11. Upgrading from 0.7.0 to 0.8.0
 
 The real upgrade, stage by stage, with what each one changes and what you must do afterwards, is [INSTALLATION.md](INSTALLATION.md) section 15. In short:
 

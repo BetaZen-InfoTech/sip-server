@@ -13,7 +13,8 @@ export const JobsQuery = z
     to: z.coerce.date().optional().describe('Created at or before (ISO 8601).'),
     cursor: z.string().max(200).optional().describe('nextCursor of the previous page.'),
     limit: z.coerce.number().int().min(1).max(100).default(30),
-  });
+  })
+  .strict();
 
 
 export const RunsQuery = z

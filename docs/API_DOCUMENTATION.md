@@ -81,7 +81,7 @@ A voice account is a SIP login that belongs to your application and one tenant.
 
 1. `POST /v1/voice-accounts` with `{tenantId, displayName, externalRef?, outboundDid?, allowedPrefixes?, codecs?, maxContacts?}` returns **201** with `{voiceAccount, sip: {username, password, domain, port, transports}, notice}`. **The password is shown once.**
 2. The account starts in state **`pending_apply`**. It becomes `active` only after the owner applies the SIP configuration (panel: SIP page), or automatically when the owner turned on auto-apply (about 30 seconds after the last change). A call from a pending account answers 409 `voice_account_not_ready`.
-3. Phones register only from networks the owner listed under SIP → Client networks (the firewall opens 5060 only to those).
+3. Phones register only from networks the owner listed under SIP → SIP access networks (Phone networks) (the firewall opens 5060 only to those).
 4. The extension comes from the range the owner set in your policy. Quota: `max_voice_accounts`; beyond it 429 `quota_exceeded` (`quota: "voice_accounts"`). App-initiated password rotations are limited to 10 per account per UTC day.
 5. `outboundDid` needs the owner's `allow_outbound` policy and a DID allocated to your application. `allowedPrefixes` must stay inside the policy prefixes.
 
@@ -130,6 +130,8 @@ Responses that carry a join token or TURN credentials are not stored by the idem
 ### Not in release 0.7.0
 
 These routes are **not registered** and answer 404, so nothing mocks them: other live call controls beyond answer, reject and rejoin; the `ai_agent` and `ivr` modes (Phase 10); `POST /v1/integrations/meta/connections` (Phase 11, Meta account needed, BLOCKED); `/v1/recordings` and `/v1/cdr` (Phase 12); `/v1/conferences` and `/v1/sip/endpoints`.
+
+Later releases added some of these: the `ai_agent` and `ivr` call modes, AI agent, IVR and transcript routes, and the Meta WhatsApp routes (`/v1/integrations/meta/...`) now exist (see the sections below and the generated OpenAPI document). This list describes release 0.7.0 only.
 
 ## Limits
 
@@ -377,7 +379,7 @@ Scopes: `whatsapp:permissions` (request and read WhatsApp call permissions), `te
 
 `createWhatsAppCall` body: `{ connectionId, voiceAccountId, to, metadata? }`. Checks in order: connection of the application and of the token's binding (404), state active and outbound enabled (409 `meta_not_ready`), business number country (403 `business_initiated_unavailable`), voice account, destination, opt-out (403 `opted_out`), user permission (403 `whatsapp_permission_required` with `status` and `expiresAt`), per-application call rate (429 `call_rate_limited`). 202 `{ callId, status: 'originating' }`: the agent's phone rings first, then the WhatsApp user is called. IVR or AI first is not available for outbound WhatsApp in this release.
 
-`relayMetaWebhook` body: `{ connectionId, signature, payload }` where `payload` is the **raw** webhook body in base64 (at most 700000 characters) and `signature` is Meta's `X-Hub-Signature-256` header value. The signature is checked with the connection's app secret; a bad one answers `422 validation_failed` with field `signature`. Response `{ accepted, duplicates, ignored }`.
+`relayMetaWebhook` body: `{ connectionId, signature, payload }` where `payload` is the **raw** webhook body in base64 (at most 700000 characters) and `signature` is Meta's `X-Hub-Signature-256` header value. The signature is checked with the connection's app secret; a bad one answers `422 validation_failed` with field `signature`. Response `{ accepted, duplicates, ignored }`. When the connection has no stored app secret the route answers `409 meta_not_ready`; the Meta calling webhook itself (not this route) answers `503` until the app secret is stored, so Meta retries.
 
 The Meta calling webhook itself (`GET|POST /v1/integrations/meta/webhook/:hookKey`) is called by Meta, has no token and is not in the OpenAPI document.
 

@@ -58,7 +58,8 @@ function equal(a: string, b: string): boolean {
  * rejects timestamps outside the window. Returns the parsed envelope. Throws WebhookVerificationError.
  */
 export function verifyWebhook(input: VerifyWebhookInput): EventEnvelope {
-  if (!input.secrets.length) throw new WebhookVerificationError('no_secret', 'no signing secret given');
+  // An empty secret (an unset environment variable, usually) would accept a signature anyone can compute.
+  if (!input.secrets.length || input.secrets.some((s) => typeof s !== 'string' || s.length === 0)) throw new WebhookVerificationError('no_secret', 'no signing secret given, or one of them is empty');
   const ts = header(input.headers, 'x-betazen-timestamp');
   const current = header(input.headers, 'x-betazen-signature');
   const previous = header(input.headers, 'x-betazen-signature-previous');

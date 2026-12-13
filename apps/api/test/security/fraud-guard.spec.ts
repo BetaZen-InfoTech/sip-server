@@ -117,6 +117,16 @@ describe('FraudGuardService', () => {
     expect(await adm({ appId: 'app-2', endpointUsername: null, sessionId: 'e' })).toMatchObject({ ok: false, reason: 'spend_unrated' });
   });
 
+  it('spend cap: release gives back the estimate of a call that was refused after admission', async () => {
+    await guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, spend: { ...DEFAULT_FRAUD_POLICY.spend, appDailyMicros: 5_000_000 } }, 'owner-1');
+    const a = { appId: 'app-1', endpointUsername: null };
+    for (const id of ['a', 'b', 'c']) expect((await adm({ ...a, sessionId: id })).ok).toBe(true);
+    expect(await adm({ ...a, sessionId: 'd' })).toMatchObject({ ok: false, reason: 'spend_cap_app' });
+    guard.release('b');
+    guard.release('c');
+    expect((await adm({ ...a, sessionId: 'e' })).ok).toBe(true);
+  });
+
   it('spend cap: parallel admissions cannot all pass during the rating await (3 of 20 with a 5 unit cap and 2 unit calls)', async () => {
     await guard.updatePolicy({ ...DEFAULT_FRAUD_POLICY, spend: { ...DEFAULT_FRAUD_POLICY.spend, appDailyMicros: 5_000_000 } }, 'owner-1');
     simulate.mockImplementation(async () => {

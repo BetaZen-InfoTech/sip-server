@@ -12,7 +12,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const express = require(require.resolve('express', { paths: [path.join(__dirname, '..', 'apps', 'api')] }));
-const api = path.join(__dirname, '..', 'apps', 'api', 'dist');
+// E2E_API_DIST: a run can load its own build of the API (a sibling of apps/api/dist, so relative lookups keep working).
+const api = process.env.E2E_API_DIST ? path.resolve(process.env.E2E_API_DIST) : path.join(__dirname, '..', 'apps', 'api', 'dist');
 const { loadConfig } = require(path.join(api, 'config'));
 const { createAppContext } = require(path.join(api, 'app-context'));
 const { migrate } = require(path.join(api, 'database', 'migrator'));
@@ -53,7 +54,8 @@ async function main() {
 
   const web = express();
   web.disable('x-powered-by');
-  const dist = path.join(__dirname, '..', 'apps', 'admin-web', 'dist');
+  // E2E_WEB_DIST: a run can serve its own build of the panel (parallel runs must not share a folder that is being rebuilt).
+  const dist = process.env.E2E_WEB_DIST ? path.resolve(process.env.E2E_WEB_DIST) : path.join(__dirname, '..', 'apps', 'admin-web', 'dist');
   const headers = (req, res) => {
     res.setHeader('Content-Security-Policy', cspFor(req.headers.host ?? 'localhost'));
     res.setHeader('Permissions-Policy', PERMISSIONS_POLICY);
@@ -65,7 +67,11 @@ async function main() {
   web.use(express.static(dist, { index: 'index.html' }));
   web.get(/^\/(?!admin\/v1).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   web.use(admin.getHttpAdapter().getInstance());
-  web.listen(PORT, '127.0.0.1', () => console.log(`e2e web+api on http://127.0.0.1:${PORT}`));
+  const webServer = web.listen(PORT, '127.0.0.1', () => console.log(`e2e web+api on http://127.0.0.1:${PORT}`));
+  // Like the nginx in front of the real panel: keep idle connections open well past Node's 5 s default. WebKit (Windows)
+  // cannot resend a POST body on a connection the server just closed ("rewinding of the data stream failed").
+  webServer.keepAliveTimeout = 65_000;
+  webServer.headersTimeout = 66_000;
 
   const consoleApp = express();
   consoleApp.post('/token/:purpose', async (req, res) => {

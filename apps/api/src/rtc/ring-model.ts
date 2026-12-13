@@ -204,13 +204,16 @@ export interface RingCoordinator {
   planIncoming(doc: CallSessionDoc, calleeUsername: string): Promise<RingPolicySnapshot | null>;
   /** Inserts the ring row (idempotent per call id) before the ringing event is published. */
   /** `targetUsername`: ring this voice account's endpoint instead of the call's first callee (an IVR or AI handover, AI-07). */
-  open(doc: CallSessionDoc, policy: RingPolicySnapshot, targetUsername?: string): Promise<{ expiresAt: Date; targetVoiceAccountId: string }>;
+  /** `replaceConnected`: a handover may take over a row still 'connected' to an agent who has left the call. */
+  open(doc: CallSessionDoc, policy: RingPolicySnapshot, targetUsername?: string, o?: { replaceConnected?: boolean }): Promise<{ expiresAt: Date; targetVoiceAccountId: string }>;
   expire(sid: string): Promise<RingOutcome>;
   joinExpired(sid: string): Promise<RingOutcome>;
   /** Validates a join attempt without using the token. */
   consumeJoin(username: string, tokenHash: string): Promise<{ sessionId: string; mode: 'first' | 'rejoin'; voiceAccountId: string; deviceId: string | null } | null>;
   /** Uses the token (atomic). False = lost the race or the token is not valid any more. */
   connected(sid: string, legId: string, tokenHash: string): Promise<boolean>;
+  /** A first join whose device dropped its INVITE before the call was touched: the token is usable again. Returns the join deadline. */
+  joinRetry(sid: string, tokenHash: string): Promise<Date | null>;
   legLost(sid: string, cause: number | null): Promise<{ reconnectUntil: Date } | null>;
   reconnectExpired(sid: string): Promise<boolean>;
   callEnded(doc: CallSessionDoc): Promise<void>;

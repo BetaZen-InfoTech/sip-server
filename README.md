@@ -4,7 +4,7 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.7.0, early development.** Done so far:
+> **Status: v0.8.0, early development.** Done so far:
 >
 > - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
@@ -14,7 +14,7 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 > - Applications: Bizenly, WAapi, Meta WhatsApp and custom apps get OAuth client credentials, a `/v1` API and
 >   signed webhooks, with step-by-step integration guides in the panel.
 > - SIP: endpoints, carrier trunks, DID numbers and the Asterisk configuration, applied from the panel
->   with automatic rollback, and a SIP/RTP firewall opened only to trunk and client networks.
+>   with automatic rollback, and a SIP/RTP firewall opened only to trunk and phone networks.
 > - The panel is tested on desktop Chrome, Firefox and Safari, and on Android and iPhone screen sizes.
 > - Calls: live call list with hangup, hold, mute, DTMF, transfer, conference and merge; recording with a
 >   consent notice, retention and step-up playback; call history and CDR records from Asterisk.
@@ -27,7 +27,12 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 >   translation through the call runtime, with a disclosure prompt and budgets.
 > - Operations: monitoring and alerts, billing with rate cards and a ledger, encrypted backups with
 >   restore drills, a signed Update Center, a Recovery Center and compliance tools.
-> - WhatsApp calling (Meta), Bizenly and WAapi adapters, and final security hardening are later phases.
+> - Network and hardware: address planner, WireGuard, firewall with a lock-out guard, MikroTik guides and
+>   generated device files in a Downloads Center.
+> - Integrations: WhatsApp Business Calling (Meta), Bizenly and WAapi profiles with per-request ownership checks.
+>   These need the owner's Meta, carrier and AI credentials before they carry real calls.
+> - Security hardening: SIP fraud guard, spend caps, WebSocket tickets, security keys and step-up.
+> - Setup wizard, server and SSH management, Documentation Center, Diagnostics and a Configuration Center.
 >
 > See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for the exact status of every requirement.
 

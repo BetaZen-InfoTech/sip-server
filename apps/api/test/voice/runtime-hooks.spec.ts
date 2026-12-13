@@ -171,6 +171,65 @@ describe('call runtime: Phase 10 hooks', () => {
     expect(ev.map((e) => e.seq)).toEqual(ev.map((_, i) => i + 1));
   });
 
+  it('API restart: an IVR call survives a dialled leg that ended before, and its answered trunk leg still counts', async () => {
+    // After a restart an IVR resumes at its fallback node: here a menu that keeps the call, so the runtime's own state can be checked.
+    const waitMenu = { type: 'menu', prompt: 'welcome', options: { '1': 'bye' }, timeoutSec: 60, retries: 0, onFailure: 'bye' };
+    const keep = await publishedFlow(h.ctx, { graph: (g) => ({ ...g, entry: 'main', fallback: 'wait', nodes: { main: waitMenu, wait: waitMenu, bye: { type: 'hangup' } } }) });
+    await h.ctx.voice.didRoutes.set(DID, OWNER_SCOPE, { kind: 'ivr', flowId: keep.id }, VOICE_ACTOR);
+    const a = h.stub.inbound({ context: 'bz-in-jio-main', exten: DID, args: ['ep', 'bob'], caller: '+919000000001', id: 'a-restart1' });
+    const sid = (await until(() => h.db.col<CallSessionDoc>('call_sessions').findOne({ a_channel_id: a })))._id;
+    await until(() => playingOn(a));
+    // a queue loser: dialled, then gone
+    const loser = await h.ctx.calls.withManagedCall(sid, (c) => c.dial({ kind: 'endpoint', endpointId: h.ids.carol }, { timeoutSec: 20, autoJoin: false }));
+    h.stub.hangup(loser, 19);
+    await until(async () => (await doc(sid)).legs.find((l) => l.channel_id === loser)?.state === 'gone');
+    // an external transfer leg on the trunk, answered
+    const ext = await h.ctx.calls.withManagedCall(sid, (c) => c.dial({ kind: 'external', trunkId: h.ids.trunk, number: '+919876543210', callerDid: DID }, { timeoutSec: 20, autoJoin: true }));
+    h.stub.answer(ext);
+    await until(async () => (await doc(sid)).legs.find((l) => l.channel_id === ext)?.state === 'up');
+    await h.ctx.calls.idle();
+    expect(h.ctx.calls.channelsSnapshot().trunks['jio-main']!.active).toBe(2); // the inbound call and the transfer leg
+    await h.ctx.calls.stop();
+    h.ctx.calls.start();
+    await h.ctx.calls.waitConnected();
+    await h.ctx.calls.idle();
+    expect((await doc(sid)).ended_at).toBeNull(); // not ended over the loser
+    expect(h.ctx.calls.channelsSnapshot().trunks['jio-main']!.active).toBe(2);
+    expect(h.ctx.calls.activeManagedTrunkLegs().map((x) => x.trunk_name)).toEqual(['jio-main']);
+    h.stub.hangup(a);
+    await until(async () => (await doc(sid)).ended_at !== null);
+    await h.ctx.calls.idle();
+    expect(h.ctx.calls.channelsSnapshot().trunks['jio-main']?.active ?? 0).toBe(0); // nothing left counted
+  });
+
+  it('API restart: a call handed over to a person survives a dialled leg that never joined', async () => {
+    const waitMenu = { type: 'menu', prompt: 'welcome', options: { '1': 'bye' }, timeoutSec: 60, retries: 0, onFailure: 'bye' };
+    const keep = await publishedFlow(h.ctx, { graph: (g) => ({ ...g, entry: 'main', fallback: 'wait', nodes: { main: waitMenu, wait: waitMenu, bye: { type: 'hangup' } } }) });
+    await h.ctx.voice.didRoutes.set(DID, OWNER_SCOPE, { kind: 'ivr', flowId: keep.id }, VOICE_ACTOR);
+    const a = h.stub.inbound({ context: 'bz-in-jio-main', exten: DID, args: ['ep', 'bob'], caller: '+919000000002', id: 'a-restart2' });
+    const sid = (await until(() => h.db.col<CallSessionDoc>('call_sessions').findOne({ a_channel_id: a })))._id;
+    await until(() => playingOn(a));
+    // the first handover target was busy: dialled, never joined, gone
+    const busy = await h.ctx.calls.withManagedCall(sid, (c) => c.dial({ kind: 'endpoint', endpointId: h.ids.carol }, { timeoutSec: 20, autoJoin: false }));
+    h.stub.hangup(busy, 17);
+    await until(async () => (await doc(sid)).legs.find((l) => l.channel_id === busy)?.state === 'gone');
+    // the second answered and was joined; the call is the person's now
+    const agent = await h.ctx.calls.withManagedCall(sid, (c) => c.dial({ kind: 'external', trunkId: h.ids.trunk, number: '+919876543211', callerDid: DID }, { timeoutSec: 20, autoJoin: true }));
+    h.stub.answer(agent);
+    await until(async () => (await doc(sid)).legs.find((l) => l.channel_id === agent)?.joined_at != null);
+    await h.ctx.calls.withManagedCall(sid, (c) => c.setMode('human', null));
+    await h.ctx.calls.idle();
+    await h.ctx.calls.stop();
+    h.ctx.calls.start();
+    await h.ctx.calls.waitConnected();
+    await h.ctx.calls.idle();
+    expect((await doc(sid)).ended_at).toBeNull(); // not ended over the busy target
+    h.stub.hangup(a);
+    await until(async () => (await doc(sid)).ended_at !== null);
+    await h.ctx.calls.idle();
+    expect(h.ctx.calls.channelsSnapshot().trunks['jio-main']?.active ?? 0).toBe(0);
+  });
+
   it('managedSessionIds lists only live controller sessions', async () => {
     expect(h.ctx.calls.managedSessionIds()).toEqual([]);
     const r = await h.ctx.calls.originateManaged(toEndpoint(h.ids.bob));

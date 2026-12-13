@@ -21,7 +21,7 @@ describe('Configuration Center admin routes (download, validate, secret rotation
     admin = await createAdminApp(h.ctx, { logger: false, authRatePerMinute: 1000 });
     const { token } = await h.ctx.auth.issueConsoleToken('enrollment');
     const begun = await a().post(`${P}/enrollment/begin`).send({ token }).expect(200);
-    const done = await a().post(`${P}/enrollment/complete`).send({ token, email: 'owner@example.com', password: 'Correct-Horse-Battery-Staple-42', totpCode: totpAt(begun.body.totpSecret, new Date(Date.now() + 31_000)) }).expect(200);
+    const done = await a().post(`${P}/enrollment/complete`).send({ token, email: 'owner@example.com', password: 'Correct-Horse-Battery-Staple-42', totpCode: totpAt(begun.body.totpSecret, new Date()) }).expect(200);
     for (const raw of done.headers['set-cookie'] as unknown as string[]) {
       const [pair] = raw.split(';');
       const [k, v] = [pair!.slice(0, pair!.indexOf('=')), decodeURIComponent(pair!.slice(pair!.indexOf('=') + 1))];

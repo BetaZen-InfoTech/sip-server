@@ -68,6 +68,8 @@ describe('Network planning over HTTP', () => {
     await a().get(net('/settings')).expect(401);
     await request(admin.getHttpServer()).post(net('/check')).set('Cookie', `__Host-bz_session=${session}; __Host-bz_csrf=${csrf}`).send({ cidrs: ['10.1.0.0/24'] }).expect(403);
     await auth(a().get(net('/allocations'))).expect(200);
+    // A mistyped filter is refused instead of silently returning every row.
+    await auth(a().get(net('/allocations?statu=released'))).expect(422);
   });
 
   it('allocates, rejects overlaps with the standard error envelope, and releases', async () => {

@@ -237,15 +237,21 @@ function Design({ flow, graph, setGraph, dirty, onSaved }: { flow: IvrFlowDetail
 
   // Live validation of the working copy (debounced).
   const debounced = useDebounced(graph, 600);
+  const [validationFailed, setValidationFailed] = useState(false);
+  const [validateTick, setValidateTick] = useState(0);
   useEffect(() => {
     let alive = true;
     api<{ issues: ValidationIssue[] }>('POST', `/ivr/flows/${flow.id}/validate`, { graph: debounced }, { background: true })
-      .then((r) => alive && setIssues(r.issues))
-      .catch(() => undefined);
+      .then((r) => {
+        if (!alive) return;
+        setIssues(r.issues);
+        setValidationFailed(false);
+      })
+      .catch(() => alive && setValidationFailed(true));
     return () => {
       alive = false;
     };
-  }, [debounced, flow.id]);
+  }, [debounced, flow.id, validateTick]);
 
   const node = graph.nodes[selected] ?? null;
   useEffect(() => {
@@ -441,6 +447,12 @@ function Design({ flow, graph, setGraph, dirty, onSaved }: { flow: IvrFlowDetail
           <h3 className="mb-2 mt-5 font-medium">
             Checks {errCount > 0 ? <Badge tone="red">{errCount} error(s)</Badge> : <Badge tone="green">no errors</Badge>}
           </h3>
+          {validationFailed && (
+            <p className="mb-2 rounded bg-amber-50 p-2 text-xs text-amber-900" data-testid="validation-failed">
+              Validation could not run, the issue list may be out of date. Publishing is checked again by the server.{' '}
+              <button type="button" className="underline" onClick={() => setValidateTick((n) => n + 1)}>Retry</button>
+            </p>
+          )}
           <IssueList issues={issues} onPick={setSelected} />
           {removing && (
             <ConfirmDialog

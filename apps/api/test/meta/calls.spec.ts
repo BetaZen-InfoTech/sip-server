@@ -55,6 +55,62 @@ describe('WhatsApp (Meta) calls through the call runtime', () => {
     expect(doc.legs.length).toBeLessThan(2);
   });
 
+  it('two INVITEs of the same WhatsApp call that arrive together ring one agent only', async () => {
+    await w.h.ctx.meta.connections.setRoute(c._id, { kind: 'voice_account', voiceAccountId: vaId }, OWNER);
+    const x = inbound({ callId: 'wacid.RACE0001' });
+    const y = inbound({ callId: 'wacid.RACE0001' });
+    const docs = await Promise.all([until(() => session(x)), until(() => session(y))]);
+    await until(async () => (await w.h.db.col<CallSessionDoc>('call_sessions').countDocuments({ 'wa.wacid': 'wacid.RACE0001' })) === 2);
+    const ringing = docs.filter((d) => d.state !== 'failed' && d.end_reason !== 'rejected');
+    const all = await w.h.db.col<CallSessionDoc>('call_sessions').find({ 'wa.wacid': 'wacid.RACE0001' }).toArray();
+    expect(all.filter((d) => d.end_reason === 'rejected')).toHaveLength(1);
+    expect(ringing.length).toBeLessThanOrEqual(1);
+  });
+
+  it('a business-initiated request nobody answered expires and the application hears call.failed once', async () => {
+    const SWEEP_REQ = '99999999-9999-4999-8999-999999999999'; // the collection only takes a UUID
+    const now = new Date();
+    await w.h.db.col('meta_outbound_requests').insertOne({ _id: SWEEP_REQ, app_id: w.a.app._id, tenant_id: null, voice_account_id: vaId, endpoint_id: 'e', connection_id: c._id, destination: WA_USER, state: 'originating', refusal: null, metadata: null, created_at: now, expires_at: new Date(now.getTime() - 1000) } as never);
+    expect(await w.h.ctx.meta.calls.sweepOnce()).toBe(1);
+    expect(await w.h.ctx.meta.calls.sweepOnce()).toBe(0);
+    expect(await w.h.db.col('meta_outbound_requests').findOne({ _id: SWEEP_REQ as never })).toMatchObject({ state: 'expired', refusal: 'not_answered' });
+    // exactly one call.failed for that request id reached the application's outbox
+    expect(await w.h.db.col('event_outbox' as never).countDocuments({ dedupe_key: `req:${SWEEP_REQ}:failed` } as never)).toBe(1);
+  });
+
+  it('a failing publish puts the expired request back; a later sweep publishes exactly one call.failed', async () => {
+    const REQ = '99999999-9999-4999-8999-999999999998';
+    const now = new Date();
+    await w.h.db.col('meta_outbound_requests').insertOne({ _id: REQ, app_id: w.a.app._id, tenant_id: null, voice_account_id: vaId, endpoint_id: 'e', connection_id: c._id, destination: WA_USER, state: 'originating', refusal: null, metadata: null, created_at: now, expires_at: new Date(now.getTime() - 1000) } as never);
+    const bus = (w.h.ctx.meta.calls as unknown as { d: { bus: { publish: (...a: unknown[]) => Promise<unknown> } } }).d.bus;
+    const real = bus.publish.bind(bus);
+    let fail = true;
+    bus.publish = (...a: unknown[]) => (fail ? Promise.reject(new Error('db down')) : real(...a));
+    expect(await w.h.ctx.meta.calls.sweepOnce()).toBe(0);
+    expect(await w.h.db.col('meta_outbound_requests').findOne({ _id: REQ as never })).toMatchObject({ state: 'originating', refusal: null });
+    expect(await w.h.db.col('event_outbox' as never).countDocuments({ dedupe_key: `req:${REQ}:failed` } as never)).toBe(0);
+    fail = false;
+    expect(await w.h.ctx.meta.calls.sweepOnce()).toBe(1);
+    expect(await w.h.ctx.meta.calls.sweepOnce()).toBe(0);
+    expect(await w.h.db.col('meta_outbound_requests').findOne({ _id: REQ as never })).toMatchObject({ state: 'expired' });
+    expect(await w.h.db.col('event_outbox' as never).countDocuments({ dedupe_key: `req:${REQ}:failed` } as never)).toBe(1);
+  });
+
+  it('refuses an inbound call, fail closed, when the claim of the WhatsApp call id hits a database error', async () => {
+    await w.h.ctx.meta.connections.setRoute(c._id, { kind: 'voice_account', voiceAccountId: vaId }, OWNER);
+    const calls = w.h.ctx.meta.calls as unknown as { links: () => object };
+    const orig = calls.links.bind(calls);
+    calls.links = () =>
+      new Proxy(orig() as Record<string, unknown>, {
+        get: (t, p) => (p === 'findOneAndUpdate' ? () => Promise.reject(new Error('db down')) : typeof t[p as string] === 'function' ? (t[p as string] as (...a: unknown[]) => unknown).bind(t) : t[p as string]),
+      });
+    const a = inbound({ callId: 'wacid.DBERR001' });
+    const doc = await until(() => session(a));
+    expect(doc).toMatchObject({ state: 'failed', end_reason: 'rejected' });
+    expect(doc.legs.length).toBeLessThan(2);
+    calls.links = orig;
+  });
+
   it('rings the routed voice account, stamps ownership from the connection and moves the connection to tested on answer', async () => {
     await w.h.ctx.meta.connections.setRoute(c._id, { kind: 'voice_account', voiceAccountId: vaId }, OWNER);
     const a = inbound();

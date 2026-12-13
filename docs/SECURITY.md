@@ -272,7 +272,7 @@ Closes the 0.7.0 limit "anyone on the internet can open `/rtc/ws` and try digest
 - **Lockout.** Ten refused tickets from one client key (IPv6 reduced to its /64) in 5 minutes lock that key for 15 minutes with 403. The state is in memory (a restart resets it); each lockout is audited once and recorded in `security_bans` (source `ws_auth`, bookkeeping only, no firewall rule). The lock only sheds load: requests without a ticket or with an invalid one are refused (403), but a fresh, valid ticket (256 random bits) still passes from a locked address, so one bad client behind a shared NAT cannot block the others. Expired lockout rows no longer count in the `sip.bans` alert and are deleted a day after they end (TTL index `ttl_ws_auth_until`).
 - **Issuance caps.** 600 tickets per application per hour, 300 for the owner (owner settings). Over the cap: 429 `rate_limited`.
 - **Desk phones cannot use WSS (ADR-60).** nginx connects to Asterisk from `127.0.0.2`; every endpoint without WebRTC carries the PJSIP ACL `deny = 127.0.0.2/32`. Trunks may not use loopback addresses.
-- **Migration mode.** `monitor` mode (at most 7 days) lets requests without a ticket through and counts them, so existing clients can move; an invalid ticket is still refused. After the date the service enforces. The panel shows the mode, the counters and the end date (SIP security > WebSocket access).
+- **Migration mode.** `monitor` mode (at most 7 days) lets requests without a ticket through and counts them, so existing clients can move; an invalid ticket is still refused. After the date the service enforces. The panel shows the mode, the counters and the end date (SIP security > WebSocket access). The Setup Center shows monitor mode as the `security.ws_tickets` warning until the mode is enforce.
 - **Revocation.** Disabling an application, a voice account or an endpoint deletes its unused tickets. A WebSocket that is already open is not cut by nginx; the apply that disables the endpoint removes its registration.
 - **TURN quotas (ADR-61).** Credentials per application (default 1200 per hour), per voice account (60), for the owner (120) and an optional cap of live grants per application; coturn gets `user-quota`, `max-bps` and `bps-capacity` from the same settings. coturn REST credentials cannot be revoked, so the 1 hour lifetime and the issuance limits bound the exposure.
 - **Relay egress.** The nftables rule for the `turnserver` user now allows only the RTP range that is really in force (`runtime.env` `RTP_START`/`RTP_END`, else `rtp.conf`, else 10000 to 20000) and applies a per-relay-port packet-rate meter (about 400 packets per second). Ports 3002 and 9464 are refused as relay ranges.
@@ -375,3 +375,11 @@ Off by default; enabling needs an acknowledgement of a fixed text (version `supe
 ### 16.9 Logging redaction, uninstall, residual risks
 
 Process logs are JSON lines; keys that look secret are removed and token, key, URL-credential and one-time-code patterns are removed from text. Uninstall exists only on the console, keeps data by default and never removes SSH hardening or SSH firewall rules; deleting data needs a second typed phrase and a backup less than 24 hours old. Residual risks, all documented above: attestation not verified, SSH proof depends on sshd logging, drift scan is hourly, diagnostics contact Let's Encrypt, supervision notice depends on the prompt.
+
+### 16.10 Further controls in release 0.8.0
+
+- A token whose credential is revoked, or whose scopes are narrowed, stops working at once.
+- Both SDK webhook verifiers reject an empty secret (`no_secret`).
+- Erasure deletes AI transcripts, segments and summaries of the erased calls.
+- The Meta webhook answers 503 while the connection has no app secret (Meta retries); the `/v1` relay answers 409 `meta_not_ready`. Neither counts as a signature failure.
+- `/v1` Meta provisioning refuses a tenant outside the token's binding.

@@ -42,6 +42,8 @@ export interface FraudGuard {
   admitInbound(trunkName: string): FraudDecision;
   /** Optional, no side effects: destination class only (lets the API refuse before any phone rings). */
   checkDestination?(destination: string): Promise<FraudDecision>;
+  /** Removes the spend estimate that admitOutbound booked for a session that was refused afterwards (capacity, CPS). */
+  release?(sessionId: string): void;
   /** Called once a refusal is final (writes fraud_events, buffered). */
   recordRefusal(a: OutboundAdmission | { path: 'sip_inbound'; trunkName: string; sessionId: string }, reason: FraudReason): void;
 }

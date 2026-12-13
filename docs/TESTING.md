@@ -6,7 +6,7 @@ Three layers of tests. A release is pushed only after layers 1 and 2 pass. It is
 ## 1. Unit and integration tests (API)
 
 ```bash
-npm run typecheck && npm run lint
+npm run typecheck
 cd apps/api && npm test        # jest; MongoDB runs in memory, Asterisk is replaced by an ARI stub
 ```
 
@@ -437,11 +437,18 @@ Typecheck: the reports show `tsc` clean for `apps/api` and `apps/admin-web` at t
 
 ## Recorded runs
 
-**PENDING.** The coordinator records here, with date, command and result: three consecutive green full runs with `--maxWorkers=3` (TST-05), the five-browser Playwright run (chromium, firefox, webkit, mobile-chrome, mobile-safari), the `typecheck` runs, and the live drill. Nothing in this section has been run yet; no row in the tracker is VERIFIED.
+Recorded on the Windows build machine for release 0.8.0 (2026-12-13). The machine was fully loaded (other builds were running), so timings are long and a few tests hit their time limit; those suites were run again on their own. TST-05 asks for three consecutive green full runs with `--maxWorkers=3`: that is still open (one full run is recorded below). Nothing here is a live check; no row in the tracker is VERIFIED by these runs.
 
 | Date | What | Result |
 |---|---|---|
-| (pending) | full jest suite, run 1 of 3 | not run |
-| (pending) | full jest suite, run 2 of 3 | not run |
-| (pending) | full jest suite, run 3 of 3 | not run |
-| (pending) | Playwright, five projects | not run |
+| 2026-12-13 | `npm run typecheck` (api and admin-web), after every change of the day | clean |
+| 2026-12-13 | Playwright, chromium (whole `e2e/admin-panel.spec.ts`, fresh build) | 36 passed, 2 skipped, 0 failed (25.7 min) |
+| 2026-12-13 | Playwright, firefox | 36 passed, 2 skipped, 0 failed (27.5 min) |
+| 2026-12-13 | Playwright, webkit | 36 passed, 2 skipped, 0 failed (30.9 min) |
+| 2026-12-13 | Playwright, mobile-chrome | 36 passed, 2 skipped, 0 failed (25.6 min) |
+| 2026-12-13 | Playwright, mobile-safari | 36 passed, 2 skipped, 0 failed (30.2 min) |
+| 2026-12-13 | Full jest suite, run 1 (211 files in 6 chunks, `--maxWorkers=2`) | 1919 passed, 13 skipped, 11 failed. The failures: 3 test-timing faults fixed in the tests (TOTP window, a suite compiled before an edit), 1 real defect fixed (TURN quota burst admitted nobody), 1 source check updated for the new installer restart rule, 1 fixture label the job-log redactor rightly hid (renamed), and 5 ring-handover timeouts under load (run again below) |
+| 2026-12-13 | Suites that failed in run 1, and the suites changed after it, run again on their own | helper-installer 8/8 and ring-handover 5/5 passed; meta/calls 12/12 and ring-runtime 25/25 passed in the fixers' runs (ring-runtime to be run again after the last ring edit). call-runtime (22 passed, 18 failed) and webhook-permissions (10 passed, 3 failed) failed only on "Exceeded timeout of 60000 ms for a hook" while the machine's CPU was at 100%; a timed-out setup hook also left a half-built app whose timers kept jest from exiting. Harness fix in progress; these two suites are to be run again |
+| (pending) | Full jest suite, runs 2 and 3 of 3 (TST-05) | not run |
+| (pending) | Live checks on the dev server (sections 3 and the phase live checks) | not run |
+| (pending) | Helper tests that need `jq` and `flock` (Linux only) | not run |

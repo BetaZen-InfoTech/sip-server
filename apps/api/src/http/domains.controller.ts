@@ -18,7 +18,7 @@ const UpdateDomains = z.object({
   baseDomain: z.string().trim().min(4).max(253),
   publicIpv4: z.string().trim().max(15).nullable().optional(),
   hosts: z
-    .record(
+    .partialRecord(
       z.enum(roleNames),
       z.object({ fqdn: z.string().trim().min(4).max(253).optional(), enabled: z.boolean().optional() }).strict(),
     )

@@ -274,7 +274,11 @@ describe('admin API over HTTP', () => {
     expect(byId['smtp.email_otp']).toBe('action_required');
     expect(byId['tls.certificate']).toBe('action_required');
     expect(byId['audit.chain']).toBe('done');
-    expect(byId['telephony.trunks']).toBe('not_available');
+    expect(byId['telephony.trunks']).toBe('action_required'); // no operator trunk yet
+    expect(byId['integrations.whatsapp']).toBe('optional');
+    expect(byId['integrations.ai']).toBe('optional');
+    expect(byId['telephony.vpn']).toBe('optional');
+    expect(byId['security.ws_tickets']).toBe('done'); // a fresh install enforces tickets from the start
   });
 
   it('rate-limits the auth endpoints per IP', async () => {

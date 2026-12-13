@@ -58,5 +58,6 @@ void main() {
     expect(reason(() => verifyWebhook(rawBody: body, headers: {...headers, 'x-betazen-timestamp': 'abc'}, secrets: [secret], now: now)), 'bad_timestamp');
     expect(reason(() => verifyWebhook(rawBody: body, headers: {}, secrets: [secret], now: now)), 'missing_header');
     expect(reason(() => verifyWebhook(rawBody: body, headers: headers, secrets: [], now: now)), 'no_secret');
+    expect(reason(() => verifyWebhook(rawBody: body, headers: headers, secrets: [secret, ''], now: now)), 'no_secret');
   });
 }

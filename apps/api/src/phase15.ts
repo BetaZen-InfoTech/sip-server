@@ -89,7 +89,7 @@ export interface Phase15Module {
   stop(): Promise<void>;
 }
 
-export const RELEASE_VERSION = '0.7.0';
+export const RELEASE_VERSION = '0.8.0';
 
 async function timedatectlNtp(): Promise<boolean | null> {
   try {

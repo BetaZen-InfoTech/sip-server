@@ -151,7 +151,7 @@ export class IvrTasksService {
   }
 
   /** Stores one call-back request for the number the caller is calling from. */
-  async requestCallback(info: ManagedCallInfo, req: { flowId: string; node: string; delayMinutes: number; lang: string }): Promise<IvrCallbackDoc | null> {
+  async requestCallback(info: ManagedCallInfo, req: { flowId: string; node: string; delayMinutes: number; lang: string }, out?: { replayed?: boolean }): Promise<IvrCallbackDoc | null> {
     if (!E164_STRICT.test(info.from)) return null; // an extension or a hidden number cannot be called back
     const at = this.now();
     const doc: IvrCallbackDoc = {
@@ -172,6 +172,7 @@ export class IvrTasksService {
       await this.store.col<IvrCallbackDoc>('ivr_callbacks').insertOne(doc);
     } catch (err) {
       if (!isDuplicateKey(err)) throw err;
+      if (out) out.replayed = true;
       return (await this.store.col<IvrCallbackDoc>('ivr_callbacks').findOne({ _id: doc._id })) ?? doc; // the same step replayed: one request
     }
     await this.audit

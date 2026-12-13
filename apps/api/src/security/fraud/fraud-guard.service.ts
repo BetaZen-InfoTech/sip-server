@@ -274,6 +274,10 @@ export class FraudGuardService implements FraudGuard {
     }
   }
 
+  release(sessionId: string): void {
+    this.spend.removePending(sessionId);
+  }
+
   /** Destination class only: no rate window, no spend, nothing recorded. */
   async checkDestination(destination: string): Promise<FraudDecision> {
     try {

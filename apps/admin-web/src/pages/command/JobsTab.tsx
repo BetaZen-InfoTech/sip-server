@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Job } from '../../api';
 import { Badge, EmptyState, ErrorNote, Loading, formatTime } from '../../ui';
 import { JobLog, JobStatusBadge } from '../Jobs';
@@ -53,6 +53,7 @@ export function JobsTab() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const seq = useRef(0); // a slow older response must never overwrite a newer filter's result
 
   useEffect(() => {
     api<{ operations: OpCatalogEntry[] }>('GET', '/operations/catalog', undefined, { background: true })
@@ -62,6 +63,7 @@ export function JobsTab() {
 
   const load = useCallback(
     async (cursor?: string) => {
+      const mine = ++seq.current;
       setBusy(true);
       try {
         const q = new URLSearchParams({ limit: '25' });
@@ -71,13 +73,14 @@ export function JobsTab() {
         if (to) q.set('to', new Date(`${to}T23:59:59.999`).toISOString());
         if (cursor) q.set('cursor', cursor);
         const page = await api<JobsPage>('GET', `/jobs?${q.toString()}`);
+        if (mine !== seq.current) return;
         setJobs((prev) => (cursor && prev ? [...prev, ...page.jobs] : page.jobs));
         setNext(page.nextCursor);
         setError(null);
       } catch (e) {
-        setError(e);
+        if (mine === seq.current) setError(e);
       } finally {
-        setBusy(false);
+        if (mine === seq.current) setBusy(false);
       }
     },
     [op, status, from, to],
@@ -90,9 +93,9 @@ export function JobsTab() {
   return (
     <>
       <div className="mb-3 flex flex-wrap items-end gap-2" data-testid="jobs-filters">
-        <label className="text-xs text-slate-600">
+        <label className="max-w-full text-xs text-slate-600">
           Operation
-          <select className="input mt-1 block w-auto" value={op} onChange={(e) => setOp(e.target.value)} aria-label="Operation">
+          <select className="input mt-1 block w-auto max-w-full" value={op} onChange={(e) => setOp(e.target.value)} aria-label="Operation">
             <option value="">All operations</option>
             {catalog.map((c) => (
               <option key={c.op} value={c.op}>

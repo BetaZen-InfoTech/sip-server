@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { OptOutChecker } from '../../apps/contracts';
+import type { EventBus, OptOutChecker } from '../../apps/contracts';
 import type { TenantDoc, VoiceAccountDoc } from '../../apps/tenancy.service';
 import type { Store } from '../../database/mongo';
 import type { RequestMeta } from '../../jobs/job.service';
@@ -46,6 +46,8 @@ export interface MetaCallServiceDeps {
   outboundAllowed?: (voiceAccountUsername: string, destination: string) => Promise<boolean>;
   /** true when the tenant of an application is active and still in the mapping. */
   tenantUsable?: (appId: string, tenantId: string) => Promise<boolean>;
+  /** Event bus for call.failed of a request nobody answered; absent in tests. */
+  bus?: EventBus;
 }
 
 const REQUEST_TTL_MS = 90_000;
@@ -76,6 +78,47 @@ export class MetaCallService implements MetaCallHooks {
     });
   }
 
+  /**
+   * Business-initiated requests whose employee never answered (no Stasis start, so no session and no 'ended' event) end as
+   * expired, and the application gets call.failed for the id it was given. Safe to call repeatedly.
+   */
+  async sweepOnce(): Promise<number> {
+    const due = await this.requests().find({ state: 'originating', expires_at: { $lte: this.d.now() } }, { limit: 200 }).toArray();
+    let n = 0;
+    for (const r of due) {
+      const done = await this.requests().findOneAndUpdate({ _id: r._id, state: 'originating' }, { $set: { state: 'expired', refusal: 'not_answered' } }, { returnDocument: 'after' });
+      if (!done) continue;
+      try {
+        await this.d.bus?.publish({
+          appId: done.app_id,
+          tenantId: done.tenant_id,
+          type: 'call.failed',
+          data: { id: done._id, channel: 'whatsapp', state: 'failed', reason: 'not_answered', connectionId: done.connection_id, voiceAccountId: done.voice_account_id },
+          dedupeKey: `req:${done._id}:failed`,
+          sessionId: done._id,
+          occurredAt: this.d.now(),
+        });
+        n++;
+      } catch (e) {
+        this.d.log('warn', `could not publish call.failed, the next sweep retries: ${String(e)}`);
+        // The publish is its own transaction (nothing was written), so put the request back for the next sweep.
+        // The dedupe key keeps a retry from ever producing a second call.failed.
+        await this.requests()
+          .updateOne({ _id: r._id, state: 'expired' }, { $set: { state: 'originating', refusal: r.refusal ?? null } })
+          .catch((e2) => this.d.log('error', `could not restore call request ${r._id} after a failed publish: ${String(e2)}`));
+      }
+    }
+    return n;
+  }
+
+  private sweepTimer: NodeJS.Timeout | null = null;
+
+  startSweeper(everyMs = 15_000): void {
+    if (this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => void this.sweepOnce().catch((e) => this.d.log('warn', `whatsapp call request sweep failed: ${e instanceof Error ? e.message : String(e)}`)), everyMs);
+    this.sweepTimer.unref();
+  }
+
   // ------------------------------------------------------------------------ hooks (call runtime)
 
   isMetaTrunk(name: string): boolean {
@@ -99,10 +142,32 @@ export class MetaCallService implements MetaCallHooks {
       if (dup) return refuse('this whatsapp call already has a session');
     }
     const now = this.d.now();
-    await this.links()
-      .updateOne({ _id: q.callId ?? `sid:${q.sessionId}` }, { $set: { updated_at: now }, $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'user_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: now } }, { upsert: true })
-      .catch(() => undefined);
-    if (q.callId) await this.links().updateOne({ _id: q.callId }, { $set: { session_id: q.sessionId } }).catch(() => undefined);
+    if (q.callId) {
+      // Atomic claim of the WhatsApp call: the call link row is keyed by the wacid, so of two racing INVITEs one wins.
+      // updated_at is written on insert only (and by the compare-and-swap below), so losing INVITEs never extend the pending hold.
+      let before: MetaCallLinkDoc | null;
+      try {
+        before = await this.links().findOneAndUpdate({ _id: q.callId }, { $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'user_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: now, updated_at: now } }, { upsert: true, returnDocument: 'before' });
+      } catch (e) {
+        // Fail closed: a database error must not look like "freshly inserted, I won".
+        this.d.log('warn', `whatsapp call claim failed: ${e instanceof Error ? e.message : String(e)}`);
+        return refuse('could not claim this whatsapp call');
+      }
+      if (before && before.session_id && before.session_id !== q.sessionId) {
+        const prev = await this.d.store.col<CallSessionDoc>('call_sessions').findOne({ _id: before.session_id }, { projection: { _id: 1, ended_at: 1 } });
+        // The first INVITE may not have stored its session yet: a link younger than a minute still counts as held.
+        const pending = !prev && now.getTime() - (before.updated_at ?? before.created_at).getTime() < 60_000;
+        if ((prev && prev.ended_at === null) || pending) return refuse('this whatsapp call already has a session');
+      }
+      if (before && before.session_id !== q.sessionId) {
+        const took = await this.links().updateOne({ _id: q.callId, session_id: before.session_id }, { $set: { session_id: q.sessionId, updated_at: now } }).catch(() => ({ modifiedCount: 0 }));
+        if (took.modifiedCount === 0) return refuse('this whatsapp call already has a session');
+      }
+    } else {
+      await this.links()
+        .updateOne({ _id: `sid:${q.sessionId}` }, { $set: { updated_at: now }, $setOnInsert: { connection_id: c._id, session_id: q.sessionId, direction: 'user_initiated' as const, meta_event: null, meta_status: null, duration_s: null, error_code: null, created_at: now } }, { upsert: true })
+        .catch(() => undefined);
+    }
     const tenant = c.tenant_id ? await this.d.store.col<TenantDoc>('tenants').findOne({ _id: c.tenant_id }) : null;
     if (c.tenant_id && (!tenant || tenant.status !== 'active')) return refuse('the tenant of this connection is disabled');
     if (c.tenant_id && this.d.tenantUsable && !(await this.d.tenantUsable(c.app_id, c.tenant_id).catch(() => false))) return refuse('the tenant of this connection is not usable');

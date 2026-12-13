@@ -267,7 +267,7 @@ export function VpnManager() {
               </Info>
             )}
             {applying && (
-              <ConfirmPanel title="Apply VPN configuration" confirmLabel="Apply" busy={a.busy} error={null} onCancel={() => setApplying(false)}
+              <ConfirmPanel title="Apply VPN configuration" confirmLabel="Apply" busy={a.busy} error={a.error} onCancel={() => setApplying(false)}
                 onConfirm={() => {
                   const m = validWindow(seconds, true);
                   setLocal(m);

@@ -15,7 +15,8 @@ const STATUS: Record<SetupItem['status'], { tone: 'green' | 'amber' | 'red' | 'g
   done: { tone: 'green', label: 'Done' },
   warning: { tone: 'amber', label: 'Attention' },
   action_required: { tone: 'red', label: 'Action required' },
-  not_available: { tone: 'gray', label: 'Not available yet' },
+  not_available: { tone: 'gray', label: 'Not available' },
+  optional: { tone: 'gray', label: 'Optional, not set up' },
 };
 
 /** Setup Center: the step wizard (default), the evidence checklist and the readiness report. */
@@ -53,7 +54,7 @@ function Checklist() {
   }, []);
 
   const done = items?.filter((i) => i.status === 'done').length ?? 0;
-  const applicable = items?.filter((i) => i.status !== 'not_available').length ?? 0;
+  const applicable = items?.filter((i) => i.status !== 'not_available' && i.status !== 'optional').length ?? 0;
 
   return (
     <>

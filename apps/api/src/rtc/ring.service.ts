@@ -7,7 +7,7 @@ import { isDuplicateKey, type Store } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
 import { eventView, isFinal, type CallEventDoc, type CallSessionDoc } from '../telephony/call-model';
 import type { EndpointDoc } from '../telephony/sip.service';
-import { RtcError, type IceGrant, type PushSender, type RtcProvider } from './contracts';
+import { RtcError, type IceGrant, type PushSender, type PushTarget, type RtcProvider } from './contracts';
 import type { DeviceService } from './device.service';
 import {
   AnswerCallInput,
@@ -123,7 +123,7 @@ export class RingService implements RingCoordinator {
     return va ? { va, ep } : null;
   }
 
-  async open(doc: CallSessionDoc, policy: RingPolicySnapshot, targetUsername?: string): Promise<{ expiresAt: Date; targetVoiceAccountId: string }> {
+  async open(doc: CallSessionDoc, policy: RingPolicySnapshot, targetUsername?: string, o: { replaceConnected?: boolean } = {}): Promise<{ expiresAt: Date; targetVoiceAccountId: string }> {
     const username = targetUsername ?? doc.endpoint_usernames[0] ?? '';
     const target = doc.app_id ? await this.targetOf(doc.app_id, username) : null;
     if (!doc.app_id || !target) throw new Error('the ring target is not a voice account of the call owner');
@@ -157,7 +157,10 @@ export class RingService implements RingCoordinator {
       if (!isDuplicateKey(err)) throw err;
       const existing = await this.rings().findOne({ _id: doc._id });
       // A handover may offer the same call again after an earlier offer ended unanswered: the finished row is replaced.
-      if (targetUsername && existing && !isRingActive(existing.state)) {
+      // A managed call whose earlier agent left (row still 'connected') may offer again as well, when the runtime says that
+      // agent is no longer on the call (their rejoin token and reconnect window belong to the row). A 'reconnecting' row is
+      // never replaced: the call runtime holds the call on music with a reconnect timer that only the rejoin or its deadline may end.
+      if (targetUsername && existing && (!isRingActive(existing.state) || (existing.state === 'connected' && o.replaceConnected === true))) {
         const swapped = await this.rings().replaceOne({ _id: doc._id, state: existing.state, version: existing.version }, row);
         if (swapped.modifiedCount === 1) {
           if (policy.directPush) void this.pushIncoming(row).catch((e) => this.warn(`direct push for ${row._id}: ${String(e)}`));
@@ -183,12 +186,25 @@ export class RingService implements RingCoordinator {
     for (const r of results) await this.deps.devices.markPushResult(r).catch(() => undefined);
     const sent = results.filter((r) => r.ok).length;
     await this.rings().updateOne({ _id: row._id }, { $inc: { 'push.sent': sent, 'push.failed': results.length - sent } });
+    // The offer may have ended while this push was on its way (its own cancel push then went out first): cancel again.
+    const now = await this.rings().findOne({ _id: row._id });
+    if (!now || sent === 0) return;
+    // A replacement is told apart by its offer time only: the version also moves on every claim, expiry or end of this offer.
+    if (now.offered_at.getTime() !== row.offered_at.getTime()) {
+      // A handover re-offer replaced the row (same _id) while this push was on its way: the devices that got the stale
+      // incoming push are cancelled; the new offer is left alone, and a device it also targets keeps ringing for it.
+      const keep = new Set((await this.deps.devices.targetsFor(now.app_id, now.tenant_id, now.target_voice_account_id, now.policy.push_targets).catch(() => [])).map((t) => t.deviceId));
+      const stale = targets.filter((t) => !keep.has(t.deviceId));
+      if (stale.length) await this.pushCancel(row, 'superseded', null, stale);
+      return;
+    }
+    if (now.state !== 'ringing') await this.pushCancel(now, now.end_cause ?? (now.claim ? 'answered_elsewhere' : 'call_ended'), now.claim?.device_id ?? null);
   }
 
-  private async pushCancel(row: RingSessionDoc, reason: string, exceptDeviceId: string | null = null): Promise<void> {
+  private async pushCancel(row: RingSessionDoc, reason: string, exceptDeviceId: string | null = null, only?: PushTarget[]): Promise<void> {
     if (!row.policy.direct_push) return;
     try {
-      const targets = (await this.deps.devices.targetsFor(row.app_id, row.tenant_id, row.target_voice_account_id, row.policy.push_targets)).filter((t) => t.deviceId !== exceptDeviceId);
+      const targets = (only ?? (await this.deps.devices.targetsFor(row.app_id, row.tenant_id, row.target_voice_account_id, row.policy.push_targets))).filter((t) => t.deviceId !== exceptDeviceId);
       if (!targets.length) return;
       const results = await this.deps.push.send(row.app_id, targets, { type: 'bz.call_cancelled', callId: row._id, applicationId: row.app_id, reason }, 30);
       for (const r of results) await this.deps.devices.markPushResult(r).catch(() => undefined);
@@ -251,6 +267,20 @@ export class RingService implements RingCoordinator {
     if (before.connected_at === null) await this.rings().updateOne({ _id: sid }, { $set: { connected_at: now } });
     else await this.rings().updateOne({ _id: sid }, { $inc: { reconnects: 1 } });
     return true;
+  }
+
+  /**
+   * The device dropped its join INVITE before the call was touched: a first join goes back to `claimed` with its token
+   * usable again, so a retry inside the join window still connects. Returns the join deadline, or null (nothing restored).
+   */
+  async joinRetry(sid: string, tokenHash: string): Promise<Date | null> {
+    const now = this.deps.now();
+    const won = await this.rings().findOneAndUpdate(
+      { _id: sid, 'join.token_hash': tokenHash, 'join.used': true, state: 'connected', reconnects: 0, 'join.expires_at': { $gt: now } },
+      { $set: { state: 'claimed', 'join.used': false, 'join.used_at': null, connected_at: null, updated_at: now }, $inc: { version: 1 } },
+      { returnDocument: 'after' },
+    );
+    return won?.join?.expires_at ?? null;
   }
 
   async legLost(sid: string, cause: number | null): Promise<{ reconnectUntil: Date } | null> {

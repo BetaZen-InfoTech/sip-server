@@ -21,6 +21,14 @@ describe('WhatsApp (Meta) follow-ups of the Phase 11 review', () => {
 
   const blockersOf = async (id: string) => (await w.h.ctx.meta.connections.view(await w.h.ctx.meta.connections.getDoc(id))).blockers;
 
+  it('the application context renders a connected WhatsApp trunk into the Asterisk configuration (sip.useMeta is bound)', async () => {
+    const c = await w.bringUp(await w.create());
+    const p = await w.h.ctx.sip.preview();
+    expect(p.pjsip).toContain(c.trunk_name);
+    expect(p.dialplan).toContain(c.trunk_name);
+    expect(p.pjsip).not.toContain(w.graph.state.password); // the preview is redacted
+  });
+
   describe('apply pending after a password reset or a trunk change (finding 2)', () => {
     it('stays clear after the apply, turns pending on a SIP password reset and clears with the next apply', async () => {
       const c = await w.bringUp(await w.create());
@@ -116,6 +124,14 @@ describe('WhatsApp (Meta) follow-ups of the Phase 11 review', () => {
       expect(first.created).toBe(true);
       expect((await w.h.ctx.meta.connections.provisionFromApp(bw.a.app, { ...input, tenantId: bw.tenant.wsA1 })).created).toBe(false);
       await expect(w.h.ctx.meta.connections.provisionFromApp(bw.a.app, { ...input, tenantId: bw.tenant.wsA2 })).rejects.toMatchObject({ status: 409, code: 'conflict' });
+    });
+
+    it('a tenant-bound caller cannot provision under a tenant outside its binding', async () => {
+      const bw = await bizenlyWorld(w.h);
+      const input = { phoneNumberId: '1000000000077', wabaId: '2000000000077', businessNumber: '+919800000077' };
+      await expect(w.h.ctx.meta.connections.provisionFromApp(bw.a.app, { ...input, tenantId: bw.tenant.wsA2 }, {}, [bw.tenant.wsA1])).rejects.toMatchObject({ status: 404, code: 'not_found' });
+      await expect(w.h.ctx.meta.connections.provisionFromApp(bw.a.app, input, {}, [bw.tenant.wsA1])).rejects.toMatchObject({ status: 404 });
+      await expect(w.h.ctx.meta.connections.provisionFromApp(bw.a.app, { ...input, tenantId: bw.tenant.wsA1 }, {}, [bw.tenant.wsA1])).resolves.toMatchObject({ created: true });
     });
 
     it('allows two connections per tenant and refuses the third', async () => {

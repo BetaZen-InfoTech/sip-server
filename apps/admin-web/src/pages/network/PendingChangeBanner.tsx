@@ -16,9 +16,16 @@ export function PendingChangeBanner({ onSettled }: { onSettled?: () => void }) {
   const [error, setError] = useState<unknown>(null);
   const settledSeen = useRef<string | null>(null);
 
+  const mounted = useRef(true);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
+    mounted.current = true;
     const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    return () => {
+      mounted.current = false;
+      clearInterval(t);
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    };
   }, []);
 
   const items = q.data?.items ?? [];
@@ -39,13 +46,15 @@ export function PendingChangeBanner({ onSettled }: { onSettled?: () => void }) {
     try {
       await (kind === 'confirm' ? netApi.confirm(c.id) : netApi.rollback(c.id));
       await q.reload();
+      if (!mounted.current) return;
       onSettled?.();
       setBusy(null);
     } catch (e) {
+      if (!mounted.current) return;
       // The helper may be finishing another job: retry the confirmation every 3 s until shortly before the deadline.
       const deadline = c.deadline ? new Date(c.deadline).getTime() : 0;
       if (kind === 'confirm' && e instanceof ApiFailure && e.code === 'busy' && Date.now() < deadline - 15_000 && retry < 20) {
-        setTimeout(() => void act(kind, c, retry + 1), 3000);
+        retryTimer.current = setTimeout(() => void act(kind, c, retry + 1), 3000);
         return;
       }
       setError(e);
@@ -53,7 +62,14 @@ export function PendingChangeBanner({ onSettled }: { onSettled?: () => void }) {
     }
   }
 
-  if (q.error && !q.data) return null;
+  if (q.error && !q.data) {
+    return (
+      <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="pending-change-unknown">
+        The status of pending network changes could not be read. A staged change may still be waiting for confirmation and will be rolled back automatically at its deadline.{' '}
+        <button type="button" className="underline" onClick={() => void q.reload()}>Retry</button>
+      </div>
+    );
+  }
   if (!pending) {
     if (!last || last.finishedAt === null || Date.now() - new Date(last.finishedAt).getTime() > 3600_000) return null;
     return (

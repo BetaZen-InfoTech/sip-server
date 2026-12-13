@@ -57,7 +57,22 @@ export function useLoad<T>(path: string | null, every?: number) {
 
 /** Renders loading / Retry / content for a useLoad result. */
 export function Gate<T>({ state, children }: { state: { data: T | null; error: unknown; loading: boolean; reload: () => Promise<void> }; children: (data: T) => ReactNode }) {
-  if (state.data) return <>{children(state.data)}</>;
+  if (state.data) {
+    return (
+      <>
+        {state.error ? (
+          <div data-testid="stale-data">
+            <ErrorNote error={state.error} />
+            <p className="mb-2 text-xs text-slate-500">
+              Could not refresh, showing data from the last successful read.{' '}
+              <button type="button" className="underline" onClick={() => void state.reload()}>Retry</button>
+            </p>
+          </div>
+        ) : null}
+        {children(state.data)}
+      </>
+    );
+  }
   if (state.error) return <LoadFailed error={state.error} onRetry={() => void state.reload()} />;
   return <Loading />;
 }

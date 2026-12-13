@@ -44,6 +44,7 @@ async function bootstrap() {
   ctx.events.worker.start();
   ctx.usage.start();
   ctx.callRequests.startSweeper();
+  ctx.meta.calls.startSweeper(); // WhatsApp business-initiated requests nobody answered
   // Phase 12: usage rating, metrics collector, alert evaluation and the loopback metrics listener (a port conflict is logged, not fatal).
   ctx.billing.start();
   ctx.monitoring.start();

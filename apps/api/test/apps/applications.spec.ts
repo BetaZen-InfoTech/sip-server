@@ -82,6 +82,15 @@ describe('applications, credentials and tokens (blueprint §16)', () => {
     expect(denied.map((d) => d.details.reason)).toEqual(['revoked', 'app_disabled']);
   });
 
+  it('a token that outlived its credential (revoke raced with issuance) is refused, and narrowed scopes apply at once', async () => {
+    const app = await apps.create({ name: 'Race', kind: 'custom', mapping: {} }, 'o');
+    const c = await apps.createCredential(app._id, undefined, 'o');
+    const t = await apps.issueToken(c.clientId, c.clientSecret, null);
+    // Simulate the race: the credential is revoked but its token row was inserted after the deleteMany.
+    await db.col('app_credentials').updateOne({ _id: c.id } as never, { $set: { revoked_at: new Date() } });
+    await expect(apps.authenticate(t.accessToken)).rejects.toMatchObject({ code: 'invalid_token' });
+  });
+
   it('activation requires a live credential', async () => {
     const app = await apps.create({ name: 'Custom', kind: 'custom', mapping: {} }, 'o');
     await expect(apps.setStatus(app._id, 'active', 'o')).rejects.toMatchObject({ code: 'invalid_state' });

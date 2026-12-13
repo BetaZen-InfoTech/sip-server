@@ -19,11 +19,16 @@ export function HandoffTrunkSection({ reload }: { reload: () => Promise<void> })
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
-  useEffect(() => {
+  const [listError, setListError] = useState<unknown>(null);
+  const loadHandoffs = useCallback(() => {
     api<{ items: HandoffView[] }>('GET', '/hardware/handoffs', undefined, { background: true })
-      .then((r) => setHandoffs(r.items))
-      .catch(() => setHandoffs([]));
+      .then((r) => {
+        setHandoffs(r.items);
+        setListError(null);
+      })
+      .catch((e) => setListError(e));
   }, []);
+  useEffect(() => loadHandoffs(), [loadHandoffs]);
 
   const load = useCallback(async (hid: string) => {
     setPreview(null);
@@ -71,8 +76,14 @@ export function HandoffTrunkSection({ reload }: { reload: () => Promise<void> })
         the handoff must be completed first.
       </p>
       <ErrorNote error={error} />
+      {listError ? (
+        <div data-testid="handoffs-load-failed">
+          <ErrorNote error={listError} />
+          <button type="button" className="btn btn-secondary mt-2" onClick={loadHandoffs}>Retry</button>
+        </div>
+      ) : null}
       {handoffs === null ? (
-        <Spinner className="mt-3 h-5 w-5 text-slate-400" />
+        listError ? null : <Spinner className="mt-3 h-5 w-5 text-slate-400" />
       ) : handoffs.length === 0 ? (
         <p className="mt-3 rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-500">No carrier handoff recorded yet. Create one in Network &gt; Hardware &gt; Handoffs.</p>
       ) : (

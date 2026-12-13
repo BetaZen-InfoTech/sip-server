@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, ApiFailure } from '../api';
 import { type DiagCatalogItem, type DiagCategory, type DiagnosticRunView, type DiagResult, type DiagStatus } from '../api-p15';
 import { pageExists } from '../nav';
 import { Badge, ErrorNote, Loading, PageHeader, Spinner, formatTime } from '../ui';
@@ -63,7 +63,7 @@ function RunResults({ run }: { run: DiagnosticRunView }) {
 }
 
 export function Diagnostics() {
-  const catalog = useLoad<DiagCatalogItem[]>('/diagnostics/tests');
+  const catalog = useLoad<{ tests: DiagCatalogItem[] }>('/diagnostics/tests');
   const start = useAction();
   const [runId, setRunId] = useState<string | null>(null);
   const [run, setRun] = useState<DiagnosticRunView | null>(null);
@@ -85,6 +85,8 @@ export function Diagnostics() {
       } catch (e) {
         if (stop) return;
         setLoadError(e);
+        // A permanent 4xx (run deleted, route gone) will not heal: stop, except 429 which is retried.
+        if (e instanceof ApiFailure && e.status >= 400 && e.status < 500 && e.status !== 429) return;
         timer = setTimeout(poll, 5000);
       }
     };
@@ -120,7 +122,7 @@ export function Diagnostics() {
         <div data-testid="diag-empty" className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-600">No run yet in this view. Press "Run all", or open an earlier run below.</div>
       )}
       <Section title="Catalog" hint="What each test checks.">
-        <Gate state={catalog}>{(items) => (
+        <Gate state={catalog}>{({ tests: items }) => (
           <details>
             <summary className="cursor-pointer text-sm text-sky-800">{items.length} tests</summary>
             <ul className="mt-2 space-y-1 text-sm">{items.map((i) => <li key={i.id}><span className="font-mono text-xs">{i.id}</span> {i.title}{i.critical ? ' (critical)' : ''}</li>)}</ul>

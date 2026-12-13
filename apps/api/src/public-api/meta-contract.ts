@@ -160,7 +160,7 @@ export const META_ROUTES: readonly RouteSpec[] = [
     tag: 'WhatsApp',
     body: RelayWebhookInput,
     response: { status: 200, schema: z.object({ accepted: z.number().int(), duplicates: z.number().int() }) },
-    errors: common('not_found', 'validation_failed'),
+    errors: common('not_found', 'validation_failed', 'meta_not_ready'),
     idempotent: false,
   },
 ];

@@ -64,6 +64,9 @@ interface SettingRow<T> {
   updated_by: string;
 }
 
+/** A request within the first `limit` of an over-full window counts again this often, this far apart, before it gives up. */
+const RESERVE_RECOUNTS = 40;
+const RESERVE_RECOUNT_MS = 30;
 const HOUR_MS = 3_600_000;
 
 export class RtcQuotaService {
@@ -122,8 +125,10 @@ export class RtcQuotaService {
   }
 
   /**
-   * Atomic admission: the grant row is inserted first, then the windows are counted (the row itself included);
-   * a window over its limit removes the row again and throws 429. Parallel requests can over-reject, never over-admit.
+   * Atomic admission: the grant row is inserted first, then the windows are counted (the row itself included). A grant is
+   * kept only while every window is within its limit at the moment of counting, so parallel requests never over-admit.
+   * When a burst is over a limit, the requests that are not among the first `limit` of that window (oldest first, ties by
+   * id) withdraw at once; the others count again shortly, so a burst admits up to the limit instead of nobody.
    */
   async reserve(subject: IceSubject, appId: string | null, expiresAt: Date): Promise<void> {
     const q = await this.get();
@@ -132,19 +137,24 @@ export class RtcQuotaService {
     const id = randomUUID();
     await this.grants().insertOne({ _id: id, app_id: appId, subject_kind: subject.kind, subject_id: subject.id, issued_at: now, expires_at: expiresAt });
     const tooMany = (what: string, retryAfter = 60) => new RtcError(429, 'rate_limited', `too many TURN credentials were requested ${what}`, { retryAfter });
+    const windows: { filter: Record<string, unknown>; limit: number; err: () => RtcError }[] = appId
+      ? [
+          { filter: { app_id: appId, issued_at: { $gte: since } }, limit: q.perAppPerHour, err: () => tooMany('for this application in the last hour') },
+          { filter: { subject_id: subject.id, issued_at: { $gte: since } }, limit: q.perVoiceAccountPerHour, err: () => tooMany('for this voice account in the last hour') },
+          ...(q.maxActivePerApp === null ? [] : [{ filter: { app_id: appId, expires_at: { $gt: now } }, limit: q.maxActivePerApp, err: () => tooMany('(the application has too many unexpired credentials)', 300) }]),
+        ]
+      : [{ filter: { app_id: null, issued_at: { $gte: since } }, limit: q.ownerPerHour, err: () => tooMany('by the owner in the last hour') }];
+    // My place in a window: rows issued before mine, or at the same time with a smaller id, plus mine.
+    const rankIn = (filter: Record<string, unknown>) =>
+      this.grants().countDocuments({ $and: [filter, { $or: [{ issued_at: { $lt: now } }, { issued_at: now, _id: { $lte: id } }] }] } as never);
     try {
-      if (appId) {
-        const [perApp, perSubject, active] = await Promise.all([
-          this.grants().countDocuments({ app_id: appId, issued_at: { $gte: since } }),
-          this.grants().countDocuments({ subject_id: subject.id, issued_at: { $gte: since } }),
-          q.maxActivePerApp === null ? Promise.resolve(0) : this.grants().countDocuments({ app_id: appId, expires_at: { $gt: now } }),
-        ]);
-        if (perApp > q.perAppPerHour) throw tooMany('for this application in the last hour');
-        if (perSubject > q.perVoiceAccountPerHour) throw tooMany('for this voice account in the last hour');
-        if (q.maxActivePerApp !== null && active > q.maxActivePerApp) throw tooMany('(the application has too many unexpired credentials)', 300);
-      } else {
-        const owner = await this.grants().countDocuments({ app_id: null, issued_at: { $gte: since } });
-        if (owner > q.ownerPerHour) throw tooMany('by the owner in the last hour');
+      for (let attempt = 0; ; attempt++) {
+        const counts = await Promise.all(windows.map((w) => this.grants().countDocuments(w.filter as never)));
+        const over = windows.findIndex((w, i) => counts[i]! > w.limit);
+        if (over < 0) return; // every window within its limit, this row included
+        const w = windows[over]!;
+        if (attempt >= RESERVE_RECOUNTS || (await rankIn(w.filter)) > w.limit) throw w.err();
+        await new Promise((r) => setTimeout(r, RESERVE_RECOUNT_MS)); // the rows ranked after the limit are withdrawing
       }
     } catch (e) {
       await this.grants().deleteOne({ _id: id }).catch(() => undefined);

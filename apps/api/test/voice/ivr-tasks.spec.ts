@@ -108,8 +108,10 @@ const req = (over: Record<string, unknown> = {}) => ({ flowId: 'f1', node: 'tool
       const a = await tasks.requestCallback(info({ appId: 'app-1' }), { flowId: 'f1', node: 'cb', delayMinutes: 15, lang: 'en' });
       expect(a).toMatchObject({ _id: '11111111-1111-4111-8111-111111111111:cb', number: '+919812345678', app_id: 'app-1', state: 'pending', flow_id: 'f1' });
       expect(a!.due_at.getTime() - t0.getTime()).toBeGreaterThanOrEqual(15 * 60_000 - 2000);
-      const again = await tasks.requestCallback(info({ appId: 'app-1' }), { flowId: 'f1', node: 'cb', delayMinutes: 15, lang: 'en' });
+      const seen: { replayed?: boolean } = {};
+      const again = await tasks.requestCallback(info({ appId: 'app-1' }), { flowId: 'f1', node: 'cb', delayMinutes: 15, lang: 'en' }, seen);
       expect(again!._id).toBe(a!._id);
+      expect(seen.replayed).toBe(true); // a replay is reported, so the call event is not emitted twice
       expect(await env.db.col('ivr_callbacks').countDocuments({})).toBe(1);
       await tasks.requestCallback(info({ appId: 'app-1' }), { flowId: 'f1', node: 'cb2', delayMinutes: 0, lang: 'en' });
       expect((await tasks.list({ appId: 'app-1', state: 'pending', limit: 10 })).map((x) => x.node)).toEqual(expect.arrayContaining(['cb', 'cb2']));

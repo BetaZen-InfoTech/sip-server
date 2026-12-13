@@ -76,7 +76,7 @@ export function VoiceAccounts({ app }: { app: ApplicationDetail }) {
       <h3 className="font-medium">Voice accounts</h3>
       <p className="mt-1 text-sm text-slate-600">
         A voice account is a SIP login the application's agents use. A new or changed account stays <strong>pending apply</strong> until you apply the SIP configuration (SIP page); it is
-        not reported as working before Asterisk has it. Phones register only from networks listed under SIP → Client networks.
+        not reported as working before Asterisk has it. Phones register only from networks listed under SIP → SIP access networks (Phone networks).
       </p>
       <ErrorNote error={actionError} />
       {secret && (

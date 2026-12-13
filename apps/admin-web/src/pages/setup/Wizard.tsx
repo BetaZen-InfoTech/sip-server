@@ -21,14 +21,17 @@ export function Wizard() {
       setError(e);
     }
   }
-  async function checkAll() {
+  /** `auto`: the check that runs when the page opens. If checks ran moments ago, their stored results are simply shown. */
+  async function checkAll(auto = false) {
     setChecking(true);
     setCheckError(null);
     try {
       setView(await api<WizardView>('POST', '/setup/wizard/check', {}));
     } catch (e) {
+      const throttled = e instanceof ApiFailure && e.code === 'check_rate_limited';
+      if (throttled && auto) return; // the stored state is current: not an error for someone who only opened the page
       // 429 check_rate_limited: the stored state is still shown.
-      setCheckError(e instanceof ApiFailure && e.code === 'check_rate_limited' ? new ApiFailure(429, e.code, 'Checks just ran. Wait a few seconds before running them all again.') : e);
+      setCheckError(throttled ? new ApiFailure(429, 'check_rate_limited', 'Checks just ran. Wait a few seconds before running them all again.') : e);
     } finally {
       setChecking(false);
     }
@@ -36,7 +39,7 @@ export function Wizard() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    void load().then(() => checkAll());
+    void load().then(() => checkAll(true));
   }, []);
 
   function replace(s: WizardStepView) {

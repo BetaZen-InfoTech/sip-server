@@ -166,7 +166,7 @@ function ApplyPanel({ onApplied }: { onApplied: () => void }) {
         </div>
       )}
       {confirm && (
-        <ConfirmPanel title="Apply firewall rules" confirmLabel="Apply" busy={a.busy} error={null} onCancel={() => setConfirm(false)}
+        <ConfirmPanel title="Apply firewall rules" confirmLabel="Apply" busy={a.busy} error={a.error} onCancel={() => setConfirm(false)}
           onConfirm={() => {
             const m = validWindow(seconds);
             setLocal(m);

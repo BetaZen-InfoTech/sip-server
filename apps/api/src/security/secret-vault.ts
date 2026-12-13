@@ -215,7 +215,7 @@ export class SecretVault {
 
   /** Secrets that hold at least one value not under the current master key version. */
   async staleCount(): Promise<number> {
-    return this.secrets.countDocuments({ 'versions.key_version': { $ne: this.keyring.current } });
+    return this.secrets.countDocuments({ versions: { $elemMatch: { key_version: { $ne: this.keyring.current } } } });
   }
 
   /**
@@ -225,7 +225,7 @@ export class SecretVault {
   async reencryptToCurrentKey(): Promise<number> {
     return this.store.transaction(async (session) => {
       let count = 0;
-      const docs = await this.secrets.find({ 'versions.key_version': { $ne: this.keyring.current } }, { session }).toArray();
+      const docs = await this.secrets.find({ versions: { $elemMatch: { key_version: { $ne: this.keyring.current } } } }, { session }).toArray();
       for (const doc of docs) {
         const versions = doc.versions.map((v) => {
           if (v.key_version === this.keyring.current) return v;

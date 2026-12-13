@@ -105,6 +105,8 @@ export interface RuntimeCallEvent {
  */
 /** How long the fallback endpoint of a DID rings (the owner's "after X seconds" is the primary ring time). */
 const DID_FALLBACK_RING_SEC = 30;
+/** How far back a start looks for calls that ended without their final event (a crash between the two writes). */
+const FINAL_EVENT_REPAIR_WINDOW_MS = 6 * 3_600_000;
 export class CallRuntime extends EventEmitter {
   private ariClient: AriClient | null = null;
   private socket: AriSocket | null = null;
@@ -168,6 +170,8 @@ export class CallRuntime extends EventEmitter {
   private readonly ringbackPlayback = new Map<string, string>();
   private readonly placement = new Map<string, Map<string, string>>();
   private recoveredSids: string[] = [];
+  /** The check for calls that ended without their final event runs once per process start. */
+  private finalEventsChecked = false;
   /** Phase 12: the do-not-call list. Without it nothing is refused on that ground. */
   private optOut: OptOutChecker | undefined;
   /** Phase 13 (ADR-62): SIP fraud protection. Without it nothing is refused on that ground. */
@@ -397,7 +401,18 @@ export class CallRuntime extends EventEmitter {
             const recovered = this.recoveredSids.splice(0);
             for (const sid of recovered) {
               void this.enqueue(sid, async () => {
-                if (this.sessions.has(sid) && this.voice) await this.voice.onRecovered(this.makeHandle(sid));
+                if (!this.sessions.has(sid) || !this.voice) return;
+                // A handover offer that was open across the restart: the controller's own record of it is gone, so an answer
+                // could not hand the call over (the controller would keep running over the person). The ring row is ended (a
+                // claimed device's join token stops working) and the offer withdrawn before the controller resumes, so that
+                // the controller may offer the call again; it decides what happens next, as for any unanswered offer.
+                const doc = this.sessions.get(sid);
+                if (doc && this.managedRing.has(sid)) {
+                  const ended = (await this.ring?.expire(sid).catch(() => 'noop' as const)) ?? 'noop';
+                  if (ended === 'noop') await this.ring?.joinExpired(sid).catch(() => undefined);
+                  await this.managedRingFailed(doc, 'runtime_restart', 'no_answer');
+                }
+                await this.voice.onRecovered(this.makeHandle(sid));
               }).catch((e) => this.o.log('error', `voice recovery of ${sid}: ${String(e)}`));
             }
             if (startup) void this.putSetting(SETTING_ARI_STARTUP, startup, 'system').catch(() => undefined);
@@ -474,49 +489,86 @@ export class CallRuntime extends EventEmitter {
       .find({ state: { $nin: [...FINAL_STATES] } })
       .toArray();
     const eventSources: string[] = [];
-    await this.flushLeftovers(ari, liveCh, liveBr);
+    // The calls that survived count against the limits from now on, not only once each one has been restored below: a call
+    // that arrives while this pass runs must see them (no await between the read above and these reservations).
+    const held = new Set<string>();
     for (const d of docs) {
-      await this.enqueue(d._id, async () => {
-        const doc = this.sessions.get(d._id) ?? d;
-        for (const l of doc.legs) {
-          if (l.state !== 'gone' && !liveCh.has(l.channel_id)) {
-            l.state = 'gone';
-            l.left_at = this.now();
-          }
-        }
-        const alive = doc.legs.filter((l) => l.state !== 'gone');
-        // A leg replaced by a transfer keeps its role in the history but is not a party to the call any more.
-        const primaryGone = doc.legs.some((l) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred' && l.cause_txt !== 'agent_lost' && l.cause_txt !== 'rejoined');
-        const bridgeGone = doc.bridge_id !== null && !liveBr.has(doc.bridge_id) && isLive(doc.state);
-        // Never got a bridge (the process died while setting the call up): nobody can be connected, so end it.
-        const neverBridged = doc.bridge_id === null;
-        if (alive.length === 0 || primaryGone || bridgeGone || neverBridged) {
-          this.sessions.set(doc._id, doc);
-          await this.finalize(doc._id, restarted ? 'asterisk_restart' : 'runtime_lost', null, null, ari);
-          return;
-        }
-        this.sessions.set(doc._id, doc);
-        if (doc.controller === 'voice') {
-          // Phase 10: media and timers did not survive; legs go back to the main bridge, aux channels and bridges are dropped.
-          await this.voiceRestore(doc, ari, alive, liveCh, liveBr);
-          this.recoveredSids.push(doc._id);
-        }
-        for (const l of alive) {
-          this.chan.set(l.channel_id, doc._id);
-          eventSources.push(`channel:${l.channel_id}`);
-        }
-        if (doc.bridge_id) eventSources.push(`bridge:${doc.bridge_id}`);
-        if (doc.hold_bridge_id && liveBr.has(doc.hold_bridge_id)) eventSources.push(`bridge:${doc.hold_bridge_id}`);
-        await this.persist(doc);
-        // The callee answered while the runtime was away: bridge it now instead of leaving the call ringing.
-        if (!doc.answered_at) {
-          for (const l of alive) {
-            const live = channels.find((c) => c.id === l.channel_id);
-            if (l.role === 'callee' && live?.state === 'Up') await this.onLegState(doc._id, live);
-          }
-        }
+      if (this.sessions.has(d._id) || this.reserved.has(d._id)) continue;
+      this.reserved.set(d._id, d.trunk_name ?? null);
+      held.add(d._id);
+    }
+    try {
+      await this.flushLeftovers(ari, liveCh, liveBr);
+      await this.restoreSessions(docs, ari, restarted, channels, liveCh, liveBr, eventSources, held);
+    } finally {
+      for (const id of held) this.reserved.delete(id); // whatever the pass did not reach (an error part-way)
+    }
+    await this.afterRestore(ari, channels, bridges, eventSources);
+  }
+
+  /** Reconcile, part 2: every stored live call is checked against what Asterisk still has, then kept or ended. */
+  private async restoreSessions(docs: CallSessionDoc[], ari: AriClient, restarted: boolean, channels: AriChannel[], liveCh: Set<string>, liveBr: Set<string>, eventSources: string[], held: Set<string>): Promise<void> {
+    for (const d of docs) {
+      // The reservation ends with this call's turn: restored, it is counted in `sessions`; ended, it counts no more.
+      await this.enqueue(d._id, () => this.restoreOne(d, ari, restarted, channels, liveCh, liveBr, eventSources)).finally(() => {
+        if (held.delete(d._id)) this.reserved.delete(d._id);
       });
     }
+  }
+
+  private async restoreOne(d: CallSessionDoc, ari: AriClient, restarted: boolean, channels: AriChannel[], liveCh: Set<string>, liveBr: Set<string>, eventSources: string[]): Promise<void> {
+    // A call not held in memory is read again: it may have ended since the list above was read (an ARI reconnect while
+    // calls were up), and ending it a second time would overwrite how it ended and repeat its final event.
+    const doc = this.sessions.get(d._id) ?? (await this.sessionsCol().findOne({ _id: d._id }));
+    if (!doc || isFinal(doc.state)) return;
+    for (const l of doc.legs) {
+      if (l.state !== 'gone' && !liveCh.has(l.channel_id)) {
+        l.state = 'gone';
+        l.left_at = this.now();
+      }
+    }
+    const alive = doc.legs.filter((l) => l.state !== 'gone');
+    // A leg replaced by a transfer keeps its role in the history but is not a party to the call any more.
+    // A call an IVR or AI runs depends on its party only: legs it dialled that ended before (a queue's losers, a
+    // transfer target that hung up) are history, as they are while the runtime is up (onManagedLegGone).
+    // After a handover (mode human) the same holds for the dialled legs that never joined: only a joined person counts.
+    const counts = (l: CallLegDoc) => (l.role === 'caller' || l.role === 'callee') && l.state === 'gone' && l.cause_txt !== 'transferred' && l.cause_txt !== 'agent_lost' && l.cause_txt !== 'rejoined';
+    const controlled = doc.controller === 'voice' && !!doc.mode;
+    const primaryGone = controlled
+      ? doc.legs.some((l) => l.channel_id === doc.a_channel_id && l.state === 'gone' && (doc.mode !== 'human' || counts(l))) || (doc.mode === 'human' && doc.legs.some((l) => l.channel_id !== doc.a_channel_id && l.joined_at !== null && counts(l)))
+      : doc.legs.some(counts);
+    const bridgeGone = doc.bridge_id !== null && !liveBr.has(doc.bridge_id) && isLive(doc.state);
+    // Never got a bridge (the process died while setting the call up): nobody can be connected, so end it.
+    const neverBridged = doc.bridge_id === null;
+    if (alive.length === 0 || primaryGone || bridgeGone || neverBridged) {
+      this.sessions.set(doc._id, doc);
+      await this.finalize(doc._id, restarted ? 'asterisk_restart' : 'runtime_lost', null, null, ari);
+      return;
+    }
+    this.sessions.set(doc._id, doc);
+    if (doc.controller === 'voice') {
+      // Phase 10: media and timers did not survive; legs go back to the main bridge, aux channels and bridges are dropped.
+      await this.voiceRestore(doc, ari, alive, liveCh, liveBr);
+      this.recoveredSids.push(doc._id);
+    }
+    for (const l of alive) {
+      this.chan.set(l.channel_id, doc._id);
+      eventSources.push(`channel:${l.channel_id}`);
+    }
+    if (doc.bridge_id) eventSources.push(`bridge:${doc.bridge_id}`);
+    if (doc.hold_bridge_id && liveBr.has(doc.hold_bridge_id)) eventSources.push(`bridge:${doc.hold_bridge_id}`);
+    await this.persist(doc);
+    // The callee answered while the runtime was away: bridge it now instead of leaving the call ringing.
+    if (!doc.answered_at) {
+      for (const l of alive) {
+        const live = channels.find((c) => c.id === l.channel_id);
+        if (l.role === 'callee' && live?.state === 'Up') await this.onLegState(doc._id, live);
+      }
+    }
+  }
+
+  /** Reconcile, part 3: orphan bridges and channels, ring timers, recordings and the event subscription. */
+  private async afterRestore(ari: AriClient, channels: AriChannel[], bridges: Awaited<ReturnType<AriClient['bridges']>>, eventSources: string[]): Promise<void> {
     // Bridges of calls that are over (or unknown) are destroyed: they would hold their channels forever.
     for (const b of bridges) {
       const m = /^bz-([0-9a-f-]{36})(?:-[a-z0-9]{1,8})?$/.exec(b.id); // Phase 10: aux bridges too
@@ -525,6 +577,10 @@ export class CallRuntime extends EventEmitter {
       if (!row || isFinal(row.state)) await ari.request('DELETE', `/bridges/${seg(b.id)}`).catch((e) => this.o.log('warn', `orphan bridge ${b.id}: ${String(e)}`));
     }
     await this.rearmRing().catch((e) => this.o.log('warn', `ring timers could not be re-armed: ${String(e)}`));
+    if (!this.finalEventsChecked) {
+      this.finalEventsChecked = true;
+      await this.repairFinalEvents().catch((e) => this.o.log('warn', `final events could not be checked: ${String(e)}`));
+    }
     await this.recordings.closeOrphans().catch((e) => this.o.log('warn', `closing open recordings: ${String(e)}`));
     // Sessions held in memory that the database no longer lists as live are dropped.
     if (eventSources.length) {
@@ -551,6 +607,43 @@ export class CallRuntime extends EventEmitter {
       } catch (err) {
         this.o.log('warn', `orphan channel ${c.id}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+  }
+
+  /**
+   * A call is made final in the database before its 'ended' event is written. A process that died in between left a call
+   * without that event, so its application never got the final webhook and the usage count missed it. Once per process
+   * start, the calls that ended in the last hours are checked and the missing event is written (each call is checked again
+   * on its own queue just before, so the event is never written twice).
+   */
+  private async repairFinalEvents(): Promise<void> {
+    const since = new Date(this.now().getTime() - FINAL_EVENT_REPAIR_WINDOW_MS);
+    // One query finds the few calls without a final event, so the start is not held up by a busy day's calls.
+    const missing = await this.sessionsCol()
+      .aggregate<CallSessionDoc>([
+        { $match: { state: { $in: [...FINAL_STATES] }, ended_at: { $gte: since } } },
+        { $sort: { ended_at: -1 } },
+        { $limit: 5000 },
+        { $lookup: { from: 'call_events', let: { sid: '$_id' }, pipeline: [{ $match: { $expr: { $eq: ['$session_id', '$$sid'] }, type: { $in: ['ended', 'refused', 'merged_into'] } } }, { $limit: 1 }, { $project: { _id: 1 } }], as: 'fin' } },
+        { $match: { fin: { $size: 0 } } },
+        { $project: { fin: 0 } },
+      ])
+      .toArray();
+    for (const d of missing) {
+      await this.enqueue(d._id, async () => {
+        if (this.sessions.has(d._id) || this.reserved.has(d._id)) return; // being handled right now
+        const has = await this.eventsCol().findOne({ session_id: d._id, type: { $in: ['ended', 'refused', 'merged_into'] } }, { projection: { _id: 1 } });
+        if (has) return;
+        this.o.log('warn', `call ${d._id} ended without its final event (interrupted): writing it now`);
+        if (this.ring) await this.ring.callEnded(d).catch(() => undefined);
+        // The event the call would have had: a merged call reports its merge, a call refused at the door its refusal.
+        // (A refused call is the only kind that never had its 'created' event.)
+        const created = d.merged_into ? null : await this.eventsCol().findOne({ session_id: d._id, type: 'created' }, { projection: { _id: 1 } });
+        if (d.merged_into) await this.logEvent(d, 'merged_into', null, { target: d.merged_into });
+        else if (!created && d.state === 'failed' && d.legs.length === 1) await this.logEvent(d, 'refused', d.legs[0]!.channel_id, { reason: d.end_reason, why: d.hangup_text ?? null });
+        else await this.logEvent(d, 'ended', null, { reason: d.end_reason, cause: d.hangup_cause });
+        this.seqs.delete(d._id);
+      });
     }
   }
 
@@ -682,7 +775,7 @@ export class CallRuntime extends EventEmitter {
         // Digits are never stored (they can be PINs), and at most 50 per call are even noted: a caller
         // can send them endlessly.
         const seen = (this.dtmfSeen.get(sid) ?? 0) + 1;
-        this.dtmfSeen.set(sid, seen);
+        if (doc) this.dtmfSeen.set(sid, seen); // a call that is already gone must not leave an entry behind
         if (doc && seen <= 50) await this.logEvent(doc, 'dtmf', ch!.id, {});
         // Phase 10: a controller hears the digits of the calling party only (the digit itself is never stored or logged).
         if (doc?.controller === 'voice' && doc.mode && doc.mode !== 'human' && ch!.id === doc.a_channel_id && typeof ev.digit === 'string' && /^[0-9A-D*#]$/.test(ev.digit)) {
@@ -700,6 +793,7 @@ export class CallRuntime extends EventEmitter {
           // AI-01: a voicemail recording that completed is announced to the application (never the audio itself).
           const done = doc ? await this.store.col<RecordingDoc>('recordings').findOne({ name: rec.name, session_id: sid, kind: 'voicemail', state: 'completed' }) : null;
           if (doc && done) await this.logEvent(doc, 'voicemail_ready', null, { recordingId: done._id, durationSec: done.duration_s ?? 0, flowId: done.voicemail?.flow_id ?? null, node: done.voicemail?.node ?? null });
+          if (doc && !this.sessions.has(sid)) this.seqs.delete(sid); // finalize already ran: do not keep the counter
         }
         break;
       }
@@ -867,7 +961,9 @@ export class CallRuntime extends EventEmitter {
       if (isDuplicateKey(err)) return;
       throw err;
     }
+    this.fraud?.release?.(sid); // the spend estimate and nothing else of an admitted but then refused call
     await this.logEvent(doc, 'refused', ch.id, { reason, why: why ?? null });
+    if (!this.sessions.has(sid)) this.seqs.delete(sid); // a refused call never reaches finalize
     if (direction === 'outbound') {
       await this.audit.append({
         actorType: 'system',
@@ -1037,6 +1133,7 @@ export class CallRuntime extends EventEmitter {
     // WP2 (ADR-95): DID business hours. Closed: refuse, or send the call to the closed-hours endpoint. Open: the fallback ring time applies.
     let didClosedOverride = false;
     let dialTimeout = 30;
+    let didRingCap = false; // the DID sets its own "after X seconds" ring time
     if (inbound && this.didPolicy && !viaDid) {
       const adm = await this.didPolicy.admission({ trunk: inbound[1]!, exten: ch.dialplan?.exten ?? null });
       if (adm.action === 'reject') return this.finalRefusal(sid, ch, args, 'rejected', 21, extra, 'closed (DID business hours)');
@@ -1045,7 +1142,10 @@ export class CallRuntime extends EventEmitter {
         extra.endpoint_usernames = [username];
         args = ['ep', username, ...args.slice(2)]; // the call is now for the closed-hours endpoint (ownership and parties follow it)
         didClosedOverride = true;
-      } else if (adm.afterSec) dialTimeout = adm.afterSec;
+      } else if (adm.afterSec) {
+        dialTimeout = adm.afterSec;
+        didRingCap = true;
+      }
     }
     if (!USERNAME_RE.test(username)) return this.finalRefusal(sid, ch, args, 'failed', 21, extra, 'invalid endpoint argument');
     const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username, enabled: true });
@@ -1090,7 +1190,8 @@ export class CallRuntime extends EventEmitter {
             this.o.log('warn', `ring planning of ${sid} failed, dialling SIP contacts: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
-        if (policy) await this.beginRing(doc, ari, policy);
+        // A DID "after X seconds" fallback also bounds a push (claim) ring, so the fallback gets its turn.
+        if (policy) await this.beginRing(doc, ari, didRingCap ? { ...policy, ringTimeoutSec: Math.min(policy.ringTimeoutSec, dialTimeout) } : policy);
         else await this.begin(doc, ari, { channelEndpoint: `PJSIP/${ep.username}`, calleeEndpoint: ep.username, calleeTrunk: null, calleeNumber: ep.extension, timeout: dialTimeout, variables: undefined, parties, stamped: true });
       }
     } finally {
@@ -1477,6 +1578,12 @@ export class CallRuntime extends EventEmitter {
     for (const r of await this.ring.live()) {
       const doc = this.sessions.get(r.sessionId);
       if (!doc) continue;
+      // An open offer of a call a controller runs is a handover offer: its outcome goes to the controller, not to finalize.
+      if (doc.controller === 'voice' && (r.state === 'ringing' || r.state === 'claimed') && !this.managedRing.has(doc._id)) {
+        const offered = await this.eventsCol().findOne({ session_id: doc._id, type: 'ring_offered' }, { sort: { seq: -1 } });
+        const legId = typeof offered?.data?.legId === 'string' ? offered.data.legId : null;
+        if (legId) this.managedRing.set(doc._id, { legId });
+      }
       if (r.state === 'ringing') {
         this.ringOpen.add(r.sessionId);
         this.armRingTimer(r.sessionId, 'ring', r.deadline);
@@ -1505,7 +1612,19 @@ export class CallRuntime extends EventEmitter {
     // After a claim the offer was already withdrawn ('answered_elsewhere'); a second cancel would contradict it.
     if (kind === 'ring' || this.ringOpen.has(sid)) await this.withdrawOffer(doc, kind === 'ring' ? 'timeout' : 'join_timeout', outcome === 'fallback');
     if (outcome === 'fallback') await this.dialFallback(doc);
+    else if (kind === 'ring' && (await this.ringDidFallback(doc, 19))) return;
     else await this.finalize(sid, 'no_answer', 19, kind === 'ring' ? 'nobody answered' : 'the answering device did not connect', this.ariClient);
+  }
+
+  /** Gives back the spend estimate that admitOutbound booked for a call that is refused afterwards; returns the error to throw. */
+  private releasedBy<E>(sid: string, err: E): E {
+    this.fraud?.release?.(sid);
+    return err;
+  }
+
+  /** The DID fallback for a call whose push (claim) ring ended unanswered: a ring session has no callee leg, so a synthetic one stands in. */
+  private ringDidFallback(doc: CallSessionDoc, cause: number): Promise<boolean> {
+    return this.tryDidFallback(doc, this.mkLeg(`bz-${doc._id}-ringoffer`, 'callee', 'endpoint', { endpoint: doc.endpoint_usernames[0] ?? null, number: null }, 'gone'), cause);
   }
 
   private async withdrawOffer(doc: CallSessionDoc, reason: string, fallback: boolean, extra: Record<string, unknown> = {}): Promise<void> {
@@ -1568,6 +1687,7 @@ export class CallRuntime extends EventEmitter {
       this.clearRingTimer(sid);
       await this.withdrawOffer(doc, 'rejected', outcome === 'fallback');
       if (outcome === 'fallback') await this.dialFallback(doc);
+      else if (await this.ringDidFallback(doc, reason === 'busy' ? 17 : 21)) return;
       else await this.finalize(sid, reason === 'busy' ? 'busy' : 'rejected', reason === 'busy' ? 17 : 21, 'rejected by the application', this.ariClient);
     });
   }
@@ -1656,7 +1776,23 @@ export class CallRuntime extends EventEmitter {
     if (managedRing) this.managedRing.delete(sid);
     try {
       const ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ username });
-      await ari.request('POST', `/channels/${seg(j)}/answer`);
+      try {
+        await ari.request('POST', `/channels/${seg(j)}/answer`);
+      } catch (err) {
+        // The device cancelled its INVITE before the call was touched: give the token back, the caller keeps waiting.
+        // ARI answers 404 (gone), 409 (left Stasis) or 412 (wrong state) for a channel that cannot be answered any more.
+        if (first && err instanceof AriError && (err.status === 404 || err.status === 409 || err.status === 412)) {
+          await ari.hangup(j).catch(() => undefined);
+          const until = await ring.joinRetry(sid, hash).catch(() => null);
+          if (until) {
+            if (managedRing) this.managedRing.set(sid, managedRing);
+            this.armRingTimer(sid, 'join', until);
+            await this.logEvent(doc, 'join_dropped', j, {});
+            return;
+          }
+        }
+        throw err;
+      }
       if (first && managedRing) {
         // AI-07: the caller is already answered and in the bridge (IVR or AI call): only the device is added.
         await ari.request('POST', `/bridges/${seg(doc.bridge_id)}/addChannel`, { channel: j });
@@ -2589,17 +2725,18 @@ export class CallRuntime extends EventEmitter {
       fraudLimits = fd.limits;
     }
     // Check and reserve with no await in between (same rule as inbound and API calls).
-    if (this.activeTotal() >= settings.maxActiveCalls) throw new CallError('conflict', 'maximum active calls reached');
-    if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) throw new CallError('conflict', 'trunk channel limit reached');
+    if (this.activeTotal() >= settings.maxActiveCalls) throw this.releasedBy(sid, new CallError('conflict', 'maximum active calls reached'));
+    if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) throw this.releasedBy(sid, new CallError('conflict', 'trunk channel limit reached'));
     const conc = this.concurrencyRefusal(fraudLimits, ep.username, ep.app_id ?? null);
     if (conc) {
       this.fraud?.recordRefusal({ path: 'managed_dial', sessionId: sid, endpointUsername: ep.username, appId: ep.app_id ?? null, trunkName: trunk.name, destination }, conc.reason);
-      throw new CallError('fraud_blocked', conc.message);
+      throw this.releasedBy(sid, new CallError('fraud_blocked', conc.message));
     }
     const t = this.now().getTime();
     const list = (this.cps.get(trunk.name) ?? []).filter((x) => t - x < 1000);
     if (list.length >= (trunk.max_cps ?? settings.cpsPerTrunk)) {
       this.cps.set(trunk.name, list);
+      this.fraud?.release?.(sid);
       throw new CallError('conflict', 'calls per second limit reached');
     }
     list.push(t);
@@ -2848,6 +2985,17 @@ export class CallRuntime extends EventEmitter {
     for (const b of doc.aux_bridges ?? []) if (liveBr.has(b)) await ari.request('DELETE', `/bridges/${seg(b)}`).catch(() => undefined);
     doc.aux_channels = [];
     doc.aux_bridges = [];
+    // Legs the controller dialled (`bz-<sid>-b<n>`) keep counting against their trunk and stay visible to the spend
+    // watcher; they were all put back in the main bridge above.
+    const dialled = new RegExp(`^bz-${doc._id}-b\\d+$`);
+    for (const l of alive) {
+      if (l.role !== 'callee' || !dialled.test(l.channel_id)) continue;
+      const trunk = l.kind === 'trunk' ? l.trunk : null;
+      let ml = this.managedLegs.get(doc._id);
+      if (!ml) this.managedLegs.set(doc._id, (ml = new Map()));
+      ml.set(l.channel_id, { answered: l.state === 'up' || l.state === 'held', autoJoin: true, trunk });
+      if (trunk) (this.managedTrunkLegs.get(trunk) ?? this.managedTrunkLegs.set(trunk, new Set()).get(trunk)!).add(l.channel_id);
+    }
   }
 
   // ---- Phase 15: supervision (listen, whisper, barge)
@@ -3060,8 +3208,10 @@ export class CallRuntime extends EventEmitter {
         if (this.managedRing.get(sid)?.legId === legId) {
           this.managedRing.delete(sid);
           this.clearRingTimer(sid);
-          await this.ring?.expire(sid).catch(() => undefined);
-          await this.withdrawOffer(d, 'cancelled', false, { handover: true });
+          const ended = await this.ring?.expire(sid).catch(() => undefined);
+          // A claim already made is dead too: without this its join token stays valid and a second acceptor could join.
+          if (ended === 'noop') await this.ring?.joinExpired(sid).catch(() => undefined);
+          if (this.ringOpen.has(sid)) await this.withdrawOffer(d, 'cancelled', false, { handover: true });
           return;
         }
         const leg = this.findLeg(d, legId);
@@ -3235,11 +3385,15 @@ export class CallRuntime extends EventEmitter {
     if (!policy) return null;
     const bounded = { ...policy, ringTimeoutSec: Math.max(1, Math.min(policy.ringTimeoutSec, timeoutSec)), fallback: 'none' as const };
     const legId = `bz-${doc._id}-r${doc.legs.length}`;
-    const open = await ring.open(doc, bounded, username);
+    // A 'connected' ring row (an earlier agent who joined by claim) is replaced only once that agent has left the call.
+    const agentOnCall = doc.legs.some((l) => l.role === 'callee' && l.kind === 'endpoint' && l.joined_at !== null && l.state !== 'gone' && !/^bz-[0-9a-f-]{36}-[br]\d+$/.test(l.channel_id));
+    const open = await ring.open(doc, bounded, username, { replaceConnected: !agentOnCall });
+    // An old row that could not be replaced comes back with a deadline in the past: that is no fresh offer.
+    if (open.expiresAt.getTime() <= this.now().getTime()) throw new CallError('conflict', 'a ring offer is already open on this call');
     this.ringOpen.add(doc._id);
     this.managedRing.set(doc._id, { legId });
     this.armRingTimer(doc._id, 'ring', open.expiresAt);
-    await this.logEvent(doc, 'ring_offered', null, { ring: true, handover: true, ringExpiresAt: open.expiresAt.toISOString(), targetVoiceAccountId: open.targetVoiceAccountId });
+    await this.logEvent(doc, 'ring_offered', null, { ring: true, handover: true, legId, ringExpiresAt: open.expiresAt.toISOString(), targetVoiceAccountId: open.targetVoiceAccountId });
     await this.persist(doc);
     return legId;
   }
@@ -3320,6 +3474,8 @@ export class CallRuntime extends EventEmitter {
         }
       }
       // Check and reserve with no await in between.
+      // The session is a live call: its spend estimate (and the watcher's running one) is keyed by the session, so a refused
+      // extra leg gives nothing back here; its own estimate simply expires (counting a little too much is the safe side).
       if (this.activeTotal() >= settings.maxActiveCalls) throw new CallError('conflict', 'maximum active calls reached');
       if (this.activeOnTrunk(trunk.name) >= trunk.max_channels) throw new CallError('conflict', 'trunk channel limit reached');
       const t = this.now().getTime();

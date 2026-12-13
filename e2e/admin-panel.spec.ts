@@ -243,7 +243,8 @@ test.describe.serial('owner admin panel', () => {
     await page.getByRole('tab', { name: 'Checklist' }).click(); // Phase 15: the wizard is the default tab
     await expect(page.getByTestId('setup-owner.mfa')).toContainText('Done');
     await expect(page.getByTestId('setup-smtp.email_otp')).toContainText('Action required');
-    await expect(page.getByTestId('setup-telephony.trunks')).toContainText('Not available yet');
+    await expect(page.getByTestId('setup-telephony.trunks')).toContainText('Action required');
+    await expect(page.getByTestId('setup-integrations.whatsapp')).toContainText('Optional, not set up');
     await snap(page, '05-setup');
 
     await openPage(page, 'Sessions');
@@ -1764,10 +1765,13 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('docs-results')).toContainText('SSH keys and hardening');
     await page.getByTestId('docs-results').getByRole('link', { name: 'SSH keys and hardening' }).click();
     await expect(page.getByTestId('doc-body').getByRole('heading', { name: 'SSH keys and hardening', level: 1 })).toBeVisible();
-    await expect(page.getByTestId('doc-body').locator('pre').first()).toBeVisible();
+    // This runbook has inline code only; fenced code blocks are checked on the Installation guide below.
+    await expect(page.getByTestId('doc-body').locator('code').first()).toBeVisible();
     await page.getByTestId('docs-search').fill('zzzqqq-no-such-term');
     await expect(page.getByTestId('docs-no-results')).toBeVisible();
     await page.getByTestId('docs-search').fill('');
+    await page.goto('/#/docs/INSTALLATION');
+    await expect(page.getByTestId('doc-body').locator('pre').first()).toBeVisible();
 
     // Deep link, and a document that contains HTML-looking text.
     await page.goto('/#/docs/runbooks/README');
@@ -1837,7 +1841,9 @@ test.describe.serial('owner admin panel', () => {
     await expect(page.getByTestId('rule-error')).toContainText('needs a source');
     await page.getByLabel('From', { exact: true }).fill('203.0.113.0/24');
     await page.getByRole('button', { name: 'Add rule' }).click();
-    await expect(page.getByTestId('rule-error')).toContainText('SSH');
+    // The SSH-port deny guard needs the discovered SSH ports and runs at preview time; adding only saves the rule.
+    await expect(page.getByTestId('rule-error')).toHaveCount(0);
+    await expect(page.getByRole('cell', { name: '203.0.113.0/24', exact: true })).toBeVisible();
     await page.getByLabel('Action').selectOption('allow');
     await page.getByLabel('Port or range').fill('27017');
     await page.getByLabel('From', { exact: true }).fill('');

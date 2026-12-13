@@ -69,6 +69,8 @@ describe('domains, TLS jobs, applications and the public /v1 API over HTTP', () 
   it('domains: save (step-up), verify, export; activation refused until DNS points here', async () => {
     const saved = await auth(a().put(`${P}/domains`)).send({ baseDomain: 'example.com' }).expect(200);
     expect(saved.body.hosts[0]).toMatchObject({ role: 'sip-admin', fqdn: 'sip-admin.example.com' });
+    // A hosts map naming only some roles is a partial update, not a validation error.
+    await auth(a().put(`${P}/domains`)).send({ baseDomain: 'example.com', hosts: { 'sip-admin': { enabled: true } } }).expect(200);
 
     await auth(a().post(`${P}/tls/activate`)).send({ staging: true }).expect(409);
 

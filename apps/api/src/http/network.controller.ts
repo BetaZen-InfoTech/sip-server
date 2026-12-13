@@ -20,7 +20,7 @@ const SettingsBody = z.object({ rollbackSeconds: z.number().int().min(60).max(18
 const ListQuery = z.object({
   purpose: z.enum([...PURPOSES, 'carrier', 'observed']).optional(),
   state: z.enum(['active', 'released']).optional(),
-});
+}).strict();
 const LimitQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).default(30) });
 
 /** Owner-only network planning, discovery and staged changes (Phase 5). Not part of /v1. */

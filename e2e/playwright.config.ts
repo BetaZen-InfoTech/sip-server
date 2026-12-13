@@ -5,6 +5,8 @@ import { defineConfig, devices } from '@playwright/test';
  * Remote: E2E_BASE_URL=https://<server-ip> E2E_TOKEN_CMD='ssh root@<ip> betazen-sip {cmd}' npx playwright test -c e2e
  */
 const remote = !!process.env.E2E_BASE_URL;
+/** Local harness port. Several runs can go side by side when each gets its own E2E_PORT, E2E_CONSOLE_PORT and E2E_OUTPUT_DIR. */
+const port = Number(process.env.E2E_PORT) || 4173;
 /**
  * The local harness is plain http on 127.0.0.1 and normally sets Secure (__Host-) cookies, which Chromium and
  * Firefox accept for loopback. WebKit refuses Secure cookies over http, so when a run includes a WebKit project
@@ -28,8 +30,9 @@ export default defineConfig({
   timeout: Number(process.env.E2E_TEST_TIMEOUT_MS) || 120_000,
   expect: { timeout: Number(process.env.E2E_EXPECT_TIMEOUT_MS) || 10_000 },
   reporter: [['list']],
+  ...(process.env.E2E_OUTPUT_DIR ? { outputDir: process.env.E2E_OUTPUT_DIR } : {}),
   use: {
-    baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4173',
+    baseURL: process.env.E2E_BASE_URL ?? `http://127.0.0.1:${port}`,
     ignoreHTTPSErrors: remote, // the server uses a self-signed certificate until a domain is configured
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
@@ -46,9 +49,9 @@ export default defineConfig({
     : {
         command: 'node e2e/local-server.cjs',
         cwd: '..',
-        url: 'http://127.0.0.1:4173/admin/v1/health',
+        url: `http://127.0.0.1:${port}/admin/v1/health`,
         reuseExistingServer: false,
-        timeout: 60_000,
+        timeout: 150_000,
         stdout: 'pipe',
         env: { ...(process.env as Record<string, string>), E2E_COOKIE_SECURE: cookieSecure },
       },

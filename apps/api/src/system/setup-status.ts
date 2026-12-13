@@ -5,7 +5,8 @@ import { ariStatus, managedServices, serviceStates, servedCertInfo, sshHardening
  * Setup Center checklist (UI-04). Every item is derived from evidence the API can observe right
  * now; nothing is marked done from a stored flag alone.
  */
-export type SetupItemStatus = 'done' | 'action_required' | 'warning' | 'not_available';
+/** `optional`: a module the owner has not set up and does not need for the controller to work. */
+export type SetupItemStatus = 'done' | 'action_required' | 'warning' | 'not_available' | 'optional';
 
 export interface SetupItem {
   id: string;
@@ -87,6 +88,23 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
         ? `cannot be verified: ${ssh.unreadableFiles.join(', ')} is readable by root only and may allow password login`
         : `PasswordAuthentication ${ssh.passwordAuthentication}, PermitRootLogin ${ssh.permitRootLogin}`,
     action: sshDone ? undefined : 'Add your SSH public key, then disable password login.',
+  });
+
+  // WebRTC sign-in tickets: after an upgrade they start in monitor mode and switch to enforce by themselves when the window ends.
+  const ws = await ctx.wsTickets.view();
+  items.push({
+    id: 'security.ws_tickets',
+    group: 'security',
+    title: 'WebRTC WebSocket tickets enforced',
+    status: ws.effectiveMode === 'enforce' ? 'done' : 'warning',
+    evidence:
+      ws.effectiveMode === 'enforce'
+        ? 'every WebSocket connection needs a valid ticket'
+        : `monitor mode until ${ws.monitorUntil}: connections without a ticket are let through and counted (${ws.counters.unticketed} since the API started)`,
+    action:
+      ws.effectiveMode === 'enforce'
+        ? undefined
+        : 'Update your apps to request a ticket before they connect. Enforcement starts by itself at the end of the window; switch to Enforce under SIP security > WebSocket access once no connection arrives without one.',
   });
 
   const audit = await ctx.audit.verifyChain();
@@ -185,14 +203,57 @@ export async function setupStatus(ctx: AppContext, ownerId: string): Promise<Set
     action: rtc.natUnsupported ? undefined : !rtc.installed ? 'Re-run the installer: it installs coturn and the WSS route.' : !rtc.enabled ? 'Enable WebRTC under WebRTC & Devices.' : allOk ? undefined : 'Open WebRTC & Devices and run the checks.',
   });
 
-  // Later phases: reported honestly as not yet available in this release.
-  for (const [id, group, title] of [
-    ['telephony.trunks', 'telephony', 'Operator SIP trunks (Jio / Airtel / Vi)'],
-    ['telephony.vpn', 'telephony', 'MikroTik / WireGuard site link'],
-    ['integrations.whatsapp', 'integrations', 'WhatsApp Business calling (Meta SIP media)'],
-    ['integrations.ai', 'integrations', 'AI voice agent'],
-  ] as const) {
-    items.push({ id, group, title, status: 'not_available', evidence: 'arrives in a later release of the controller' });
-  }
+  // Operator trunks, the site VPN, WhatsApp calling and AI: what is configured right now. Configured is not the same as
+  // carrying calls, so the evidence says where the live state is shown.
+  const trunks = await ctx.store
+    .col<{ _id: string; operator: string; enabled: boolean }>('sip_trunks')
+    .find({ operator: { $ne: 'meta' } }, { projection: { operator: 1, enabled: 1 } })
+    .toArray();
+  const trunksOn = trunks.filter((t) => t.enabled).length;
+  items.push({
+    id: 'telephony.trunks',
+    group: 'telephony',
+    title: 'Operator SIP trunks (Jio / Airtel / Vi / BSNL)',
+    status: trunksOn ? 'done' : trunks.length ? 'warning' : 'action_required',
+    evidence: trunks.length ? `${trunks.length} trunk(s) configured, ${trunksOn} enabled (registration and reachability: SIP > Trunks)` : 'no operator trunk configured',
+    action: trunksOn ? undefined : trunks.length ? 'Enable a trunk under SIP > Trunks and apply the configuration.' : 'Add the trunk from your operator handoff sheet under SIP > Trunks. The operator must provision their side first.',
+  });
+
+  const wg = await ctx.store.col<{ _id: string; state: string }>('vpn_interfaces' as never).find({}, { projection: { state: 1 } }).toArray();
+  const wgActiveIds = wg.filter((i) => i.state === 'active').map((i) => i._id);
+  const wgActive = wgActiveIds.length;
+  // Only peers of an active interface carry traffic; a disabled interface is the owner's choice, not a half-done setup.
+  const peers = wgActive ? await ctx.store.col<{ _id: string; state: string; interface_id: string }>('vpn_peers' as never).countDocuments({ state: 'active', interface_id: { $in: wgActiveIds } }) : 0;
+  const wgSaved = wg.some((i) => i.state !== 'not_configured' && i.state !== 'disabled');
+  items.push({
+    id: 'telephony.vpn',
+    group: 'telephony',
+    title: 'MikroTik / WireGuard site link',
+    status: wgActive && peers ? 'done' : wgSaved ? 'warning' : 'optional',
+    evidence: wgActive ? `${wgActive} WireGuard interface(s) active, ${peers} active peer(s)` : wgSaved ? 'a WireGuard interface is saved but not active' : wg.length ? 'the WireGuard interface is disabled' : 'no WireGuard interface configured',
+    action: wgActive && peers ? undefined : 'Open Network & VPN: create the interface, add a peer for your router or device, then apply and confirm.',
+  });
+
+  const wa = await ctx.store.col<{ _id: string; state: string }>('meta_connections' as never).find({}, { projection: { state: 1 } }).toArray();
+  const waActive = wa.filter((c) => c.state === 'active').length;
+  items.push({
+    id: 'integrations.whatsapp',
+    group: 'integrations',
+    title: 'WhatsApp Business calling (Meta SIP media)',
+    status: waActive ? 'done' : wa.length ? 'warning' : 'optional',
+    evidence: wa.length ? `${wa.length} connection(s), ${waActive} active` : 'no WhatsApp connection configured',
+    action: waActive ? undefined : 'Open WhatsApp calling and follow the wizard. It needs a Meta business account that is eligible for calling.',
+  });
+
+  const ai = await ctx.store.col<{ _id: string; status: string; enabled: boolean }>('ai_providers' as never).find({}, { projection: { status: 1, enabled: 1 } }).toArray();
+  const aiOk = ai.filter((p) => p.enabled && p.status === 'ok').length;
+  items.push({
+    id: 'integrations.ai',
+    group: 'integrations',
+    title: 'AI voice agent (provider keys)',
+    status: aiOk ? 'done' : ai.some((p) => p.enabled) ? 'warning' : 'optional',
+    evidence: ai.length ? `${ai.length} provider(s) saved, ${aiOk} tested and working` : 'no AI provider configured',
+    action: aiOk ? undefined : 'Open AI & IVR > Providers, store a provider key and run its test.',
+  });
   return items;
 }

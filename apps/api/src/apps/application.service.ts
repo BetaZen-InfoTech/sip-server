@@ -387,8 +387,12 @@ export class ApplicationService {
     if (!t || t.expires_at.getTime() <= this.now().getTime()) throw new AppError('invalid_token', 'invalid or expired token');
     const app = await this.apps().findOne({ _id: t.app_id });
     if (!app || app.status === 'disabled' || app.status === 'error') throw new AppError('invalid_token', 'invalid or expired token');
+    // A token issued while the credential was being revoked must not survive the revoke.
+    const cred = await this.creds().findOne({ _id: t.credential_id }, { projection: { revoked_at: 1 } });
+    if (!cred || cred.revoked_at) throw new AppError('invalid_token', 'invalid or expired token');
     // Activation is the owner's approval: until then a token identifies the app but grants no scopes.
-    return { app, scopes: app.status === 'active' ? t.scopes : [], tokenId: t._id, binding: t.binding ?? null };
+    // Scopes narrowed after issuance apply at once.
+    return { app, scopes: app.status === 'active' ? t.scopes.filter((s) => app.scopes.includes(s)) : [], tokenId: t._id, binding: t.binding ?? null };
   }
 
   async markTested(appId: string) {

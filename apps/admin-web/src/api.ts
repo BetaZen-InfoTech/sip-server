@@ -145,7 +145,7 @@ export interface SetupItem {
   id: string;
   group: 'security' | 'platform' | 'telephony' | 'integrations';
   title: string;
-  status: 'done' | 'action_required' | 'warning' | 'not_available';
+  status: 'done' | 'action_required' | 'warning' | 'not_available' | 'optional';
   evidence: string;
   action?: string;
 }

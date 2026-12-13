@@ -320,6 +320,7 @@ export class WebhookService {
         ...(previous ? { [PREVIOUS_SIGNATURE_HEADER]: signWebhook(previous, ts, event.body) } : {}),
       },
       testing: this.testing,
+      totalTimeoutMs: 30_000, // an attempt must end well inside the worker's 60 s lease, or the lease is re-claimed and the event sent twice
     });
     const status: DeliveryDoc['status'] = result.blocked ? 'blocked' : result.ok ? 'delivered' : 'failed';
     const doc: DeliveryDoc = {

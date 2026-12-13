@@ -2,6 +2,92 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.8.0] - 2026-12-13
+
+Phases 5, 11, 13 and 15, a gap round over the whole blueprint, and two cross-cutting bug hunts.
+
+### Read this before upgrading from 0.6.x or 0.7.0
+- **WebSocket tickets.** If endpoints or voice accounts already exist, `rtc.ws_ticket` starts in monitor mode: connections without a ticket are logged, not refused. Seven days after the upgrade it enforces by itself. Update your applications to request a ticket before then.
+- **Endpoint limits.** Existing installations get loose per-endpoint defaults (100 calls per second, 1000 concurrent calls), so no call that works today is refused. Tighten them under Security > Limits.
+- **fail2ban SIP jail.** On an upgrade the jail is written disabled. Enable it from the panel after you have checked that your carriers and offices are on the allow list.
+- **Transcripts.** New transcripts and summaries are stored encrypted. Older ones stay readable through the `legacyLiveTranscripts` setting.
+- **Application tokens.** A token whose credential was revoked, or whose scopes were narrowed, stops working at once. Applications must be ready to request a new token.
+- **Services.** The hardening stage restarts a service only when its settings changed. Asterisk and coturn are not restarted while Asterisk has active calls (or while the call count cannot be read); the next installer run then restarts them. MongoDB restarts normally (the API reconnects). The API itself restarts on every upgrade, so upgrade in a quiet period.
+
+### Added
+- **Network, VPN and hardware (Phase 5).**
+  - Network planner with address allocation and conflict detection; WireGuard interfaces and peers; firewall rules with a preview and a lock-out guard.
+  - Every network change needs a confirmation within a time window, or it is rolled back. A recovery unit (`betazen-net-recover.service`) restores the last confirmed state after a failed change.
+  - Hardware inventory, cabling, carrier handoff sheets, and a Downloads Center that generates `.conf`, `.rsc`, `.json`, `.yaml` and `.sh` files from the validated plan. Plans can be exported and imported; a failed import undoes what it created.
+  - MikroTik CRS326 and CCR2004 guides. RouterOS files are generated for the owner to apply; the controller does not log in to the routers.
+- **Meta WhatsApp, Bizenly and WAapi (Phase 11).**
+  - WhatsApp Business Calling connections with a setup wizard, a TLS SIP trunk per connection, call permissions, signed Meta webhooks, and inbound and business-initiated calls. Without Meta credentials the panel shows BLOCKED, not a simulated result.
+  - Bizenly and WAapi application profiles. Every `/v1` request is bound to its agency, workstation, tenant and voice account. QR-based WhatsApp cannot be chosen for calling.
+- **Security hardening (Phase 13).**
+  - SIP fraud guard: destination classes, rate windows, spend caps per application and endpoint, and automatic suspension.
+  - WebSocket tickets for `/rtc/ws` and the event stream, security keys (WebAuthn), step-up for critical operations, and a Security and testing guide in the panel.
+- **Setup and operations (Phase 15).**
+  - Setup wizard, server and SSH management (key-only login with a confirmation window), Documentation Center, Diagnostics with a test catalog, Configuration Center with drift detection, and a Command Center for privileged jobs.
+- **Gap round.**
+  - Installer `--repair` and `--config`, a bootstrap script and a release publishing script.
+  - Trunks created from a carrier handoff, DID import and export, business hours and fallback per DID, a Channels view.
+  - DNS providers (Cloudflare and PowerDNS), "Renew now", certificate diagnostics and a TLS test per service.
+  - New IVR nodes (queue, voicemail, callback, API tool), ring-offer handover from an IVR or AI call to a person.
+  - Azure and Google AI adapters, recordings of the translated track.
+  - Migrations `0010` to `0016`.
+
+### Fixed (two bug hunts, 103 findings)
+- **Calls.**
+  - Two INVITEs of the same WhatsApp call that arrive together now ring one agent only; a database error during that claim refuses the INVITE instead of letting both through.
+  - A cancelled handover offer invalidates a claim that was already made, so a second person cannot join.
+  - A device that drops its join before the call is touched no longer ends the caller's call (also when Asterisk answers 409 or 412).
+  - The DID "after X seconds" fallback also applies to calls that ring through push.
+  - A business-initiated WhatsApp call nobody answered ends as `call.failed` with reason `not_answered` (if the event cannot be published, the next sweep tries again).
+  - A handover offer no longer replaces a ring that is waiting for its agent to reconnect (the call stayed on hold music with owner commands refused). When a handover offer replaces an earlier one while its push is on the way, only the devices that got the old push are cancelled.
+  - The spend estimate of a call that was admitted and then refused is released. An extra leg an IVR or AI dials that is refused (capacity or calls per second) no longer releases the estimate of the whole live call.
+  - A webhook attempt ends within 30 seconds, inside the worker's lease, so an event is not sent twice.
+  - After an API restart: calls that survived count against the channel limits from the first moment; an IVR or AI call, also one already handed over to a person, is no longer ended because a leg it dialled earlier (and that never joined) had hung up; legs it dialled on a trunk are counted and priced again; a handover offer that was open across the restart is withdrawn and the IVR or AI is told it failed (it decides what happens next); calls that ended while the link was down are not ended a second time.
+  - A call that became final without its `ended` event (the process stopped between the two writes) gets the event at the next start (`merged_into` for a merged call, `refused` for a call refused at the door), so the application's final webhook and the usage count are not lost.
+- **Security.**
+  - Erasure requests delete AI transcripts, segments and summaries of the erased calls.
+  - Re-encryption to the current master key no longer skips secrets that hold both old and current key versions.
+  - Meta provisioning through `/v1` refuses a tenant outside the token's binding.
+  - Both SDKs refuse to verify a webhook with an empty signing secret.
+  - A burst of TURN credential requests larger than the hourly limit admitted nobody; it now admits up to the limit. The limit is still never exceeded.
+  - A WhatsApp connection without its Meta app secret answers Meta's own webhook with 503 (Meta retries) until the secret is stored, and the `/v1` relay (`POST /v1/integrations/meta/webhook-relay`) with 409 `meta_not_ready`. Neither counts a signature failure. `meta_not_ready` is now in that route's documented errors (OpenAPI and SDK error lists).
+- **Panel.**
+  - The Diagnostics and Downloads pages no longer go blank on first load.
+  - The Setup Center no longer shows a "checks just ran" error to someone who only opened the page.
+  - The Setup Center checklist reports operator trunks, the WireGuard site link, WhatsApp calling and AI providers from what is configured, instead of "arrives in a later release". New items: `telephony.trunks`, `telephony.vpn`, `integrations.whatsapp`, `integrations.ai` and `security.ws_tickets` (a warning while WebSocket tickets are in monitor mode, done in enforce).
+  - `GET /admin/v1/setup/status` has a new status, `optional`. The WireGuard link, WhatsApp calling and AI providers are `optional` when not set up (a disabled WireGuard interface is optional too) and are left out of the readiness count. Operator trunks stay `action_required` until one is enabled.
+  - Two declared LAN ranges can no longer overlap in the network planner.
+  - On phones the Jobs page no longer scrolls sideways.
+  - Barge needs a confirmation. Pages that hid a failed request now show the error with a Retry.
+  - A slow older response no longer overwrites a newer filtered job list.
+  - Security > Limits has "Load more" paging, and a filter change while a page is loading no longer mixes two lists.
+- **Jobs, erasure and IVR.**
+  - Job requests are strict: unknown fields are refused.
+  - An invalid cursor on the network artifacts list answers `validation_failed` instead of being ignored.
+  - The erasure result counts gain `transcriptsDeleted`, and the subject-data export gains a `notIncluded` list.
+  - A repeated IVR callback step with the same id is not scheduled twice.
+  - A push that finishes after its offer ended is cancelled again.
+- **Installer and helper.**
+  - The preflight accepts the WireGuard port of an existing installation. On an upgrade of an already-built server it no longer needs `downloads.asterisk.org` or the MongoDB key URL.
+  - `turn-apply` restarts coturn only when its files changed, a renewed TLS certificate or an upgraded coturn package is newer than the running process, or coturn was not running. The TURN egress rules are reloaded on every run.
+  - A hardening restart put off because of active calls is done by the next installer run.
+  - A bundle without a signed manifest while a release key is pinned now warns (the bundle's sha256 is the check).
+  - A failed `turn-apply` makes the coturn health checks warn instead of fail.
+  - A failed migration prints that the previous release may not start and that the installer should be run again.
+  - `/var/log/asterisk` keeps mode 0750 on every run, and needrestart does not restart services in the middle of an upgrade.
+
+### Known limits of this release
+- A backup imported without an authentication code is treated as local after a database restore.
+- Several list routes (workstations, hardware, allocations, disclosure templates) are not paged.
+- A Bizenly application can provision a WhatsApp connection for any phone number id in one of its own workstation tenants: the Bizenly mapping has no list of WhatsApp numbers yet. The Meta WhatsApp and WAapi kinds are tied to their mapped number.
+- Kamailio and RTPengine are not shipped. Asterisk handles signalling and media on the single server.
+- The SDK packages are versioned separately from the server and were not bumped (`sdk/typescript` 0.1.0, `sdk/dart` 0.6.0), although both webhook verifiers now refuse an empty secret.
+- Not exercised against real services in this release: carrier trunks, Meta, AI providers, SMTP, DNS provider tokens, and the signed release hosting. Each is marked BLOCKED in `docs/IMPLEMENTATION_STATUS.md` with what it needs.
+
 ## [0.7.0] - 2026-12-10
 
 Phases 9, 10 and 12, built in parallel (for each phase: one designer, three builders, an integrator, two reviewers and a fixer) and merged into one release.

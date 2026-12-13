@@ -237,7 +237,7 @@ describe('SIP infrastructure over HTTP (endpoints, trunks, DIDs, configuration)'
     // The payload went to the agent (hash-verified) but is in neither the job nor the audit log nor the version.
     const out = job.output.map((l) => l.l);
     expect(out).toEqual(expect.arrayContaining([expect.stringMatching(/^pjsip sha256=\w+ matches=true$/), expect.stringMatching(/^dialplan sha256=\w+ matches=true$/)]));
-    expect(out).toContain('plaintext-credentials-in-stdin=true'); // carrier password in the real file only
+    expect(out).toContain('carrier-login-line-in-stdin=true'); // carrier password in the real file only
     const all = JSON.stringify([await db.col('privileged_jobs').find().toArray(), await db.col('audit_logs').find().toArray(), await db.col('config_versions').find().toArray()]);
     expect(all).not.toContain('CarrierPass99');
     expect(all).not.toMatch(/password = (?!<redacted>)/);

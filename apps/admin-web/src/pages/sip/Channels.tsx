@@ -17,14 +17,14 @@ export function ChannelsSection() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(async (background = false) => {
-    setBusy(true);
+    if (!background) setBusy(true);
     try {
       setView(await api<ChannelsView>('GET', '/sip/channels', undefined, { background }));
       setError(null);
     } catch (e) {
       setError(e);
     } finally {
-      setBusy(false);
+      if (!background) setBusy(false);
     }
   }, []);
   useEffect(() => {

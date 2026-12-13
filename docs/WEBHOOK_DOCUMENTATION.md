@@ -30,7 +30,7 @@ X-BetaZen-Signature-Previous: v1=…     (only during a secret rotation overlap)
 
 Events are written to a **transactional outbox in MongoDB**, in the same transaction as the call event that caused them: a crash can never leave an event without its webhook, or a webhook without its event. An in-process worker with database leases then delivers them (no extra service, nothing to install; a restart picks up where it stopped).
 
-- A delivery that does not answer 2xx within 10 s is retried with exponential backoff and jitter: about 10 s, 20 s, 40 s, … capped at 1 hour, up to **15 attempts** (roughly 7 to 9 hours). A `Retry-After` header (up to 1 hour) is honoured. An event older than 24 hours is not delivered any more.
+- A delivery that does not answer 2xx within 10 s is retried with exponential backoff and jitter: about 10 s, 20 s, 40 s, … capped at 1 hour, up to **15 attempts** (about 3 to 6.5 hours in total; longer when the receiver sends `Retry-After`). A `Retry-After` header (up to 1 hour) is honoured. An event older than 24 hours is not delivered any more.
 - An address that fails the SSRF check, or a receiver answering **410 Gone**, stops retrying at once.
 - A paused endpoint, or a disabled application, holds its events without using attempts.
 - An event that uses every attempt becomes a **dead letter**. It stays visible for 30 days (Applications → Deliveries), with its attempts and the event as sent. **Replay** delivers it again (same `eventId`), singly or for all dead events of an endpoint (at most 1000 at a time). Replays are audited.
@@ -77,7 +77,7 @@ foreach ($secrets as $secret) {
 }
 ```
 
-The admin panel's Integration guides page has complete handlers for Express, Flask and plain PHP, and both SDKs (`sdk/typescript`, `sdk/dart`) have a `verifyWebhook` that checks both headers against a list of secrets and the replay window.
+The admin panel's Integration guides page has complete handlers for Express, Flask and plain PHP, and both SDKs (`sdk/typescript`, `sdk/dart`) have a `verifyWebhook` that checks both headers against a list of secrets and the replay window. Both verifiers refuse an empty secret or an empty list of secrets (`no_secret`), so an unset environment variable cannot make every signature valid. A delivery attempt is cut off at 30 s.
 
 ## Events
 

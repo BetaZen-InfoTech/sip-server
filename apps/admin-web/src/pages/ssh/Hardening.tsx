@@ -21,6 +21,7 @@ export function Hardening({ view, reload }: { view: SshView; reload: () => Promi
   const keys = view.users.find((u) => u.user === user)?.keys ?? [];
   const [fp, setFp] = useState('');
   const [verify, setVerify] = useState<SshRunView | null>(null);
+  const [pollError, setPollError] = useState<unknown>(null);
   const [permit, setPermit] = useState<'prohibit-password' | 'no'>('prohibit-password');
   const [seconds, setSeconds] = useState(300);
   const [ack, setAck] = useState(false);
@@ -42,7 +43,7 @@ export function Hardening({ view, reload }: { view: SshView; reload: () => Promi
   useEffect(() => {
     if (!verify || !['waiting_login'].includes(verify.state)) return;
     const t = setInterval(() => {
-      void api<SshRunView>('GET', `/ssh/runs/${verify.id}`, undefined, { background: true }).then(setVerify, () => undefined);
+      void api<SshRunView>('GET', `/ssh/runs/${verify.id}`, undefined, { background: true }).then((r) => { setVerify(r); setPollError(null); }, (e) => setPollError(e));
     }, 5000);
     return () => clearInterval(t);
   }, [verify]);
@@ -128,6 +129,7 @@ export function Hardening({ view, reload }: { view: SshView; reload: () => Promi
                     </button>
                   </>
                 )}
+                {pollError ? <div data-testid="ssh-verify-poll-error"><ErrorNote error={pollError} /><p className="text-xs text-slate-500">The status could not be refreshed, the state above may be out of date.</p></div> : null}
                 {verify.state === 'verified' && verify.evidence && <p className="mt-2 text-sm text-emerald-700">Login seen at {formatTime(verify.evidence.at)} from {verify.evidence.ip}.</p>}
                 {verify.state === 'expired' && <p className="mt-2 text-sm text-amber-800">The verification expired. Start it again.</p>}
               </div>

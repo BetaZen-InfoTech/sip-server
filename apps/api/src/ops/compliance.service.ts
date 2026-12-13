@@ -374,7 +374,7 @@ export class ComplianceService {
       .find(this.sessionFilter(n), { sort: { created_at: -1 }, limit: MAX_ERASE_SESSIONS, projection: { version: 0, node_id: 0 } })
       .toArray();
     const cdr = await ocol(this.d.store, 'cdr_records').find(this.cdrFilter(n), { sort: { start: -1 }, limit: MAX_ERASE_SESSIONS }).toArray();
-    const data = JSON.stringify({ generatedAt: this.d.now().toISOString(), subject: maskNumber(n), sessions, cdr }, null, 1);
+    const data = JSON.stringify({ generatedAt: this.d.now().toISOString(), subject: maskNumber(n), sessions, cdr, notIncluded: ['AI transcripts and summaries (stored encrypted; they are deleted by an erasure request)'] }, null, 1);
     if (Buffer.byteLength(data) > MAX_EXPORT_BYTES) throw new OpsError(422, 'too_large', 'the export is larger than 8 MB; narrow it with an erasure or contact support');
     const token = randomBytes(32).toString('base64url');
     await this.requests().updateOne(
@@ -437,6 +437,14 @@ export class ComplianceService {
       ended.map((s) => s._id),
       actorId,
     );
+    // AI transcripts, their segments and summaries hold the subject's words: they go with the recordings.
+    const endedIds = ended.map((s) => s._id);
+    let transcriptsDeleted = 0;
+    if (endedIds.length) {
+      await ocol(this.d.store, 'transcript_segments').deleteMany({ call_session_id: { $in: endedIds } } as never);
+      await ocol(this.d.store, 'summaries').deleteMany({ call_session_id: { $in: endedIds } } as never);
+      transcriptsDeleted = (await ocol(this.d.store, 'transcripts').deleteMany({ call_session_id: { $in: endedIds } } as never)).deletedCount;
+    }
     for (const s of ended) {
       const set: Record<string, unknown> = {};
       for (const k of ['from', 'to', 'did', 'caller_id_presented'] as const) if (forms.has(String(s[k] ?? ''))) set[k] = red;
@@ -467,7 +475,7 @@ export class ComplianceService {
       {
         $set: {
           state: partial ? 'partial' : 'completed',
-          counts: { sessions: ended.length, recordingsDeleted: rec.deleted, recordingsPending: rec.failed.length, sessionsSkippedLive: skippedLive, cdr: cdrCount, usageRecords: usageRes.modifiedCount },
+          counts: { sessions: ended.length, recordingsDeleted: rec.deleted, recordingsPending: rec.failed.length, transcriptsDeleted, sessionsSkippedLive: skippedLive, cdr: cdrCount, usageRecords: usageRes.modifiedCount },
           pending_recording_sessions: rec.failed,
           error: truncated
             ? `more than ${MAX_ERASE_SESSIONS} records matched; this pass erased the first batch, run the request again for the rest`

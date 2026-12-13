@@ -66,7 +66,7 @@ export function createMetaModule(d: MetaModuleDeps): MetaModule {
     ...(d.tlsProbe ? { tlsProbe: d.tlsProbe } : {}),
   });
   const permissions = new MetaPermissionService({ store: d.store, audit: d.audit, bus: d.bus, connections, now: d.now, log: d.log });
-  const calls = new MetaCallService({ store: d.store, audit: d.audit, connections, permissions, runtime: d.runtime, optOut: d.optOut, now: d.now, log: d.log, outboundAllowed: (u, dest) => d.tenancy.outboundCallAllowed(u, dest), tenantUsable: async (appId, tenantId) => { const app = await d.apps.get(appId); await d.tenancy.usableTenant(app, tenantId); return true; } });
+  const calls = new MetaCallService({ store: d.store, audit: d.audit, connections, permissions, runtime: d.runtime, optOut: d.optOut, now: d.now, log: d.log, bus: d.bus, outboundAllowed: (u, dest) => d.tenancy.outboundCallAllowed(u, dest), tenantUsable: async (appId, tenantId) => { const app = await d.apps.get(appId); await d.tenancy.usableTenant(app, tenantId); return true; } });
   const webhooks = new MetaWebhookService({ store: d.store, vault: d.vault, audit: d.audit, connections, permissions, calls, now: d.now, log: d.log });
   return { sipProfile, ipRanges, connections, permissions, webhooks, calls };
 }

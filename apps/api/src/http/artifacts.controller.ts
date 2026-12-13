@@ -7,7 +7,7 @@ import { netActor, netGuard, requireFreshStepUp, uuidParam } from './net-support
 import type { AppRequest } from './http-support';
 import { APP_CONTEXT } from './tokens';
 
-const ListQuery = z.object({ kind: z.string().max(40).optional(), targetId: z.string().max(80).optional(), cursor: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
+const ListQuery = z.object({ kind: z.string().max(40).optional(), targetId: z.string().max(80).optional(), cursor: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }).strict();
 const ExportBody = z.object({ format: z.enum(['json', 'yaml']) }).strict();
 const NetplanBody = z
   .object({ ifname: z.string().max(15), addresses: z.array(z.string().max(18)).min(1).max(8), routes: z.array(z.object({ to: z.string().max(18), via: z.string().max(15) }).strict()).max(16).optional() })

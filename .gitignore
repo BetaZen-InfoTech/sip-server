@@ -29,3 +29,4 @@ playwright-report/
 # Phase 13: SIPp load-test user lists (generated from the panel, contain SIP passwords) and results
 scripts/perf/sipp/*.csv
 scripts/perf/sipp/results/
+dist-e2e-*/

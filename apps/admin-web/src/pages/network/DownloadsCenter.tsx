@@ -54,7 +54,7 @@ export function DownloadsCenter() {
   const a = useAction();
   const [del, setDel] = useState<ArtifactView | null>(null);
   const [fresh, setFresh] = useState<ArtifactView | null>(null);
-  const items = (list.items as ArtifactView[]).filter((x) => !text.trim() || `${x.title} ${x.filename} ${x.target.label ?? ''}`.toLowerCase().includes(text.trim().toLowerCase()));
+  const items = (list.items ?? []).filter((x) => !text.trim() || `${x.title} ${x.filename} ${x.target.label ?? ''}`.toLowerCase().includes(text.trim().toLowerCase()));
   return (
     <>
       <PageHeader title="Downloads Center" description="Every file this panel generated for your devices: RouterOS scripts, WireGuard files, plans, diagrams and reports." />

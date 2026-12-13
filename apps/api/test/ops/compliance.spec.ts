@@ -77,9 +77,20 @@ describe('compliance', () => {
     await h.store.col('recordings').insertOne({ _id: 'rec-1', session_id: s1._id, name: 'bz-' + s1._id + '-1', format: 'wav', state: 'completed', started_by: 'policy', consent: { required: true, announced: true }, started_at: new Date(), deleted_at: null } as never);
     await h.store.col('cdr_records').insertOne({ _id: 'a'.repeat(64), uniqueid: 'u', start: new Date(), end: new Date(), ingested_at: new Date(), src: '+919876543210', dst: '+911140000001', clid: '"X" <+919876543210>' } as never);
     await expect(h.ops.compliance.createRequest({ type: 'erasure', number: '+919876543210', confirm: 'ERASE 0000' }, 'o1', META)).rejects.toMatchObject({ code: 'confirmation_mismatch' });
+    const d0 = new Date('2026-12-01T00:00:00Z');
+    const tr = (id: string, sid: string) => ({ _id: id, call_session_id: sid, source: 'post_call', state: 'complete', ai_generated: true, app_id: null, tenant_id: null, languages: ['en'], created_at: d0, expires_at: d0 });
+    await h.store.col('transcripts').insertMany([tr('t1', s1._id), tr('t2', s2._id)] as never[]);
+    const sg = (id: string, t: string, sid: string) => ({ _id: id, transcript_id: t, call_session_id: sid, seq: 0, speaker: 'caller', text: 'hello', kind: 'stt', ai_generated: true, start_ms: 0, end_ms: 1, created_at: d0, expires_at: d0 });
+    await h.store.col('transcript_segments').insertMany([sg('g1', 't1', s1._id), sg('g2', 't2', s2._id)] as never[]);
+    const sm = (id: string, t: string, sid: string) => ({ _id: id, transcript_id: t, call_session_id: sid, text: 'sum', language: 'en', ai_generated: true, label: 'AI', provider_id: null, model: null, created_at: d0, expires_at: d0 });
+    await h.store.col('summaries').insertMany([sm('m1', 't1', s1._id), sm('m2', 't2', s2._id)] as never[]);
     const r = await h.ops.compliance.createRequest({ type: 'erasure', number: '+919876543210', confirm: 'ERASE 3210' }, 'o1', META);
     expect(r.state).toBe('completed');
-    expect(r.counts).toMatchObject({ sessions: 1, recordingsDeleted: 1, cdr: 1 });
+    expect(r.counts).toMatchObject({ sessions: 1, recordingsDeleted: 1, cdr: 1, transcriptsDeleted: 1 });
+    // The subject's transcript, segments and summary are gone; another caller's remain.
+    expect(await h.store.col('transcripts').find({}).toArray()).toMatchObject([{ _id: 't2' }]);
+    expect(await h.store.col('transcript_segments').find({}).toArray()).toMatchObject([{ _id: 'g2' }]);
+    expect(await h.store.col('summaries').find({}).toArray()).toMatchObject([{ _id: 'm2' }]);
     expect(h.deleted).toEqual(['rec-1']);
     const after = (await h.store.col('call_sessions').findOne({ _id: s1._id } as never)) as unknown as { from: string; legs: { number: string }[] };
     expect(after.from).toMatch(/^redacted:[0-9a-f]{8}$/);

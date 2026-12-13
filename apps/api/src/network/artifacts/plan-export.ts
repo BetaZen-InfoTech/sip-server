@@ -200,6 +200,26 @@ export class PlanService {
 
   /** Creates only what is missing; never overwrites. Conflicts block the whole import. */
   async apply(raw: unknown, actor: NetActor): Promise<{ created: number }> {
+    // No transaction spans the services: a failed write undoes the items created so far (newest first).
+    const undo: Array<() => Promise<void>> = [];
+    try {
+      return await this.applyWrites(raw, actor, undo);
+    } catch (err) {
+      let rolledBack = 0;
+      for (const u of undo.reverse()) {
+        try {
+          await u();
+          rolledBack++;
+        } catch {
+          /* best effort: a retry's preview reports whatever is left as existing */
+        }
+      }
+      if (err instanceof NetError) throw new NetError(err.code, err.message, { ...err.extra, rolledBack });
+      throw err;
+    }
+  }
+
+  private async applyWrites(raw: unknown, actor: NetActor, undo: Array<() => Promise<void>>): Promise<{ created: number }> {
     const p = await this.previewImport(raw);
     if (p.blocks.length) throw new NetError('conflict', `import blocked: ${p.blocks[0]}`, { blocks: p.blocks });
     const doc = p.doc;
@@ -207,25 +227,28 @@ export class PlanService {
     const creates = new Set(p.create.map((c) => `${c.kind}:${c.label}`));
     for (const a of doc.allocations) {
       if (!creates.has(`allocation:${a.cidr} ${a.label}`)) continue;
-      await this.core.planner.allocate({ purpose: a.purpose as PlannedPurpose, cidr: a.cidr, label: a.label, ownerRef: { kind: 'owner', id: 'import' } }, actor);
+      const al = await this.core.planner.allocate({ purpose: a.purpose as PlannedPurpose, cidr: a.cidr, label: a.label, ownerRef: { kind: 'owner', id: 'import' } }, actor);
+      undo.push(() => this.core.planner.release(al.id, actor));
       created++;
     }
     const ids = new Map((await this.hardware.listDevices()).map((d) => [d.label, d._id]));
     for (const d of doc.devices) {
       if (!creates.has(`device:${d.label}`)) continue;
       const dev = await this.hardware.createDevice({ kind: d.kind, model: d.model, label: d.label, vendor: d.vendor, os: d.os, rosVersion: d.rosVersion ?? undefined, operator: d.operator ?? undefined, mgmt: d.mgmt ?? undefined, bridgeName: d.bridgeName ?? undefined }, actor);
+      undo.push(() => this.hardware.deleteDevice(dev._id, actor));
       await this.hardware.setPorts(dev._id, { ports: d.ports }, actor);
       ids.set(d.label, dev._id);
       created++;
     }
     for (const c of doc.cables) {
       if (!creates.has(`cable:${c.a.device}:${c.a.port} - ${c.b.device}:${c.b.port}`)) continue;
-      await this.hardware.createCable({ a: { deviceId: ids.get(c.a.device)!, port: c.a.port }, b: { deviceId: ids.get(c.b.device)!, port: c.b.port }, cable: c.cable, speed: c.speed, color: c.color, note: c.note }, actor);
+      const cab = await this.hardware.createCable({ a: { deviceId: ids.get(c.a.device)!, port: c.a.port }, b: { deviceId: ids.get(c.b.device)!, port: c.b.port }, cable: c.cable, speed: c.speed, color: c.color, note: c.note }, actor);
+      undo.push(() => this.hardware.deleteCable(cab._id, actor));
       created++;
     }
     for (const h of doc.handoffs) {
       if (!creates.has(`handoff:${h.label}`)) continue;
-      await this.handoffs.create(
+      const ho = await this.handoffs.create(
         {
           operator: h.operator,
           label: h.label,
@@ -238,6 +261,7 @@ export class PlanService {
         },
         actor,
       );
+      undo.push(() => this.handoffs.delete(ho.id, actor));
       created++;
     }
     return { created };

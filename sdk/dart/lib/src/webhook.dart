@@ -45,7 +45,8 @@ Map<String, dynamic> verifyWebhook({
   int toleranceSec = 300,
   DateTime? now,
 }) {
-  if (secrets.isEmpty) throw WebhookVerificationException('no_secret', 'no signing secret given');
+  // An empty secret (an unset environment variable, usually) would accept a signature anyone can compute.
+  if (secrets.isEmpty || secrets.any((s) => s.isEmpty)) throw WebhookVerificationException('no_secret', 'no signing secret given, or one of them is empty');
   final ts = _header(headers, 'x-betazen-timestamp');
   final current = _header(headers, 'x-betazen-signature');
   final previous = _header(headers, 'x-betazen-signature-previous');

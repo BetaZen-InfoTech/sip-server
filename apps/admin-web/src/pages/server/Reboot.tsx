@@ -31,9 +31,9 @@ export function Reboot() {
           <Section title="Reboot" hint="Schedules a reboot with a delay so you can still cancel. Services start again by themselves." testId="reboot">
             {at ? (
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" data-testid="reboot-scheduled">
-                A reboot is scheduled for {formatTime(o.reboot.scheduledFor!)} ({left} s left).
+                {left === 0 ? `The reboot scheduled for ${formatTime(o.reboot.scheduledFor!)} is in progress or finished. Reconnecting.` : `A reboot is scheduled for ${formatTime(o.reboot.scheduledFor!)} (${left} s left).`}
                 <div className="mt-2">
-                  <button type="button" className="btn btn-secondary" disabled={cancel.busy} onClick={async () => { await cancel.run(() => api('POST', '/server/reboot/cancel', {}), 'Reboot canceled.'); void state.reload(); }}>
+                  <button type="button" className="btn btn-secondary" disabled={cancel.busy || left === 0} onClick={async () => { await cancel.run(() => api('POST', '/server/reboot/cancel', {}), 'Reboot canceled.'); void state.reload(); }}>
                     Cancel the reboot
                   </button>
                 </div>

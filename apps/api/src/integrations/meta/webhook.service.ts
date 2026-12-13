@@ -101,6 +101,9 @@ export class MetaWebhookService {
   }
 
   private async process(c: MetaConnectionDoc, raw: Buffer, signature: string | undefined, source: 'webhook' | 'relay'): Promise<WebhookResult> {
+    // No app secret stored yet: nothing can be verified, and it is not a signature failure. Meta gets 503 so it retries later;
+    // an application's relay gets the documented /v1 status of meta_not_ready (409).
+    if (!c.secrets.app_secret_id) throw new MetaError(source === 'relay' ? 409 : 503, 'meta_not_ready', 'this connection is not ready to receive events');
     if (!(await this.verify(c, raw, signature))) throw new MetaError(401, 'not_found', 'invalid signature');
     let body: unknown;
     try {

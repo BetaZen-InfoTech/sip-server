@@ -68,7 +68,7 @@ const r = await fetch(`${BETAZEN_URL}/v1/voice-accounts`, {
 
 - Store `sip.password` straight away: it is shown once. If a response was lost, rotate (`POST /v1/voice-accounts/:id/rotate`).
 - The account is **`pending_apply`** until the owner applies the SIP configuration (SIP page, or the owner's opt-in auto-apply, about 30 seconds). Bizenly should poll `GET /v1/voice-accounts/:id` or wait for the first call to succeed. Do not tell an agent the account is ready before `state` is `active`.
-- A phone registers only from a network the owner has allowed under SIP → Client networks.
+- A phone registers only from a network the owner has allowed under SIP → SIP access networks (Phone networks).
 
 ### Start a call and follow it
 

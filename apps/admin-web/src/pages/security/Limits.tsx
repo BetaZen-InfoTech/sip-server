@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { FraudEvent, FraudLimit, Paged } from '../../api-security';
 import { useStepUp } from '../../StepUp';
-import { EmptyState, ErrorNote, Field, Loading, LoadFailed, TableWrap, formatTime } from '../../ui';
+import { EmptyState, ErrorNote, Field, Loading, LoadFailed, Spinner, TableWrap, formatTime } from '../../ui';
 import { useAction, useAppNames } from '../applications/hooks';
 import { Help, microsToText, savePolicy, textToMicros, usePolicy } from './common';
 
@@ -64,6 +64,10 @@ export function Limits() {
   const action = useAction();
   const [kind, setKind] = useState<'' | 'endpoint' | 'app' | 'trunk'>('');
   const [items, setItems] = useState<FraudLimit[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  // A list request that finished after a newer one (a filter change during "load more") is dropped.
+  const listSeq = useRef(0);
   const [error, setError] = useState<unknown>(null);
   const [key, setKey] = useState('');
   const [cps, setCps] = useState('');
@@ -76,9 +80,13 @@ export function Limits() {
   const load = useCallback(async () => {
     try {
       setError(null);
+      const seq = ++listSeq.current;
       const q = new URLSearchParams({ limit: '100' });
       if (kind) q.set('kind', kind);
-      setItems((await api<Paged<FraudLimit>>('GET', `/security/fraud-limits?${q}`)).items);
+      const page = await api<Paged<FraudLimit>>('GET', `/security/fraud-limits?${q}`);
+      if (seq !== listSeq.current) return;
+      setItems(page.items);
+      setNextCursor(page.nextCursor);
       const eq = new URLSearchParams({ limit: '50' });
       if (reason) eq.set('reason', reason);
       setEvents((await api<Paged<FraudEvent>>('GET', `/security/fraud-events?${eq}`)).items);
@@ -89,6 +97,24 @@ export function Limits() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function loadMore() {
+    if (!nextCursor) return;
+    setMoreBusy(true);
+    const seq = ++listSeq.current;
+    try {
+      const q = new URLSearchParams({ limit: '100', cursor: nextCursor });
+      if (kind) q.set('kind', kind);
+      const page = await api<Paged<FraudLimit>>('GET', `/security/fraud-limits?${q}`);
+      if (seq !== listSeq.current) return;
+      setItems((prev) => [...(prev ?? []), ...page.items]);
+      setNextCursor(page.nextCursor);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setMoreBusy(false);
+    }
+  }
 
   const keyKind = key.split(':', 1)[0];
   const spendM = textToMicros(spend);
@@ -198,6 +224,11 @@ export function Limits() {
             </tbody>
           </table>
         </TableWrap>
+      )}
+      {nextCursor && (
+        <button type="button" className="btn btn-secondary mt-3" onClick={() => void loadMore()} disabled={moreBusy} data-testid="limits-load-more">
+          {moreBusy && <Spinner />}Load more
+        </button>
       )}
       <h3 className="mt-6 text-sm font-medium">Recent refusals and cut calls</h3>
       <select className="input mt-2 max-w-xs" aria-label="Filter by reason" value={reason} onChange={(e) => setReason(e.target.value)}>
