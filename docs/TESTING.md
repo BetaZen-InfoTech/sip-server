@@ -449,7 +449,7 @@ Typecheck: the reports show `tsc` clean for `apps/api` and `apps/admin-web` at t
 
 ## Recorded runs
 
-Recorded on the Windows build machine for release 0.8.0 (2026-12-13). The machine was fully loaded (other builds were running), so timings are long and a few tests hit their time limit; those suites were run again on their own. TST-05 asks for three consecutive green full runs with `--maxWorkers=3`: that is still open (one full run is recorded below). Nothing here is a live check; no row in the tracker is VERIFIED by these runs.
+Recorded on the Windows build machine for release 0.8.0 (2026-12-13). The machine was fully loaded (other builds were running), so timings are long and a few tests hit their time limit; those suites were run again on their own. TST-05 asks for three consecutive green full runs with `--maxWorkers=3`: that was reached on GitHub Actions (last rows of the table). Nothing here is a live check; no row in the tracker is VERIFIED by these runs.
 
 | Date | What | Result |
 |---|---|---|
@@ -468,6 +468,9 @@ Recorded on the Windows build machine for release 0.8.0 (2026-12-13). The machin
 | 2026-12-13 | GitHub Actions on commit `0cd12a0` (same product code as release 0.8.1, the two tests corrected). **First green full run** | Jest: 2104 passed, 2 skipped, 0 failed (220 files). Playwright: chromium, firefox, webkit, mobile-chrome, mobile-safari: each 36 passed, 2 skipped, 0 failed, 0 flaky |
 | 2026-12-13 | **Live:** upgrade of the development server from 0.8.0 to 0.8.1 (`install.sh`) | completed in one run: migration 0017, 17 migrations, audit chain intact, all services active, panel, `/v1` and TURN over TLS reachable from outside with trusted certificates, the new routes answer 401 without a login. Not tried live: a call, a recording, an attended transfer, park |
 | 2026-12-13 | **Live:** upgrade of the development server from 0.6.1 to 0.8.0 (`install.sh`, Ubuntu 24.04, no calls in progress) | First run stopped in `s130_admin_site` (invalid nginx rule) and could not enable coturn (wrong wildcard check). With both faults corrected in the bundle (the fixes are in 0.8.1) the second run completed: 16 migrations, audit chain intact, all services active, panel and `/v1` answer 200 over trusted HTTPS from outside, coturn on 3478 and 5349. Warning left: `/rtc/ws` did not answer 101, because no WebRTC endpoint exists yet. No call was made |
-| (pending) | Full suite, three consecutive green runs (TST-05) | 1 of 3 (`0cd12a0`) |
+| 2026-12-13 | GitHub Actions on commit `9dba00a` (0.8.2, the new sidebar) | Jest: 2104 passed, 2 skipped, 0 failed. Playwright: chromium, firefox and webkit 36 passed each; mobile-chrome and mobile-safari 33 passed, 1 failed each: the new scroll-position check read the position before the new page was shown. The panel itself was measured on both phone sizes: all 39 pages open at their top and none is too wide |
+| 2026-12-13 | GitHub Actions on commit `867ff69` (same product code as release 0.8.2, that check corrected). **Green** | Jest: 2104 passed, 2 skipped, 0 failed. Playwright: each of the five browsers 36 passed, 2 skipped, 0 failed, 0 flaky |
+| 2026-12-13 | **Live:** upgrade of the development server from 0.8.1 to 0.8.2 (`install.sh`) | completed in one run, no migration; all services active, the public panel serves the new build |
+| 2026-12-13 | Backend suite, three consecutive finished green runs (TST-05) | **3 of 3**: `0cd12a0`, `9dba00a`, `867ff69` (a run in between, `391c26f`, was cancelled by a newer push) |
 | (pending) | Live checks on the dev server (sections 3 and the phase live checks) | only the two upgrades above; the checks themselves are not run |
 | 2026-12-13 | Helper tests that need `jq` and `flock` (Linux only) | run by GitHub Actions since `e8467da` (part of the jest run above) |

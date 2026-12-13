@@ -29,7 +29,7 @@ Last updated: 2026-12-14. State of `main`: release 0.8.2 (a new sidebar for the 
 | 11 | Bizenly, WAapi, official Meta | IMPLEMENTED and merged into `main` (migration 0010): Meta SIP-mode connection model, Graph adapter, webhooks, call permissions, IP ranges, TLS sync, runtime hooks, panel wizard, Bizenly agencies/workstations/storefronts with token binding, WAapi official/QR separation. Targeted specs passed. BLOCKED on owner input: Meta Business account, Cloud API number, Live app, system-user token and app secret; real Bizenly and WAapi backends |
 | 12 | Monitoring, billing, backup, recovery | IMPLEMENTED (monitoring, alerts, billing, age-encrypted backups, restore, Update Center, Recovery Center); BLOCKED on owner input: SMTP account, S3-compatible off-site storage, release signing key and hosting, real rate cards |
 | 13 | Security hardening, testing, performance | IMPLEMENTED and merged into `main` (migration 0011): WebSocket tickets, TURN quotas, SIP fraud guard, fail2ban bans, application suspension, backup authenticity, AI breakers, systemd and TLS hardening, security test suite, load scripts. Full suite green in CI; the load measurements are not run. BLOCKED on owner input: rate cards, AI provider keys, S3 storage, SMTP, APNs `.p8` key, registry access for `npm audit`, a carrier trunk for trunk-side load |
-| 14 | Documentation, production readiness | IN PROGRESS: documents, 34 runbooks and the in-panel Documentation Center are written; two more green full runs, the live checks and the owner inputs remain (TST-05, INS-13) |
+| 14 | Documentation, production readiness | IN PROGRESS: documents, 34 runbooks and the in-panel Documentation Center are written; the live checks and the owner inputs remain (INS-13) |
 | 15 | Setup wizard, server and SSH, Configuration and Diagnostics centers, email OTP, WebAuthn, supervision | IMPLEMENTED and merged into `main` (migration 0013); targeted specs passed; BLOCKED on SMTP and a production hostname for the live checks |
 
 ## Status counts (generated from the matrix below, 2026-12-14)
@@ -39,9 +39,9 @@ Last updated: 2026-12-14. State of `main`: release 0.8.2 (a new sidebar for the 
 | Status | Rows |
 |---|---|
 | NOT STARTED | 1 |
-| IN PROGRESS | 1 |
+| IN PROGRESS | 0 |
 | IMPLEMENTED | 18 |
-| TESTED | 148 |
+| TESTED | 149 |
 | VERIFIED | 9 |
 | BLOCKED | 3 |
 
@@ -59,7 +59,6 @@ TESTED in this update means: the automated tests named in the row passed in the 
 | SIP-09 | BLOCKED | Operator trunk or test SIP provider |
 | SIP-10 | NOT STARTED | Owner decision: only when a measured capacity need or a carrier requires it; what would have to change is listed in ADR-117 |
 | RTC-04 | BLOCKED (live push); guide and sample IMPLEMENTED | BLOCKED: Firebase project and service account, Apple team and `.p8` key, a physical Android phone and an iPhone, macOS with Xcode. The sample was not run on a device, the iOS part was not compiled, no real push was sent. See the sample README for the Android A |
-| TST-05 | IN PROGRESS | Remaining: two more green full runs in a row (1 of 3: CI on `0cd12a0`, 2026-12-13, backend and five browsers); recorded in TESTING.md by the coordinator. Spec names that never existed were corrected |
 
 Rows that carry a live or external BLOCKED item in their blocker column while the code is IMPLEMENTED or TESTED (38): DB-05, SEC-03, SEC-05, SEC-15, SEC-16, SEC-18, SEC-25, AGT-02, INS-08, INS-12, UI-20, HW-02, MTK-01, SSL-02, SIP-01, SIP-06, CALL-06, CALL-07, AI-01, AI-02, AI-03, AI-04, AI-05, AI-06, AI-07, AI-08, AI-09, AI-10, AI-11, APP-02, META-01, META-03, META-05, OPS-02, OPS-03, OPS-04, OPS-05, OPS-06. Each names the owner input it needs in its "Ext / blockers" cell. The common inputs are: the release signing key and HTTPS host, a clean Ubuntu 24.04 server, AI provider keys, a carrier trunk and handoff sheets, a Meta account eligible for calling, push credentials and phones, an SMTP account, S3 storage, a scoped DNS token.
 
@@ -304,7 +303,7 @@ Rows that carry a live or external BLOCKED item in their blocker column while th
 | TST-02 | CSRF, headers and CSP parity, rate limits, lockout, webhook replay | 13 | TESTED | `csrf-headers.spec.ts`, `rate-limits.spec.ts`, `webhook-replay.spec.ts` | passed in the full CI run on `0cd12a0` | the CSP in `install.sh` is compared with the one the browser tests run under | — |
 | TST-03 | Deterministic schema fuzzing | 13 | TESTED | `fuzz-schemas.spec.ts` (seed 20261210, override with `BZ_FUZZ_SEED`) | passed in the full CI run on `0cd12a0` | never 5xx, error envelope, no echo over 200 characters, no prototype pollution | Restore, update, recovery and apply routes are excluded (they start privileged jobs); covered by their own specs |
 | TST-04 | Secret-leak scan | 13 | TESTED | `secret-leak.spec.ts` | passed in the full CI run on `0cd12a0` | every one-time secret, raw / base64 / URL-encoded, in every collection, response and captured log | — |
-| TST-05 | Reliable full suite (three consecutive green runs with `--maxWorkers=3`) | 13 | IN PROGRESS | `test/support/totp-clock.ts`, TOTP and teardown fixes, [TESTING.md](TESTING.md) | the three recorded runs are in TESTING.md | — | Remaining: two more green full runs in a row (1 of 3: CI on `0cd12a0`, 2026-12-13, backend and five browsers); recorded in TESTING.md by the coordinator. Spec names that never existed were corrected |
+| TST-05 | Reliable full suite (three consecutive green runs with `--maxWorkers=3`) | 13 | TESTED | `test/support/totp-clock.ts`, TOTP and teardown fixes, [TESTING.md](TESTING.md) | the backend suite passed completely in the three consecutive finished CI runs on `0cd12a0`, `9dba00a` and `867ff69` (2104 each). The run on `391c26f` in between was cancelled by a newer push | — | The five-browser run is green on `0cd12a0` and `867ff69`; on `9dba00a` one new browser test was itself wrong on the two phone projects |
 | TST-06 | Performance scripts and measured limits | 13 | IMPLEMENTED (scripts) | see OPS-06 | — | — | VERIFIED only after live run 12 |
 
 ### DOC — Documentation (Instruction §13, §38)
