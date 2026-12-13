@@ -38,7 +38,13 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
   test-api:
+    name: test-api (${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -54,7 +60,45 @@ jobs:
         working-directory: apps/api
         env:
           NODE_OPTIONS: --experimental-vm-modules
-        run: npx jest --maxWorkers=2 --ci
+        run: npx jest --maxWorkers=3 --ci --shard=${{ matrix.shard }}/4 --json --outputFile="$RUNNER_TEMP/jest.json"
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: node scripts/ci-report.mjs jest "$RUNNER_TEMP/jest.json" "jest ${{ matrix.shard }}/4"
+  browser:
+    name: browser (${{ matrix.project }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: chromium, engine: chromium }
+          - { project: firefox, engine: firefox }
+          - { project: webkit, engine: webkit }
+          - { project: mobile-chrome, engine: chromium }
+          - { project: mobile-safari, engine: webkit }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - name: playwright
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/playwright.json
+          E2E_EXPECT_TIMEOUT_MS: 20000
+          E2E_TEST_TIMEOUT_MS: 240000
+        run: npx playwright test -c e2e --project=${{ matrix.project }} --reporter=list,json
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: node scripts/ci-report.mjs playwright "$RUNNER_TEMP/playwright.json" "browser ${{ matrix.project }}"
   build-web:
     runs-on: ubuntu-24.04
     steps:
