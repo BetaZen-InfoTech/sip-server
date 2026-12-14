@@ -15,12 +15,23 @@ export interface Heading { level: number; text: string; slug: string }
 
 export function headingsOf(md: string): Heading[] {
   const out: Heading[] = [];
+  // De-duplicate slugs exactly as renderMarkdown() does when it sets heading element ids, so the
+  // table of contents and #anchor links resolve to the right occurrence of a repeated heading (for
+  // example the many "### Fixed" headings in the changelog). Count all heading levels renderMarkdown
+  // counts (h1-h6) to keep the running suffix aligned; only h1-h4 are listed in the contents.
+  const seen = new Map<string, number>();
   let fence = false;
   for (const line of md.split('\n')) {
     if (/^\s*```/.test(line)) fence = !fence;
     if (fence) continue;
-    const m = /^(#{1,4})\s+(.+?)\s*#*$/.exec(line);
-    if (m) out.push({ level: m[1]!.length, text: m[2]!.replace(/[`*_]/g, ''), slug: slug(m[2]!) });
+    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!m) continue;
+    let s = slug(m[2]!);
+    const c = seen.get(s) ?? 0;
+    seen.set(s, c + 1);
+    if (c > 0) s = `${s}-${c}`;
+    const level = m[1]!.length;
+    if (level <= 4) out.push({ level, text: m[2]!.replace(/[`*_]/g, ''), slug: s });
   }
   return out;
 }

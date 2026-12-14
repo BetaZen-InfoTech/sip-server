@@ -75,7 +75,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.8.4"
+INSTALLER_VERSION="0.8.5"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).

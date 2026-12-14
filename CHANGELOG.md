@@ -2,6 +2,16 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.8.5] - 2026-12-14
+
+Two low-severity fixes from a fourth bug-hunt round (call runtime, admin panel, remaining backend). No migration, no change to the API shape.
+
+### Fixed
+- In-panel documentation: the table of contents and `#anchor` links for repeated headings (for example the many `### Fixed` headings in this changelog) now resolve to the right occurrence. The contents builder did not apply the same duplicate-slug suffixing the renderer uses for heading ids, so every duplicate pointed at the first occurrence and later sections could not be reached from the contents or a link.
+
+### Changed
+- Call supervision: on a mid-call switch to barge, the monitoring notice now plays before the supervisor is moved into the main audio path, matching the start-of-session order. If the notice cannot play, the supervisor does not enter the audio path (consistent fail-closed consent).
+
 ## [0.8.4] - 2026-12-14
 
 A security-recovery fix from the auth bug-hunt, and a release-hygiene fix. No migration, no change to the API shape.

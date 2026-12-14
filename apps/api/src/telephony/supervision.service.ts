@@ -417,8 +417,10 @@ export class SupervisionService implements SupervisionHook {
           await h.removeAux(old);
         }
         if (mode === 'barge') {
-          await h.moveChannel(l.supervisorChannel, 'main');
+          // Notice first, fail closed, as in supervisorAnswered: if the prompt cannot play, the
+          // supervisor never enters the main audio path on a switch to barge.
           if (media) await h.play(party, media);
+          await h.moveChannel(l.supervisorChannel, 'main');
         } else {
           if (!l.auxBridge) l.auxBridge = await h.auxBridge('sup');
           await h.moveChannel(l.supervisorChannel, l.auxBridge);
