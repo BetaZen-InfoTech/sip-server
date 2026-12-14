@@ -26,6 +26,7 @@ const USAGE = `Usage: betazen-sip <command>
                          inside the service sandbox); exit 2 if any check fails
   email-otp status       Show whether email codes are active for sign-in
   email-otp off --confirm  Turn email codes off (back to console sign-in tokens), audited as local-console
+  owner unlock           Clear the login brute-force locks if the owner is locked out (non-destructive)
   owner reset --confirm  Delete the owner account (sessions, MFA, recovery codes) to re-enroll
   domain-auto [<domain>] Installer: save <domain> as the base domain if none is saved yet, run the
                          same DNS check as the panel and print the hostnames ready for a certificate
@@ -235,6 +236,13 @@ async function main(argv: string[]): Promise<number> {
       }
       break;
     case 'owner':
+      if (rest[0] === 'unlock') {
+        return withContext(async (ctx) => {
+          await ctx.auth.unlockLogin();
+          console.log('login brute-force locks cleared; the owner can sign in again');
+          return 0;
+        });
+      }
       if (rest[0] !== 'reset') break;
       if (rest[1] !== '--confirm') {
         console.error('This deletes the owner account, all sessions, MFA and recovery codes. Re-run with --confirm.');

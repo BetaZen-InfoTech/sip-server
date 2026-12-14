@@ -947,6 +947,26 @@ export class OwnerAuthService {
     });
   }
 
+  /**
+   * Clears the login brute-force locks and counters (SEC-13 recovery). The owner bucket is global,
+   * so a flood of failed passwords from several addresses can deny the sole owner a fresh login for
+   * the lock window — including the console-token path, because that also begins with startLogin.
+   * Root on the server console is the designated stronger factor, so this gives a non-destructive
+   * way back in (unlike `resetOwner`, which clears the throttle only by deleting the account). It
+   * does not change the throttle policy, so distributed-guess protection is unchanged for attackers.
+   */
+  async unlockLogin(): Promise<void> {
+    await this.throttle.clearAll();
+    await this.audit.append({
+      actorType: 'system',
+      actorId: 'local-console',
+      action: 'auth.login.unlock',
+      result: 'success',
+      targetType: 'login_throttle',
+      targetId: 'all',
+    });
+  }
+
   async remainingRecoveryCodes(ownerId: string): Promise<number> {
     return this.recovery.countDocuments({ owner_id: ownerId, used_at: null });
   }

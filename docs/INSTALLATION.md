@@ -1,6 +1,6 @@
 # Installation
 
-> **Installer** (`INSTALLER_VERSION` 0.8.3 in the file).
+> **Installer** (`INSTALLER_VERSION` 0.8.4 in the file).
 > It installs the infrastructure layer plus the controller application: Node.js runtime, MongoDB (local) or a connection to your
 > MongoDB (remote), owner admin API, public `/v1` API, the privileged agent and the admin panel, served over HTTPS on the server IP
 > (and on `sip-admin.<your-domain>` once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
@@ -64,13 +64,13 @@ Unattended installs: `sudo bash install.sh --config=/root/install.conf` (see sec
 ## 3. Run (VPS SSH shell, as root)
 
 ```bash
-scp dist-release/betazen-sip-0.8.3.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.8.4.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.8.3.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.8.3.tar.gz
-sudo bash betazen-sip-0.8.3/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.8.3/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.3/install.sh
+sha256sum betazen-sip-0.8.4.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.8.4.tar.gz
+sudo bash betazen-sip-0.8.4/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.8.4/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.4/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
 
@@ -79,7 +79,7 @@ sudo tail -f /var/log/betazen-sip/install.log
 Before the run, create A records for `sip-admin.<domain>` and `sip-api.<domain>` with the server's IPv4 address. If you use Cloudflare, set them to DNS only (grey cloud). Then add the domain to the command:
 
 ```bash
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.3/install.sh --domain=example.com
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.4/install.sh --domain=example.com
 ```
 
 At the end of the run the installer:
@@ -106,7 +106,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.3/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.8.4/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 

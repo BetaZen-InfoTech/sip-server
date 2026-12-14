@@ -10,7 +10,7 @@ external input that is listed).
 A row is never marked VERIFIED from unit tests alone. "Ext / blockers" lists what only the owner or a
 third party can provide.
 
-Last updated: 2026-12-14. State of `main`: release 0.8.3 (a bug-hunt round on the install/ops surface on top of 0.8.2: an installer health-check abort and an update/restore mutual-exclusion race, both fixed with tests; 0.8.2 was a new sidebar for the panel on top of 0.8.1; 0.8.1 was 0.8.0 plus attended transfer, call park and recording encryption; 0.8.0 was Phases 5, 11, 13 and 15, the gap round and two bug-hunt rounds). History: 0.4.0 to 0.5.1 are in the CHANGELOG.
+Last updated: 2026-12-14. State of `main`: release 0.8.4 (three bug-hunt rounds on the install/ops/security surface on top of 0.8.2, all fixed with tests: an installer health-check abort (0.8.3), an update/restore mutual-exclusion race (0.8.3), and an owner-lockout recovery gap with a new `owner unlock` console command (0.8.4, SEC-13); 0.8.2 was a new sidebar for the panel on top of 0.8.1; 0.8.1 was 0.8.0 plus attended transfer, call park and recording encryption; 0.8.0 was Phases 5, 11, 13 and 15, the gap round and two bug-hunt rounds). History: 0.4.0 to 0.5.1 are in the CHANGELOG.
 
 ## Phase summary
 

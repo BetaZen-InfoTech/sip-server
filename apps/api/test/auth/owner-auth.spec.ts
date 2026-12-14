@@ -248,6 +248,26 @@ describe('OwnerAuthService', () => {
       await expect(auth.startLogin({ email: EMAIL, password: PASSWORD }, { ...META, ip: '198.51.100.20' })).resolves.toBeDefined();
     });
 
+    it('owner unlock clears a global (owner-bucket) lockout so the owner can sign in again (SEC-13)', async () => {
+      // Fail from several distinct IPs, each below its own per-IP limit, until the global owner
+      // bucket locks (an attacker can do this without knowing the owner email or any password).
+      let ownerLocked = false;
+      for (let ip = 0; ip < 5 && !ownerLocked; ip++) {
+        for (let i = 0; i < THROTTLE_POLICY.ipMaxFailures - 1; i++) {
+          const code = await auth
+            .startLogin({ email: EMAIL, password: 'Wrong-Password-1234' }, { ...META, ip: `203.0.113.${ip}` })
+            .then(() => 'ok', (e) => (e as AuthError).code);
+          if (code === 'locked') { ownerLocked = true; break; }
+        }
+      }
+      expect(ownerLocked).toBe(true);
+      // The lock is global: an IP that never failed is still refused a fresh login with the right password.
+      await expectAuthError(auth.startLogin({ email: EMAIL, password: PASSWORD }, { ...META, ip: '198.51.100.30' }), 'locked');
+      // Root clears it from the console (betazen-sip owner unlock) without destroying the account.
+      await auth.unlockLogin();
+      await expect(auth.startLogin({ email: EMAIL, password: PASSWORD }, { ...META, ip: '198.51.100.30' })).resolves.toBeDefined();
+    });
+
     it('refuses verification steps while locked and caps second-factor guesses per challenge', async () => {
       const start = await auth.startLogin({ email: EMAIL, password: PASSWORD }, META);
       for (let i = 0; i < 5; i++) {

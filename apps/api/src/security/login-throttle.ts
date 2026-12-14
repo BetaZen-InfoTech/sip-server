@@ -89,4 +89,10 @@ export class LoginThrottle {
   async reset(buckets: string[]): Promise<void> {
     await this.col.deleteMany({ _id: { $in: buckets } });
   }
+
+  /** Clears every lock and counter (all IP buckets and the owner bucket). Used by the console
+   *  recovery command `betazen-sip owner unlock` so the owner is never permanently locked out. */
+  async clearAll(): Promise<void> {
+    await this.col.deleteMany({});
+  }
 }

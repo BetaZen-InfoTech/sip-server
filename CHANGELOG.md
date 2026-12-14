@@ -2,6 +2,14 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.8.4] - 2026-12-14
+
+A security-recovery fix from the auth bug-hunt, and a release-hygiene fix. No migration, no change to the API shape.
+
+### Fixed
+- Owner lockout recovery (SEC-13): the login brute-force throttle has a global "owner" bucket that also stops distributed guessing, but it is a hard lock, so a flood of failed passwords from several addresses could deny the sole owner a fresh login for the lock window — including the console-token path, which also begins with the password step — and the only way to clear it was `owner reset`, which deletes the account. A new non-destructive console command, `betazen-sip owner unlock`, clears the locks so the owner (who holds root on the server, the stronger factor) can sign in again. The throttle policy is unchanged, so an attacker gains nothing.
+- The generated Dart SDK model file carried an out-of-date API version; it now matches the release version like the TypeScript SDK (the SDK-match check in CI gates this).
+
 ## [0.8.3] - 2026-12-14
 
 Two bug-hunt fixes on the install and operations surface. No migration, no change to the API shape.
