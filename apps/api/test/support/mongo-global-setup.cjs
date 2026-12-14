@@ -3,6 +3,7 @@
  * in production) for the whole run. Each test opens its own uniquely named database on it.
  * The binary is downloaded once by mongodb-memory-server and cached.
  */
+require('./no-agent-metadata.cjs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server-core');
 
 module.exports = async function globalSetup() {

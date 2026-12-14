@@ -21,6 +21,9 @@
     "testMatch": [
       "**/*.spec.ts"
     ],
+    "setupFiles": [
+      "<rootDir>/test/support/no-agent-metadata.cjs"
+    ],
     "globalSetup": "<rootDir>/test/support/mongo-global-setup.cjs",
     "globalTeardown": "<rootDir>/test/support/mongo-global-teardown.cjs",
     "setupFilesAfterEnv": [
