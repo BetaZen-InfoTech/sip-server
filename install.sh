@@ -75,7 +75,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.8.2"
+INSTALLER_VERSION="0.8.3"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -2632,7 +2632,7 @@ health() {
   else fail "Redis authentication check failed"; problems=$((problems+1)); fi
 
   ari_url="$(env_get "$ETC/runtime.env" ARI_URL)"; ari_user="$(env_get "$ETC/runtime.env" ARI_USER)"; ari_pw="$(env_get "$ETC/runtime.env" ARI_PASSWORD)"
-  code="$(printf 'user = "%s:%s"\n' "$ari_user" "$ari_pw" | curl -s -o /dev/null -w '%{http_code}' -K - "$ari_url/asterisk/info")"
+  code="$(printf 'user = "%s:%s"\n' "$ari_user" "$ari_pw" | curl -s -o /dev/null -w '%{http_code}' -K - "$ari_url/asterisk/info" || true)"
   if [ "$code" = 200 ] && [ "$(curl -s -o /dev/null -w '%{http_code}' "$ari_url/asterisk/info")" = 401 ]; then
     ok "ARI: credentials accepted, anonymous access refused"
   else fail "ARI authentication check failed (HTTP $code)"; problems=$((problems+1)); fi

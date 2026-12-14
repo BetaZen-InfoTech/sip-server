@@ -141,6 +141,29 @@ describe('restore', () => {
     expect((await h.ops.restores.maintenance()).active).toBe(false);
   });
 
+  it('stands down with no orphan lock if an update claims its lock in the race window', async () => {
+    const id = await h.seedBackup();
+    // The update guard and the insert of our own run are not one atomic step across the two
+    // collections. Make update_runs look empty to the guard but occupied once our own restore run
+    // exists, reproducing an update that raced in; the re-check must delete our run and throw.
+    const realCol = h.store.col.bind(h.store);
+    const spy = jest.spyOn(h.store, 'col').mockImplementation(((name: string) => {
+      const c = realCol(name as never);
+      if (name === 'update_runs') {
+        const realFindOne = c.findOne.bind(c);
+        (c as { findOne: unknown }).findOne = async (q: unknown) => {
+          const weExist = await realCol('restore_runs' as never).findOne({ active_lock: true } as never);
+          return weExist ? { _id: 'uX', active_lock: true } : realFindOne(q as never);
+        };
+      }
+      return c;
+    }) as never);
+    await expect(h.ops.restores.restore(id, { scope: ['database'], confirm: `RESTORE ${id}`, drainTimeoutS: 0 }, 'o1', META)).rejects.toMatchObject({ code: 'update_in_progress' });
+    spy.mockRestore();
+    expect(await h.store.col('restore_runs').countDocuments({ active_lock: true } as never)).toBe(0);
+    expect((await h.ops.restores.maintenance()).active).toBe(false);
+  });
+
   it('can force past the drain timeout', async () => {
     const id = await h.seedBackup();
     h.calls.active = 1;

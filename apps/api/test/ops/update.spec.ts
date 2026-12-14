@@ -127,6 +127,31 @@ describe('update center', () => {
     expect((await h.ops.restores.maintenance()).active).toBe(false);
   });
 
+  it('stands down with no orphan lock if a restore claims its lock in the race window', async () => {
+    publish(manifest());
+    await h.ops.updates.check({ source: 'url' }, 'o1', META);
+    // guardLocks() and the insert of our own run are not one atomic step across the two collections.
+    // Make restore_runs look empty to the guard but occupied by the time the post-insert re-check
+    // runs (once our own update run exists), reproducing a restore that raced in. The re-check must
+    // delete our run and throw, leaving no orphan lock and maintenance off.
+    const realCol = h.store.col.bind(h.store);
+    const spy = jest.spyOn(h.store, 'col').mockImplementation(((name: string) => {
+      const c = realCol(name as never);
+      if (name === 'restore_runs') {
+        const realFindOne = c.findOne.bind(c);
+        (c as { findOne: unknown }).findOne = async (q: unknown) => {
+          const weExist = await realCol('update_runs' as never).findOne({ active_lock: true } as never);
+          return weExist ? { _id: 'rX', active_lock: true } : realFindOne(q as never);
+        };
+      }
+      return c;
+    }) as never);
+    await expect(h.ops.updates.start({ version: '0.7.0', confirm: 'UPGRADE 0.7.0' }, 'o1', META)).rejects.toMatchObject({ code: 'restore_in_progress' });
+    spy.mockRestore();
+    expect(await h.store.col('update_runs').countDocuments({ active_lock: true } as never)).toBe(0);
+    expect((await h.ops.restores.maintenance()).active).toBe(false);
+  });
+
   it('reports an automatic rollback by the helper', async () => {
     publish(manifest());
     await h.ops.updates.check({ source: 'url' }, 'o1', META);

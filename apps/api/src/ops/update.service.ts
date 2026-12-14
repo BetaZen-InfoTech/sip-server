@@ -399,6 +399,21 @@ export class UpdateService {
     if (await this.runs().findOne({ active_lock: true as never })) throw new OpsError(409, 'update_in_progress', 'an update or rollback is already running');
   }
 
+  /**
+   * guardLocks() reads restore_runs and this collection, but that read and the insert of our own
+   * run are not one atomic step across the two collections, so an update and a restore started at
+   * the same instant can both pass their guard before either inserts. After claiming our own lock we
+   * therefore re-check for a restore and stand down — deleting the run we just created — if one is
+   * present. If both raced, both stand down (neither proceeds with the other active) and the owner
+   * retries; the common, non-racing case still gets the plain "a restore is running" error.
+   */
+  private async standDownIfRestoreRaced(runId: string): Promise<void> {
+    if (await ocol(this.d.store, 'restore_runs').findOne({ active_lock: true as never })) {
+      await this.runs().deleteOne({ _id: runId });
+      throw new OpsError(409, 'restore_in_progress', 'a restore is running');
+    }
+  }
+
   private async appliedMigrations(): Promise<string[]> {
     const rows = await ocol<{ _id: string }>(this.d.store, 'schema_migrations').find({}, { projection: { _id: 1 } }).toArray();
     return rows.map((r) => r._id).sort();
@@ -451,6 +466,7 @@ export class UpdateService {
       if (isDuplicateKey(err)) throw new OpsError(409, 'update_in_progress', 'an update or rollback is already running');
       throw err;
     }
+    await this.standDownIfRestoreRaced(run._id);
     await this.setMaintenance(true, run._id, 'upgrade');
     this.pending.set(run._id, {
       actorId,
@@ -539,6 +555,7 @@ export class UpdateService {
       if (isDuplicateKey(err)) throw new OpsError(409, 'update_in_progress', 'an update or rollback is already running');
       throw err;
     }
+    await this.standDownIfRestoreRaced(run._id);
     await this.setMaintenance(true, run._id, 'rollback');
     this.pending.set(run._id, { actorId, meta, identities, forceAfterTimeout: p.forceAfterTimeout, drainTimeoutS: p.drainTimeoutS, drain: true, source: 'url', releaseDir: target.dir, mode: p.mode });
     await this.audit('update.rollback.requested', actorId, meta, { runId: run._id, mode: p.mode, to: target.version, releaseDir: target.dir, backupId }, run._id);

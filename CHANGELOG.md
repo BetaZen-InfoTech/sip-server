@@ -2,6 +2,14 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.8.3] - 2026-12-14
+
+Two bug-hunt fixes on the install and operations surface. No migration, no change to the API shape.
+
+### Fixed
+- Installer health check: the ARI authentication probe captured curl's output in a plain assignment, so under `set -Eeuo pipefail` an unreachable ARI (for example during `--upgrade` before Asterisk is up) made curl exit non-zero, aborted the whole health stage, and reported `BZ-INSTALL-RESULT failed stage=health` — skipping every later check and the summary. The capture now tolerates the failure like its sibling probes and records the problem instead.
+- Update/restore mutual exclusion: the guard that forbids an upgrade (or rollback) and a restore at the same time read the other collection and then inserted its own run in two non-atomic steps, so two operations started in the same instant could both pass the guard before either claimed its lock and then run together (a database migration against a database restore). Each side now re-checks after claiming its own lock and stands down — removing the run it just created — if the other is present; if both raced, both stand down and the owner retries.
+
 ## [0.8.2] - 2026-12-14
 
 A new shell for the admin panel. No migration, no change to the API.

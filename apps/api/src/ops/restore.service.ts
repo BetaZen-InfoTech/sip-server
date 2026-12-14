@@ -226,6 +226,14 @@ export class RestoreService {
       if (isDuplicateKey(err)) throw new OpsError(409, 'restore_in_progress', 'another restore is already running');
       throw err;
     }
+    // The update guard at the top of this method and this insert are not one atomic step across the
+    // two collections, so an update started at the same instant could also have passed its guard.
+    // Re-check now that our lock exists and stand down (removing the run) if one appeared; if both
+    // raced, both stand down and the owner retries. Symmetric with update.service.
+    if (await ocol(this.d.store, 'update_runs').findOne({ active_lock: true as never })) {
+      await this.runs().deleteOne({ _id: run._id });
+      throw new OpsError(409, 'update_in_progress', 'an update is running');
+    }
     await this.setMaintenance(true, run._id, 'restore');
     await this.backupRows().updateOne({ _id: backupId }, { $set: { updated_at: now } });
     await this.audit('backup.restore.requested', actorId, meta, { backupId, runId: run._id, scope, drainTimeoutS: p.drainTimeoutS, force: p.force, acceptedUnauthenticated: backup.authenticity === 'unverified' }, backupId);
