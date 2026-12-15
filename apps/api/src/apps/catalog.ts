@@ -30,12 +30,17 @@ export const SCOPES = {
   // Phase 11
   'whatsapp:permissions': 'Request and read WhatsApp call permissions of the application\'s users',
   'tenants:provision': 'Create tenants for workstations the owner has mapped (Bizenly)',
+  // 0.9.0 Bizenly deep integration
+  'integration:read': 'Read integration capabilities, health, resources, entitlements, operations and the sync feed (Bizenly)',
+  'workstations:manage': 'Create, update, suspend, reactivate, archive and decommission workstations (Bizenly)',
+  'numbers:manage': 'Reserve, assign, transfer, release, verify and replace DIDs within the owner\'s entitlements (Bizenly)',
+  'channels:manage': 'Allocate and release channel capacity of workstations within the owner\'s entitlements (Bizenly)',
 } as const;
 export type Scope = keyof typeof SCOPES;
 export const SCOPE_NAMES = Object.keys(SCOPES) as [Scope, ...Scope[]];
 
 export const DEFAULT_SCOPES: Record<AppKind, Scope[]> = {
-  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write', 'tenants:provision'], // Phase 11: + tenants:provision
+  bizenly: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'recordings:read', 'sip:endpoints', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write', 'tenants:provision', 'integration:read', 'workstations:manage', 'numbers:manage', 'channels:manage'], // Phase 11: + tenants:provision; 0.9.0: + integration:read, workstations:manage, numbers:manage, channels:manage
   waapi: ['calls:read', 'calls:write', 'calls:control', 'numbers:read', 'sip:endpoints', 'meta:provision', 'usage:read', 'tenants:read', 'events:read', 'webrtc:session', 'devices:write', 'whatsapp:permissions'], // Phase 11: + whatsapp:permissions
   meta_whatsapp: ['calls:read', 'calls:control', 'meta:provision', 'whatsapp:permissions', 'numbers:route'], // Phase 11: + whatsapp:permissions, numbers:route
   custom: ['calls:read'],
@@ -82,6 +87,48 @@ export const WEBHOOK_EVENTS = [
   'whatsapp.call_permission.updated',
   'whatsapp.connection.updated',
   'webhook.test',
+  // 0.9.0 Bizenly deep integration (design D11). Older names stay emitted (`ai.started` AND `ai.session.started`).
+  'integration.connected',
+  'integration.disconnected',
+  'integration.degraded',
+  'integration.resync.requested',
+  'workstation.provisioned',
+  'workstation.updated',
+  'workstation.suspended',
+  'workstation.reactivated',
+  'workstation.archived',
+  'workstation.decommissioned',
+  'did.available',
+  'did.reserved',
+  'did.assigned',
+  'did.updated',
+  'did.invalid',
+  'did.degraded',
+  'did.restored',
+  'did.replacement.completed',
+  'did.release.requested',
+  'did.release.completed',
+  'did.release.failed',
+  'did.quarantined',
+  'channel.allocated',
+  'channel.released',
+  'channel.usage.updated',
+  'sip.endpoint.created',
+  'sip.endpoint.registered',
+  'sip.endpoint.unregistered',
+  'sip.endpoint.revoked',
+  'whatsapp.sip.provisioned',
+  'whatsapp.sip.activated',
+  'whatsapp.sip.failed',
+  'whatsapp.sip.disconnected',
+  'call.rejected',
+  'ivr.execution.started',
+  'ivr.execution.completed',
+  'ai.session.started',
+  'ai.session.completed',
+  'ai.session.failed',
+  'usage.updated',
+  'billing.reconciled',
 ] as const;
 
 const id = (label: string) =>
@@ -137,7 +184,7 @@ export const MAPPING_SCHEMAS = {
       agencyId: id('Agency ID').optional(), // legacy: the agency of `workstationIds`
       workstationIds: z.array(id('Workstation ID')).max(500).default([]),
       // Phase 11: several agencies, and the storefront hostnames that belong to a workstation.
-      agencies: z.array(z.object({ agencyId: id('Agency ID'), workstationIds: z.array(id('Workstation ID')).max(500) }).strict()).max(100).default([]),
+      agencies: z.array(z.object({ agencyId: id('Agency ID'), workstationIds: z.array(id('Workstation ID')).max(500) }).strict()).max(1000).default([]), // 0.9.0: 100 -> 1000 agencies (total workstations stays <= 5000)
       storefronts: z.array(z.object({ host: fqdnLower, workstationId: id('Workstation ID') }).strict()).max(2000).default([]),
       backendUrl: httpsUrl.optional(),
     })

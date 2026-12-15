@@ -129,6 +129,24 @@ export const COLLECTIONS = [
   'supervision_sessions',
   // 0014: DID-level business hours and fallback
   'did_routing',
+  // 0018: Bizenly deep integration (workstations, DID lifecycle, channels, sync, operations)
+  'external_agencies',
+  'external_workstations',
+  'app_entitlements',
+  'did_reservations',
+  'did_assignment_history',
+  'did_release_jobs',
+  'did_quarantine_records',
+  'did_health_checks',
+  'channel_allocations',
+  'channel_reservations',
+  'resource_operations',
+  'integration_changes',
+  'integration_counters',
+  'integration_sync_cursors',
+  'integration_sync_logs',
+  'integration_api_logs',
+  'integration_state',
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 

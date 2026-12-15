@@ -10,6 +10,14 @@ export interface EventEnvelope {
   applicationId: string;
   tenantId: string | null;
   data: Record<string, unknown>;
+  /** 0.9.0: present only when the event concerns one workstation (Bizenly). */
+  workstationId?: string;
+  /** 0.9.0: present only when the agency is known (Bizenly). */
+  agencyId?: string;
+  /** 0.9.0: the resource and its version after the change; discard deliveries older than the version you hold. */
+  resource?: { type: string; id: string; version: number };
+  /** 0.9.0: copied from the request or call metadata `correlationId`. */
+  correlationId?: string;
 }
 
 export class WebhookVerificationError extends Error {

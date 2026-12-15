@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
-import { AppError, type ApplicationDoc, type CredentialDoc } from '../apps/application.service';
+import { AppError, TOKEN_TTL_SECONDS, type ApplicationDoc, type CredentialDoc } from '../apps/application.service';
 import { APP_KINDS, DEFAULT_SCOPES, SCOPES, SCOPE_NAMES, WEBHOOK_EVENTS } from '../apps/catalog';
 import { WebhookError, type DeliveryDoc, type WebhookEndpointDoc } from '../apps/webhook.service';
 import { ApiError, metaOf, parseBody, type AppRequest } from './http-support';
@@ -30,7 +30,7 @@ function id(v: string, what: string): string {
 
 function mapErrors(err: unknown): never {
   if (err instanceof AppError) {
-    const status = { not_found: 404, name_taken: 409, invalid_state: 409, invalid_client: 401, app_disabled: 403, invalid_token: 401, invalid_scope: 400 }[err.code];
+    const status = { not_found: 404, name_taken: 409, invalid_state: 409, invalid_client: 401, app_disabled: 403, invalid_token: 401, invalid_scope: 400, ip_not_allowed: 403 }[err.code];
     throw new ApiError(status, err.code, err.message);
   }
   if (err instanceof WebhookError) {
@@ -51,6 +51,9 @@ export function appView(a: ApplicationDoc) {
     createdAt: a.created_at.toISOString(),
     updatedAt: a.updated_at.toISOString(),
     lastTokenAt: a.last_token_at ? a.last_token_at.toISOString() : null,
+    // D13
+    allowedCidrs: a.allowed_cidrs ?? [],
+    tokenTtlSeconds: a.token_ttl_seconds ?? TOKEN_TTL_SECONDS,
   };
 }
 
@@ -61,6 +64,7 @@ function credView(c: Omit<CredentialDoc, 'secret_hash'>) {
     label: c.label ?? null,
     createdAt: c.created_at.toISOString(),
     revokedAt: c.revoked_at ? c.revoked_at.toISOString() : null,
+    revokesAt: !c.revoked_at && c.revoke_at ? c.revoke_at.toISOString() : null, // D13: scheduled revocation after a rotation
     lastUsedAt: c.last_used_at ? c.last_used_at.toISOString() : null,
   };
 }

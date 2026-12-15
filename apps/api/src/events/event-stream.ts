@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { AppError, type ApplicationService } from '../apps/application.service';
+import { clientIpOfRaw, ipAllowed } from '../apps/ip-allow'; // D13
 import type { StreamAuth, StreamFilter } from '../apps/binding'; // Phase 11
 import type { UsageRecorder } from '../apps/contracts';
 import type { Store } from '../database/mongo';
@@ -52,6 +53,8 @@ interface Conn {
   closeReason: string | null;
   /** Phase 11: a bound token only receives the events of its tenants; null = everything of the application. */
   filter: StreamFilter | null;
+  /** D13: client address at upgrade; an allow-list change closes streams from addresses that fall outside it. */
+  ip: string | null;
 }
 
 type Log = (level: 'info' | 'warn' | 'error', msg: string) => void;
@@ -187,6 +190,9 @@ export class EventStream {
       if (err instanceof AppError) return httpError(socket, 401, 'Unauthorized', 'invalid_token', 'invalid or expired token', { 'WWW-Authenticate': 'Bearer realm="betazen", error="invalid_token"' });
       throw err;
     }
+    // D13: per-application IP allow-list (same client address rule as the REST guard: loopback proxy hops only).
+    const clientIp = clientIpOfRaw(req);
+    if (!(await this.d.apps.checkIp(auth.app, clientIp, { surface: 'stream', key: `stream:${auth.tokenId}` }))) return httpError(socket, 403, 'Forbidden', 'ip_not_allowed', 'requests from this address are not allowed for this application');
     if (!(auth.scopes as string[]).includes(STREAM_SCOPE)) return httpError(socket, 403, 'Forbidden', 'insufficient_scope', `this token lacks the ${STREAM_SCOPE} scope`);
     // Phase 11: a token bound to an agency, workstation or voice account only receives events of its own tenants.
     let filter: StreamFilter | null = null;
@@ -226,7 +232,7 @@ export class EventStream {
       if (socket.destroyed || !this.wss) return release();
       const cursor = cursorRaw === null ? null : Number(cursorRaw);
       this.wss.handleUpgrade(req, socket, head, (ws) => {
-        void this.onConnection(ws, { appId, tokenId: auth.tokenId, token, expiresAt: tokenDoc?.expires_at ?? null, types, cursor, filter });
+        void this.onConnection(ws, { appId, tokenId: auth.tokenId, token, expiresAt: tokenDoc?.expires_at ?? null, types, cursor, filter, ip: clientIp });
         release(); // the connection is registered synchronously by onConnection
       });
     } catch (err) {
@@ -247,7 +253,7 @@ export class EventStream {
     return r ? r.sequence : null;
   }
 
-  private async onConnection(ws: WebSocket, p: { appId: string; tokenId: string; token: string; expiresAt: Date | null; types: string[] | null; cursor: number | null; filter: StreamFilter | null }): Promise<void> {
+  private async onConnection(ws: WebSocket, p: { appId: string; tokenId: string; token: string; expiresAt: Date | null; types: string[] | null; cursor: number | null; filter: StreamFilter | null; ip: string | null }): Promise<void> {
     const o = this.d.options;
     const nowMs = Date.now();
     const conn: Conn = {
@@ -270,6 +276,7 @@ export class EventStream {
       ready: false,
       closeReason: null,
       filter: p.filter,
+      ip: p.ip,
     };
     this.conns.add(conn);
     ws.on('pong', () => (conn.lastPong = Date.now()));
@@ -402,7 +409,7 @@ export class EventStream {
           .authenticate(c.token)
           .then(async (a) => {
             if (this.bindingFilter) c.filter = await this.bindingFilter({ app: a.app, binding: a.binding ?? null }); // Phase 11: mapping changes narrow the stream; a profile that now requires binding throws 403 (stream closed)
-            return (a.scopes as string[]).includes(STREAM_SCOPE);
+            return (a.scopes as string[]).includes(STREAM_SCOPE) && ipAllowed(a.app.allowed_cidrs, c.ip);
           })
           .catch((err) => !(err instanceof AppError) && (err as { status?: unknown } | null)?.status !== 403); // a database error keeps the stream; the next recheck tries again
         if (!ok) {

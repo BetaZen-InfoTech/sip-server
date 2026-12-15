@@ -30,6 +30,9 @@ export const PAGES = [
   { id: 'recovery', label: 'Recovery Center' },
   { id: 'compliance', label: 'Compliance' },
   { id: 'applications', label: 'Applications' },
+  { id: 'integrations-bizenly', label: 'Bizenly integration' },
+  { id: 'integrations-waapi', label: 'WAapi integration' },
+  { id: 'integrations-other', label: 'Other applications' },
   { id: 'webrtc', label: 'WebRTC & Devices' },
   { id: 'whatsapp', label: 'WhatsApp calling' }, // Phase 11
   { id: 'api', label: 'API reference' },
@@ -40,6 +43,21 @@ export const PAGES = [
   { id: 'audit', label: 'Audit log' },
   { id: 'security', label: 'Security' },
 ] as const;
+
+/** Pages whose route is not simply `#/<id>`: the Integrations group lives under `#/integrations/...`. */
+const PAGE_HREF: Partial<Record<string, string>> = {
+  'integrations-bizenly': '#/integrations/bizenly',
+  'integrations-waapi': '#/integrations/waapi',
+  'integrations-other': '#/integrations/other',
+};
+export const pageHref = (id: string): string => PAGE_HREF[id] ?? `#/${id}`;
+
+/** `#/integrations/<kind>/...` selects one of the integration pages; every other hash is `#/<pageId>/...`. */
+export function pageIdFromHash(hash: string): string {
+  const parts = hash.replace(/^#\/?/, '').split('/');
+  if (parts[0] === 'integrations') return `integrations-${parts[1] ?? ''}`;
+  return parts[0] ?? '';
+}
 
 export const pageExists = (id: string): boolean => PAGES.some((p) => p.id === id);
 
@@ -53,6 +71,6 @@ export const NAV_GROUPS: { title: string; ids: readonly PageId[] }[] = [
   { title: 'Telephony', ids: ['sip', 'sip-security', 'calls', 'ivr'] },
   { title: 'AI & Voice', ids: ['ai-providers', 'ai-agents', 'translation', 'ai-sessions'] },
   { title: 'Operations', ids: ['monitoring', 'alerts', 'billing', 'backups', 'updates', 'recovery', 'compliance'] },
-  { title: 'Integrations', ids: ['applications', 'webrtc', 'whatsapp', 'api', 'guides'] },
+  { title: 'Integrations', ids: ['applications', 'integrations-bizenly', 'integrations-waapi', 'integrations-other', 'webrtc', 'whatsapp', 'api', 'guides'] },
   { title: 'System', ids: ['docs', 'jobs', 'sessions', 'audit', 'security'] },
 ];

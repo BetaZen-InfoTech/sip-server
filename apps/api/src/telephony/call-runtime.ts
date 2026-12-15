@@ -2242,7 +2242,7 @@ export class CallRuntime extends EventEmitter {
     if (doc.state !== target && doc.state !== 'answered') doc.state = target;
   }
 
-  async hold(sid: string, legId: string, hold: boolean, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async hold(sid: string, legId: string, hold: boolean, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc); // Phase 10
       this.assertNoSideSession(doc); // CALL-03
@@ -2286,11 +2286,11 @@ export class CallRuntime extends EventEmitter {
       this.settle(doc);
       await this.persist(doc);
       await this.logEvent(doc, hold ? 'hold' : 'unhold', leg.channel_id, {});
-      await this.auditCmd(hold ? 'calls.hold' : 'calls.unhold', doc, actorId, meta, { legId });
+      await this.auditCmd(hold ? 'calls.hold' : 'calls.unhold', doc, actorId, meta, { legId }, actorType);
     });
   }
 
-  async mute(sid: string, legId: string, mute: boolean, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async mute(sid: string, legId: string, mute: boolean, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       const leg = this.liveLeg(doc, legId);
       if (leg.state !== 'up' && leg.state !== 'held') throw new CallError('call_state_changed', 'the leg is not connected');
@@ -2298,17 +2298,17 @@ export class CallRuntime extends EventEmitter {
       leg.muted = mute;
       await this.persist(doc);
       await this.logEvent(doc, mute ? 'mute' : 'unmute', legId, {});
-      await this.auditCmd(mute ? 'calls.mute' : 'calls.unmute', doc, actorId, meta, { legId });
+      await this.auditCmd(mute ? 'calls.mute' : 'calls.unmute', doc, actorId, meta, { legId }, actorType);
     });
   }
 
-  async dtmf(sid: string, legId: string, digits: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async dtmf(sid: string, legId: string, digits: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       const leg = this.liveLeg(doc, legId);
       if (leg.state !== 'up') throw new CallError('call_state_changed', 'the leg is not connected');
       await ari.request('POST', `/channels/${seg(legId)}/dtmf`, { dtmf: digits });
       await this.logEvent(doc, 'dtmf_sent', legId, { count: digits.length });
-      await this.auditCmd('calls.dtmf', doc, actorId, meta, { legId, count: digits.length });
+      await this.auditCmd('calls.dtmf', doc, actorId, meta, { legId, count: digits.length }, actorType);
     });
   }
 
@@ -2338,7 +2338,7 @@ export class CallRuntime extends EventEmitter {
     return leg;
   }
 
-  async transfer(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async transfer(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc); // Phase 10
       this.assertNoSideSession(doc); // CALL-03
@@ -2354,11 +2354,11 @@ export class CallRuntime extends EventEmitter {
       this.applyEvent(doc, 'transfer_start');
       await this.persist(doc);
       await this.logEvent(doc, 'transfer_started', old.channel_id, { target: leg.endpoint });
-      await this.auditCmd('calls.transfer', doc, actorId, meta, { legId: input.legId, target: leg.endpoint });
+      await this.auditCmd('calls.transfer', doc, actorId, meta, { legId: input.legId, target: leg.endpoint }, actorType);
     });
   }
 
-  async addParticipant(sid: string, endpointId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async addParticipant(sid: string, endpointId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc); // Phase 10
       this.assertNoSideSession(doc); // CALL-03
@@ -2368,22 +2368,22 @@ export class CallRuntime extends EventEmitter {
       const leg = await this.newInternalLeg(doc, ari, endpointId, 'participant', other.channel_id);
       await this.persist(doc);
       await this.logEvent(doc, 'participant_added', leg.channel_id, { target: leg.endpoint });
-      await this.auditCmd('calls.participant_add', doc, actorId, meta, { target: leg.endpoint });
+      await this.auditCmd('calls.participant_add', doc, actorId, meta, { target: leg.endpoint }, actorType);
     });
   }
 
-  async removeParticipant(sid: string, legId: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async removeParticipant(sid: string, legId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       const leg = this.liveLeg(doc, legId);
       if (leg.role !== 'participant') throw new CallError('validation_failed', 'only a participant can be removed this way');
       await ari.hangup(legId).catch((e) => {
         if (!(e instanceof AriError && e.status === 404)) throw e;
       });
-      await this.auditCmd('calls.participant_remove', doc, actorId, meta, { legId });
+      await this.auditCmd('calls.participant_remove', doc, actorId, meta, { legId }, actorType);
     });
   }
 
-  async merge(sid: string, otherSid: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async merge(sid: string, otherSid: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     if (sid === otherSid) throw new CallError('validation_failed', 'a call cannot be merged with itself');
     const ari = this.requireAri();
     const [first, second] = [sid, otherSid].sort() as [string, string];
@@ -2443,22 +2443,22 @@ export class CallRuntime extends EventEmitter {
         // Call b's parties now join a's recording (if any): they must hear the notice too.
         for (const l of bLegs) await this.recordings.announceToJoiner(sid, l.channel_id).catch(() => undefined);
         await this.logEvent(a, 'merged', null, { from: otherSid, legs: bLegs.length });
-        await this.auditCmd('calls.merge', a, actorId, meta, { otherSessionId: otherSid });
+        await this.auditCmd('calls.merge', a, actorId, meta, { otherSessionId: otherSid }, actorType);
       }),
     );
   }
 
   /** Recording controls run on the call's chain so they never overlap with its events. */
-  recordingCommand(sid: string, action: 'start' | 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta = {}) {
+  recordingCommand(sid: string, action: 'start' | 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner') {
     return this.command(sid, async (doc) => {
       if (action === 'start') {
-        const rec = await this.recordings.start(sid, 'owner', actorId, meta);
+        const rec = await this.recordings.start(sid, 'owner', actorId, meta, actorType);
         if (rec) await this.logEvent(doc, 'recording_started', null, { recordingId: rec._id, name: rec.name });
         return rec;
       }
-      if (action === 'pause') return this.recordings.pause(sid, actorId, meta);
-      if (action === 'resume') return this.recordings.resume(sid, actorId, meta);
-      return this.recordings.stop(sid, actorId, meta);
+      if (action === 'pause') return this.recordings.pause(sid, actorId, meta, actorType);
+      if (action === 'resume') return this.recordings.resume(sid, actorId, meta, actorType);
+      return this.recordings.stop(sid, actorId, meta, actorType);
     });
   }
 
@@ -2547,7 +2547,7 @@ export class CallRuntime extends EventEmitter {
    * Starts an attended transfer: the other party goes on hold, the agent (`legId`) is rung through to the target and talks to it.
    * `transferComplete` connects the held party to the target and drops the agent; `transferCancel` returns the agent to the party.
    */
-  async transferAttended(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async transferAttended(sid: string, input: { legId: string; targetEndpointId: string }, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc);
       this.assertNoSideSession(doc);
@@ -2574,7 +2574,7 @@ export class CallRuntime extends EventEmitter {
       this.applyEvent(doc, 'transfer_start');
       await this.persist(doc);
       await this.logEvent(doc, 'consult_started', agent.channel_id, { target: target.endpoint, heldLeg: party.channel_id });
-      await this.auditCmd('calls.transfer_attended', doc, actorId, meta, { legId: input.legId, target: target.endpoint });
+      await this.auditCmd('calls.transfer_attended', doc, actorId, meta, { legId: input.legId, target: target.endpoint }, actorType);
     });
   }
 
@@ -2585,7 +2585,7 @@ export class CallRuntime extends EventEmitter {
     await this.logEvent(doc, 'consult_answered', leg.channel_id, {});
   }
 
-  async transferComplete(sid: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async transferComplete(sid: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       const c = doc.consult;
       if (!c) throw new CallError('call_state_changed', 'there is no attended transfer in progress');
@@ -2593,15 +2593,15 @@ export class CallRuntime extends EventEmitter {
       if (!target || target.state === 'gone') throw new CallError('call_state_changed', 'the target has already left');
       if (!c.answered) throw new CallError('conflict', 'the target has not answered yet; wait for it, or cancel the transfer');
       await this.consultConnect(doc, ari, false);
-      await this.auditCmd('calls.transfer_complete', doc, actorId, meta, { target: target.endpoint });
+      await this.auditCmd('calls.transfer_complete', doc, actorId, meta, { target: target.endpoint }, actorType);
     });
   }
 
-  async transferCancel(sid: string, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async transferCancel(sid: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       if (!doc.consult) throw new CallError('call_state_changed', 'there is no attended transfer in progress');
       await this.consultAbort(doc, ari, 'canceled', null);
-      await this.auditCmd('calls.transfer_cancel', doc, actorId, meta, {});
+      await this.auditCmd('calls.transfer_cancel', doc, actorId, meta, {}, actorType);
     });
   }
 
@@ -2756,7 +2756,7 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** Parks the call: the other party waits on hold music and the parking agent (`legId`) leaves the call. */
-  async park(sid: string, input: { legId: string; timeoutSeconds?: number }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async park(sid: string, input: { legId: string; timeoutSeconds?: number }, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     const timeout = input.timeoutSeconds ?? PARK_DEFAULT_SECONDS;
     if (timeout < this.o.parkMinSeconds || timeout > PARK_MAX_SECONDS) throw new CallError('validation_failed', `the park time must be between ${this.o.parkMinSeconds} and ${PARK_MAX_SECONDS} seconds`);
     await this.command(sid, async (doc, ari) => {
@@ -2780,12 +2780,12 @@ export class CallRuntime extends EventEmitter {
       await this.persist(doc);
       this.armParkTimer(sid, doc.park.expires_at);
       await this.logEvent(doc, 'parked', party.channel_id, { parker: ep.username, expiresAt: doc.park.expires_at.toISOString(), timeoutSeconds: timeout });
-      await this.auditCmd('calls.park', doc, actorId, meta, { legId: input.legId, timeoutSeconds: timeout });
+      await this.auditCmd('calls.park', doc, actorId, meta, { legId: input.legId, timeoutSeconds: timeout }, actorType);
     });
   }
 
   /** Rings an internal endpoint to take the parked call (same target policy as a transfer: internal endpoints only). */
-  async retrieve(sid: string, input: { targetEndpointId: string }, actorId: string, meta: RequestMeta = {}): Promise<void> {
+  async retrieve(sid: string, input: { targetEndpointId: string }, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<void> {
     await this.command(sid, async (doc, ari) => {
       this.assertHuman(doc);
       const p = doc.park;
@@ -2798,7 +2798,7 @@ export class CallRuntime extends EventEmitter {
       p.pending_kind = 'retrieve';
       await this.persist(doc);
       await this.logEvent(doc, 'park_retrieving', leg.channel_id, { target: leg.endpoint });
-      await this.auditCmd('calls.park_retrieve', doc, actorId, meta, { target: leg.endpoint });
+      await this.auditCmd('calls.park_retrieve', doc, actorId, meta, { target: leg.endpoint }, actorType);
     });
   }
 

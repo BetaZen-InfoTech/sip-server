@@ -38,6 +38,8 @@ String? _header(Map<String, String> headers, String name) {
 /// Verifies X-BetaZen-Signature and X-BetaZen-Signature-Previous against every secret in constant time
 /// and rejects timestamps outside [toleranceSec]. Returns the parsed JSON envelope.
 /// [rawBody] must be the exact received text, not re-serialised JSON.
+/// Envelope keys: eventId, event, timestamp, schemaVersion, sequence, applicationId, tenantId, data and, since 0.9.0, the
+/// optional workstationId, agencyId, resource {type, id, version} and correlationId (absent when not set).
 Map<String, dynamic> verifyWebhook({
   required String rawBody,
   required Map<String, String> headers,

@@ -4,6 +4,7 @@ import type { AuditLog } from '../security/audit-log';
 import { hmacSha256Hex, randomToken, safeEqualHex } from '../security/crypto-util';
 import { DEFAULT_SCOPES, parseMapping, type AppKind, type Scope } from './catalog';
 import type { TokenBinding } from './binding'; // Phase 11 (type only)
+import { CidrError, ipAllowed, normalizeCidrList } from './ip-allow'; // D13
 
 export type AppStatus = 'pending' | 'configured' | 'tested' | 'active' | 'disabled' | 'error';
 
@@ -18,6 +19,10 @@ export interface ApplicationDoc {
   created_at: Date;
   updated_at: Date;
   last_token_at?: Date | null;
+  /** D13: IPv4/IPv6 CIDRs the application's API clients may call from; absent or empty = no restriction. */
+  allowed_cidrs?: string[];
+  /** D13: lifetime of issued access tokens (300..86400); absent = TOKEN_TTL_SECONDS. */
+  token_ttl_seconds?: number;
 }
 
 export interface CredentialDoc {
@@ -29,6 +34,8 @@ export interface CredentialDoc {
   label?: string;
   created_at: Date;
   revoked_at?: Date | null;
+  /** D13: scheduled revocation (credential rotation overlap). Enforced at authentication time and swept into `revoked_at`. */
+  revoke_at?: Date | null;
   last_used_at?: Date | null;
 }
 
@@ -46,7 +53,7 @@ export interface AccessTokenDoc {
 
 export class AppError extends Error {
   constructor(
-    readonly code: 'not_found' | 'name_taken' | 'invalid_client' | 'app_disabled' | 'invalid_token' | 'invalid_state' | 'invalid_scope',
+    readonly code: 'not_found' | 'name_taken' | 'invalid_client' | 'app_disabled' | 'invalid_token' | 'invalid_state' | 'invalid_scope' | 'ip_not_allowed',
     message: string,
   ) {
     super(message);
@@ -59,6 +66,9 @@ export interface RequestMeta {
 }
 
 export const TOKEN_TTL_SECONDS = 3600;
+export const MIN_TOKEN_TTL_SECONDS = 300;
+export const MAX_TOKEN_TTL_SECONDS = 86_400;
+const IP_DENIED_THROTTLE_MS = 60_000;
 const MAX_ACTIVE_CREDENTIALS = 5;
 
 /**
@@ -250,8 +260,9 @@ export class ApplicationService {
   }
 
   /** New client credential. The secret is returned exactly once. */
-  async createCredential(appId: string, label: string | undefined, actorId: string, meta: RequestMeta = {}) {
+  async createCredential(appId: string, label: string | undefined, actorId: string, meta: RequestMeta = {}, extra?: (tx: import('../database/mongo').Tx, created: { id: string }) => Promise<void>) {
     const app = await this.get(appId);
+    await this.sweepScheduledRevocations();
     if ((await this.creds().countDocuments({ app_id: appId, revoked_at: null })) >= MAX_ACTIVE_CREDENTIALS) {
       throw new AppError('invalid_state', `at most ${MAX_ACTIVE_CREDENTIALS} active credentials per application; revoke an old one first`);
     }
@@ -270,6 +281,7 @@ export class ApplicationService {
     };
     await this.store.transaction(async (tx) => {
       await this.creds().insertOne(doc, { session: tx });
+      if (extra) await extra(tx, { id: doc._id });
       if (app.status === 'pending') await this.apps().updateOne({ _id: appId }, { $set: { status: 'configured', updated_at: now } }, { session: tx });
       await this.audit.append(
         {
@@ -340,17 +352,21 @@ export class ApplicationService {
     // Hash even when the client is unknown so timing does not reveal valid client IDs.
     const presented = this.hash(clientSecret);
     if (!cred || !safeEqualHex(presented, cred.secret_hash)) return fail('bad_credentials', cred?.app_id);
-    if (cred.revoked_at) return fail('revoked', cred.app_id);
+    if (cred.revoked_at || (cred.revoke_at && cred.revoke_at.getTime() <= this.now().getTime())) return fail('revoked', cred.app_id);
     const app = await this.apps().findOne({ _id: cred.app_id });
     if (!app) return fail('bad_credentials');
     if (app.status === 'disabled' || app.status === 'error') return fail('app_disabled', app._id);
+    if (!(await this.checkIp(app, meta.ip, { surface: 'token', requestId: meta.requestId, key: `token:${app._id}:${meta.ip ?? '?'}` }))) {
+      throw new AppError('ip_not_allowed', 'this application may not request tokens from this address');
+    }
     const scopes = requestedScopes ? requestedScopes.filter((s) => app.scopes.includes(s)) : app.scopes;
     if (requestedScopes && scopes.length !== requestedScopes.length) return fail('scope_not_granted', app._id);
 
     const binding = opts.bind ? await opts.bind(app) : null;
     const token = `bzt_${randomToken(32)}`;
     const now = this.now();
-    const expiresAt = new Date(now.getTime() + TOKEN_TTL_SECONDS * 1000);
+    const ttl = app.token_ttl_seconds ?? TOKEN_TTL_SECONDS;
+    const expiresAt = new Date(now.getTime() + ttl * 1000);
     await this.tokens().insertOne({
       _id: randomUUID(),
       token_hash: this.hash(token),
@@ -377,7 +393,7 @@ export class ApplicationService {
       targetId: cred._id,
       details: { scopes, ...(binding ? { bound: true, agencyId: binding.agencyId, tenantId: binding.tenantId, workstationId: binding.workstationId, voiceAccountId: binding.voiceAccountId } : {}) },
     });
-    return { accessToken: token, tokenType: 'Bearer' as const, expiresIn: TOKEN_TTL_SECONDS, scope: scopes.join(' '), binding };
+    return { accessToken: token, tokenType: 'Bearer' as const, expiresIn: ttl, scope: scopes.join(' '), binding };
   }
 
   /** Bearer token → application context. */
@@ -388,11 +404,161 @@ export class ApplicationService {
     const app = await this.apps().findOne({ _id: t.app_id });
     if (!app || app.status === 'disabled' || app.status === 'error') throw new AppError('invalid_token', 'invalid or expired token');
     // A token issued while the credential was being revoked must not survive the revoke.
-    const cred = await this.creds().findOne({ _id: t.credential_id }, { projection: { revoked_at: 1 } });
-    if (!cred || cred.revoked_at) throw new AppError('invalid_token', 'invalid or expired token');
+    const cred = await this.creds().findOne({ _id: t.credential_id }, { projection: { revoked_at: 1, revoke_at: 1 } });
+    if (!cred || cred.revoked_at || (cred.revoke_at && cred.revoke_at.getTime() <= this.now().getTime())) throw new AppError('invalid_token', 'invalid or expired token');
     // Activation is the owner's approval: until then a token identifies the app but grants no scopes.
     // Scopes narrowed after issuance apply at once.
     return { app, scopes: app.status === 'active' ? t.scopes.filter((s) => app.scopes.includes(s)) : [], tokenId: t._id, binding: t.binding ?? null };
+  }
+
+  // ------------------------------------------------------------------------ D13 security additions
+
+  private readonly ipDenied = new Map<string, number>();
+
+  /**
+   * IP allow-list check (token issuance, every bearer request, event stream). Returns false when the client address is
+   * outside `allowed_cidrs`; a refusal is audited as `api.ip_denied` at most once per key per minute.
+   */
+  async checkIp(app: Pick<ApplicationDoc, '_id' | 'allowed_cidrs'>, ip: string | null | undefined, info: { surface: 'token' | 'request' | 'stream'; key: string; requestId?: string | null }): Promise<boolean> {
+    if (ipAllowed(app.allowed_cidrs, ip)) return true;
+    const t = this.now().getTime();
+    const last = this.ipDenied.get(info.key);
+    if (last === undefined || t - last >= IP_DENIED_THROTTLE_MS) {
+      this.ipDenied.set(info.key, t);
+      if (this.ipDenied.size > 5000) for (const [k, v] of this.ipDenied) if (t - v >= IP_DENIED_THROTTLE_MS) this.ipDenied.delete(k);
+      await this.audit
+        .append({
+          actorType: 'application',
+          actorId: app._id,
+          action: 'api.ip_denied',
+          result: 'denied',
+          ip: ip ?? null,
+          requestId: info.requestId ?? null,
+          targetType: 'application',
+          targetId: app._id,
+          details: { surface: info.surface },
+        })
+        .catch(() => undefined);
+    }
+    return false;
+  }
+
+  /** Owner: allowed networks and token lifetime. Validation errors are AppError('invalid_state') with the reason. */
+  async updateSecurity(id: string, input: { allowedCidrs?: string[]; tokenTtlSeconds?: number }, actorId: string, meta: RequestMeta = {}) {
+    const app = await this.get(id);
+    const set: Partial<ApplicationDoc> = { updated_at: this.now() };
+    if (input.allowedCidrs !== undefined) {
+      try {
+        set.allowed_cidrs = normalizeCidrList(input.allowedCidrs);
+      } catch (err) {
+        if (err instanceof CidrError) throw new AppError('invalid_state', err.message);
+        throw err;
+      }
+    }
+    if (input.tokenTtlSeconds !== undefined) {
+      if (!Number.isInteger(input.tokenTtlSeconds) || input.tokenTtlSeconds < MIN_TOKEN_TTL_SECONDS || input.tokenTtlSeconds > MAX_TOKEN_TTL_SECONDS) {
+        throw new AppError('invalid_state', `the token lifetime must be between ${MIN_TOKEN_TTL_SECONDS} and ${MAX_TOKEN_TTL_SECONDS} seconds`);
+      }
+      set.token_ttl_seconds = input.tokenTtlSeconds;
+    }
+    await this.store.transaction(async (tx) => {
+      await this.apps().updateOne({ _id: id }, { $set: set }, { session: tx });
+      await this.audit.append(
+        {
+          actorType: 'owner',
+          actorId,
+          action: 'application.security_updated',
+          result: 'success',
+          ip: meta.ip,
+          requestId: meta.requestId,
+          targetType: 'application',
+          targetId: id,
+          details: {
+            ...(set.allowed_cidrs ? { allowedCidrs: set.allowed_cidrs, previousAllowedCidrs: app.allowed_cidrs ?? [] } : {}),
+            ...(set.token_ttl_seconds !== undefined ? { lifetimeSeconds: set.token_ttl_seconds, previousLifetimeSeconds: app.token_ttl_seconds ?? TOKEN_TTL_SECONDS } : {}),
+          },
+        },
+        tx,
+      );
+    });
+    return this.get(id);
+  }
+
+  /**
+   * Credential rotation: a new credential now, the old one revoked after `overlapHours` (0 = immediately). The schedule is
+   * stored on the credential (`revoke_at`), enforced at authentication time and swept into `revoked_at`; no timer decides it.
+   */
+  async rotateCredential(appId: string, credentialId: string, input: { overlapHours: number; label?: string }, actorId: string, meta: RequestMeta = {}) {
+    if (!Number.isInteger(input.overlapHours) || input.overlapHours < 0 || input.overlapHours > 168) throw new AppError('invalid_state', 'overlapHours must be between 0 and 168');
+    await this.sweepScheduledRevocations();
+    const old = await this.creds().findOne({ _id: credentialId, app_id: appId, revoked_at: null });
+    if (!old) throw new AppError('not_found', 'credential not found or already revoked');
+    const now = this.now();
+    const revokeAt = new Date(now.getTime() + input.overlapHours * 3_600_000);
+    const immediate = input.overlapHours === 0;
+    const created = await this.createCredential(appId, input.label ?? (old.label ? `${old.label} (rotated)`.slice(0, 80) : undefined), actorId, meta, async (tx) => {
+      if (immediate) {
+        await this.creds().updateOne({ _id: old._id }, { $set: { revoked_at: now, revoke_at: null } }, { session: tx });
+        await this.tokens().deleteMany({ credential_id: old._id }, { session: tx });
+      } else {
+        // never extend an earlier scheduled revocation
+        const keep = old.revoke_at && old.revoke_at.getTime() < revokeAt.getTime() ? old.revoke_at : revokeAt;
+        await this.creds().updateOne({ _id: old._id }, { $set: { revoke_at: keep } }, { session: tx });
+      }
+      await this.audit.append(
+        {
+          actorType: 'owner',
+          actorId,
+          action: 'application.credential_rotated',
+          result: 'success',
+          ip: meta.ip,
+          requestId: meta.requestId,
+          targetType: 'app_credential',
+          targetId: old._id,
+          details: { appId, oldClientId: old.client_id, overlapHours: input.overlapHours, revokeAt: immediate ? now.toISOString() : revokeAt.toISOString() },
+        },
+        tx,
+      );
+    });
+    return { ...created, oldCredentialId: old._id, oldCredentialRevokesAt: immediate ? now : old.revoke_at && old.revoke_at.getTime() < revokeAt.getTime() ? old.revoke_at : revokeAt };
+  }
+
+  /**
+   * Turns scheduled revocations that are due into real ones (revoked_at set, tokens of the credential ended). Safe to
+   * repeat and to run concurrently; authentication does not depend on it (it checks `revoke_at` itself).
+   */
+  async sweepScheduledRevocations(): Promise<number> {
+    const now = this.now();
+    const due = await this.creds().find({ revoked_at: null, revoke_at: { $ne: null, $lte: now } }).limit(200).toArray();
+    let n = 0;
+    for (const c of due) {
+      try {
+        await this.store.transaction(async (tx) => {
+          const r = await this.creds().updateOne({ _id: c._id, revoked_at: null }, { $set: { revoked_at: c.revoke_at ?? now } }, { session: tx });
+          if (r.matchedCount === 0) return;
+          await this.tokens().deleteMany({ credential_id: c._id }, { session: tx });
+          await this.audit.append(
+            { actorType: 'system', actorId: null, action: 'application.credential_revoked', result: 'success', targetType: 'app_credential', targetId: c._id, details: { appId: c.app_id, reason: 'scheduled_after_rotation' } },
+            tx,
+          );
+          n++;
+        });
+      } catch (err) {
+        console.error(`[api] error: scheduled credential revocation failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return n;
+  }
+
+  private sweepTimer: NodeJS.Timeout | null = null;
+  startRevocationSweeper(everyMs = 60_000): void {
+    if (this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => void this.sweepScheduledRevocations().catch(() => undefined), everyMs);
+    this.sweepTimer.unref();
+  }
+  stopRevocationSweeper(): void {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
   }
 
   async markTested(appId: string) {

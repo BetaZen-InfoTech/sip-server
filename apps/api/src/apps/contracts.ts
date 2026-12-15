@@ -18,6 +18,23 @@ export interface EventEnvelope {
   applicationId: string;
   tenantId: string | null;
   data: Record<string, unknown>;
+  // 0.9.0 (design D11): optional, additive top-level fields. Present only when the publisher set them; absent (never null)
+  // otherwise, so envelopes of existing events stay byte-identical. `schemaVersion` stays 1.
+  /** The application's own workstation id (Bizenly), when the event concerns one workstation. */
+  workstationId?: string;
+  /** The application's own agency id (Bizenly), when known. */
+  agencyId?: string;
+  /** The resource the event is about and its version after the change (compare to discard stale deliveries). */
+  resource?: EventResourceRef;
+  /** Copied from the request or call metadata `correlationId` (data only, never used for routing). */
+  correlationId?: string;
+}
+
+/** `resource` of an envelope (design D11). */
+export interface EventResourceRef {
+  type: string;
+  id: string;
+  version: number;
 }
 
 export interface PublishInput {
@@ -32,6 +49,11 @@ export interface PublishInput {
   synthetic?: boolean;
   /** Deliver to this webhook endpoint only (test sends). */
   onlyEndpointId?: string;
+  // 0.9.0 (design D11): optional envelope fields, copied to the envelope only when set (non-empty).
+  workstationId?: string | null;
+  agencyId?: string | null;
+  resource?: EventResourceRef | null;
+  correlationId?: string | null;
 }
 
 export interface EventBus {

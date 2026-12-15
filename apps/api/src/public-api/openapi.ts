@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { SCOPES } from '../apps/catalog';
 import { ERROR_CODES, ErrorModel, ROUTES, WEBSOCKET_SPEC, type ErrorCode, type RouteSpec } from './contract';
+import { BIZENLY_INT_OPTIONAL_BODY } from './bizenly-int-contract'; // 0.9.0
 
 type Json = Record<string, unknown>;
 
@@ -76,6 +77,29 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   permission_request_limited: 429,
   business_initiated_unavailable: 422,
   opted_out: 403,
+  // 0.9.0 Bizenly deep integration (design D13)
+  version_conflict: 409,
+  field_not_writable: 422,
+  workstation_decommissioned: 409,
+  workstation_not_active: 409,
+  did_not_available: 409,
+  did_not_eligible: 409,
+  did_busy: 409,
+  did_not_assigned: 409,
+  reservation_expired: 409,
+  entitlement_exceeded: 403,
+  self_service_disabled: 403,
+  capacity_exceeded: 409,
+  cursor_expired: 410,
+  ip_not_allowed: 403,
+  webhook_host_not_allowed: 422,
+  operation_not_found: 404,
+  integration_version_unsupported: 400,
+  // 0.9.0 common call control and recordings
+  recording_disabled: 409,
+  recording_unreadable: 409,
+  consent_prompt_missing: 409,
+  insufficient_storage: 507,
 };
 
 export function apiVersion(): string {
@@ -137,7 +161,7 @@ function parameters(sink: SchemaSink, spec: RouteSpec): Json[] {
 }
 
 /** POST actions whose body is an empty object (or only optional fields): the client may send nothing. */
-const OPTIONAL_BODY = new Set(['rotateVoiceAccount', 'disableVoiceAccount', 'enableVoiceAccount', 'hangupCall']);
+const OPTIONAL_BODY = new Set([...BIZENLY_INT_OPTIONAL_BODY, 'rotateVoiceAccount', 'disableVoiceAccount', 'enableVoiceAccount', 'hangupCall', 'completeAttendedTransfer', 'cancelAttendedTransfer', 'removeCallParticipant', 'startCallRecording', 'pauseCallRecording', 'resumeCallRecording', 'stopCallRecording', 'createRecordingAccess']);
 
 let cached: Json | null = null;
 

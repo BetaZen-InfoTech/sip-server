@@ -9,6 +9,7 @@ import { Policy } from './applications/Policy';
 import { Push } from './applications/Push';
 import { Tenants } from './applications/Tenants';
 import { Usage } from './applications/Usage';
+import { SecurityTab } from './applications/SecurityTab'; // D13
 import { BizenlyTab } from './applications/BizenlyTab'; // Phase 11
 import { WaapiTab } from './applications/WaapiTab'; // Phase 11
 import { VoiceAccounts } from './applications/VoiceAccounts';
@@ -30,13 +31,14 @@ const STATUS_TONE: Record<Application['status'], 'green' | 'amber' | 'red' | 'gr
   error: 'red',
 };
 
-type AppTab = 'overview' | 'bizenly' | 'waapi' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'push' | 'ai' | 'webhooks' | 'deliveries' | 'usage';
+type AppTab = 'overview' | 'bizenly' | 'waapi' | 'tenants' | 'voice' | 'numbers' | 'policy' | 'security' | 'push' | 'ai' | 'webhooks' | 'deliveries' | 'usage';
 const APP_TABS: { id: AppTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'tenants', label: 'Tenants' },
   { id: 'voice', label: 'Voice accounts' },
   { id: 'numbers', label: 'Numbers' },
   { id: 'policy', label: 'Policy & quotas' },
+  { id: 'security', label: 'Security' },
   { id: 'push', label: 'Push' },
   { id: 'ai', label: 'AI' },
   { id: 'webhooks', label: 'Webhooks' },
@@ -300,6 +302,10 @@ function CreateApp({ catalog, onCancel, onCreated }: { catalog: AppCatalog; onCa
   );
 }
 
+function formatTtl(sec: number): string {
+  return sec % 3600 === 0 ? `${sec / 3600} hour${sec === 3600 ? '' : 's'}` : sec % 60 === 0 ? `${sec / 60} minutes` : `${sec} seconds`;
+}
+
 function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog: AppCatalog; onChanged: () => void; onDeleted: () => void }) {
   const withStepUp = useStepUp();
   const endpoint = usePublicEndpoint();
@@ -430,7 +436,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
       {tab === 'overview' && (
       <section className="card p-5">
         <h3 className="font-medium">API credentials</h3>
-        <p className="mt-1 text-sm text-slate-600">OAuth 2.0 client credentials. The secret is shown once; only a keyed hash is stored. Tokens last one hour.</p>
+        <p className="mt-1 text-sm text-slate-600">OAuth 2.0 client credentials. The secret is shown once; only a keyed hash is stored. Tokens last {formatTtl(app.tokenTtlSeconds ?? 3600)}. Rotate credentials on the Security tab.</p>
         <div className="overflow-x-auto">
         <table className="mt-3 w-full text-sm">
           <tbody className="divide-y divide-slate-100">
@@ -439,7 +445,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
                 <td className="py-2 pr-3 font-mono text-xs">{c.clientId}</td>
                 <td className="py-2 pr-3">{c.label ?? ''}</td>
                 <td className="py-2 pr-3 text-xs text-slate-500">
-                  {c.revokedAt ? `revoked ${formatTime(c.revokedAt)}` : c.lastUsedAt ? `used ${formatTime(c.lastUsedAt)}` : 'never used'}
+                  {c.revokedAt ? `revoked ${formatTime(c.revokedAt)}` : c.revokesAt ? `revoked at ${formatTime(c.revokesAt)} (rotation)` : c.lastUsedAt ? `used ${formatTime(c.lastUsedAt)}` : 'never used'}
                 </td>
                 <td className="py-2 text-right">
                   {!c.revokedAt && (
@@ -488,6 +494,7 @@ function AppDetail({ id, catalog, onChanged, onDeleted }: { id: string; catalog:
       {tab === 'voice' && <VoiceAccounts app={app} />}
       {tab === 'numbers' && <Numbers app={app} />}
       {tab === 'policy' && <Policy app={app} />}
+      {tab === 'security' && <SecurityTab app={app} onChanged={() => void load()} onSecret={setSecret} />}
       {tab === 'push' && <Push app={app} />}
       {tab === 'ai' && <AiPolicyTab app={app} />}
       {tab === 'webhooks' && <Webhooks appId={id} hooks={app.webhooks} events={catalog.events} onChanged={() => void load()} onSecret={setSecret} />}

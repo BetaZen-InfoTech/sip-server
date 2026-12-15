@@ -34,6 +34,7 @@ import type { AiModuleOptions } from './ai/contracts';
 import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { createMonitoringModule, type MonitoringModule } from './monitoring';
 import { createNetworkModule, type NetworkDeps, type NetworkModule } from './network';
+import { createBizenlyIntegration, type BizenlyIntegration } from './bizenly'; // 0.9.0 Bizenly deep integration
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
@@ -102,6 +103,8 @@ export interface AppContext {
   p15: Phase15Module;
   /** Phase 5: network discovery, CIDR planner, staged changes, firewall, admin access, VPN, hardware, RouterOS and downloads. */
   network: NetworkModule;
+  /** 0.9.0: Bizenly deep integration services (bizenly/index.ts). */
+  bz: BizenlyIntegration;
   now: () => Date;
 }
 
@@ -289,6 +292,8 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   meta.calls.follow();
   sip.addApplyListener(() => meta.connections.onApplied());
   void meta.connections.refreshTrunkNames().catch(() => undefined);
+  // 0.9.0: Bizenly deep integration (no side effects at construction; sweepers are started by their builders).
+  const bz = createBizenlyIntegration({ store, audit, bus: events.bus, tenancy, sip, apps, policies, profiles, binding, didRoutes: voice.didRoutes, webhooks, usage, metaConnections: meta.connections, runtime: () => runtime, now, log: warn });
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
   // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
@@ -320,7 +325,7 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const suspension = new AppSuspensionService({ store, audit, now, sip, tickets: wsTickets, runtime, provisioning, log: warn });
   apps.addStatusListener(suspension.onStatus);
   const orphans = new OrphanSweeper({ store, audit, now, sip, provisioning, log: warn });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, network, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, network, bz, now };
 }
 
 /** What a successful job changes in the recorded state. */

@@ -43,6 +43,7 @@ async function bootstrap() {
   ctx.events.stream.attach(pub.getHttpServer());
   ctx.events.worker.start();
   ctx.usage.start();
+  ctx.apps.startRevocationSweeper(); // D13: scheduled credential revocations (also enforced at authentication time)
   ctx.callRequests.startSweeper();
   ctx.meta.calls.startSweeper(); // WhatsApp business-initiated requests nobody answered
   // Phase 12: usage rating, metrics collector, alert evaluation and the loopback metrics listener (a port conflict is logged, not fatal).
@@ -68,6 +69,7 @@ async function bootstrap() {
   ctx.orphans.start(); // Phase 13: flags and disables, never deletes
   const shutdown = async () => {
     ctx.orphans.stop();
+    ctx.apps.stopRevocationSweeper();
     ctx.spendWatcher.stop();
     await ctx.fraud.flush().catch(() => undefined);
     await wsAuth?.close().catch(() => undefined);

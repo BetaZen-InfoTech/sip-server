@@ -212,7 +212,7 @@ export class RecordingService {
    * Starts recording the session's mixed bridge. `by: 'policy'` is the automatic start for the
    * "always" policy and returns null when the policy does not ask for it.
    */
-  async start(sessionId: string, by: 'owner' | 'policy', actorId: string | null, meta: RequestMeta = {}): Promise<RecordingDoc | null> {
+  async start(sessionId: string, by: 'owner' | 'policy', actorId: string | null, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<RecordingDoc | null> {
     const policy = await this.rawPolicy();
     if (by === 'policy' && policy.mode !== 'always') return null;
     if (by === 'owner' && policy.mode === 'off') throw new CallError('recording_disabled', 'recording is switched off in the recording policy');
@@ -273,7 +273,7 @@ export class RecordingService {
       throw this.mapAri(err);
     }
     await this.audit.append({
-      actorType: actorId ? 'owner' : 'system',
+      actorType: actorId ? actorType : 'system',
       actorId,
       action: 'recording.started',
       targetType: 'recording',
@@ -434,7 +434,7 @@ export class RecordingService {
     return err;
   }
 
-  private async control(sessionId: string, action: 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta): Promise<RecordingDoc> {
+  private async control(sessionId: string, action: 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta, actorType: 'owner' | 'application' = 'owner'): Promise<RecordingDoc> {
     const rec = await this.activeFor(sessionId);
     if (!rec) throw new CallError('call_state_changed', 'this call is not being recorded');
     if (action === 'pause' && rec.state === 'paused') {
@@ -453,7 +453,7 @@ export class RecordingService {
     if (action !== 'stop') await this.recordings().updateOne({ _id: rec._id }, { $set: { state: action === 'pause' ? 'paused' : 'recording' } });
     await this.controlTracks(sessionId, action);
     await this.audit.append({
-      actorType: 'owner',
+      actorType,
       actorId,
       action: `recording.${action}`,
       targetType: 'recording',
@@ -465,14 +465,14 @@ export class RecordingService {
     });
     return (await this.recordings().findOne({ _id: rec._id })) ?? rec;
   }
-  pause(sessionId: string, actorId: string, meta: RequestMeta = {}) {
-    return this.control(sessionId, 'pause', actorId, meta);
+  pause(sessionId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner') {
+    return this.control(sessionId, 'pause', actorId, meta, actorType);
   }
-  resume(sessionId: string, actorId: string, meta: RequestMeta = {}) {
-    return this.control(sessionId, 'resume', actorId, meta);
+  resume(sessionId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner') {
+    return this.control(sessionId, 'resume', actorId, meta, actorType);
   }
-  stop(sessionId: string, actorId: string, meta: RequestMeta = {}) {
-    return this.control(sessionId, 'stop', actorId, meta);
+  stop(sessionId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner') {
+    return this.control(sessionId, 'stop', actorId, meta, actorType);
   }
 
   /**
@@ -619,13 +619,13 @@ export class RecordingService {
   }
 
   /** A short-lived URL bound to this admin session and this recording. The caller has already required step-up. */
-  async grantPlayback(recordingId: string, adminSessionId: string, actorId: string, meta: RequestMeta = {}): Promise<PlaybackGrant> {
+  async grantPlayback(recordingId: string, adminSessionId: string, actorId: string, meta: RequestMeta = {}, actorType: 'owner' | 'application' = 'owner'): Promise<PlaybackGrant> {
     const rec = await this.get(recordingId);
     if (rec.state !== 'completed') throw new CallError('conflict', 'only a completed recording can be played');
     await (await this.encryption?.openFile(rec))?.close(); // a damaged file or a missing key is explained here, not by a silent player
     const exp = this.now().getTime() + this.opts.tokenTtlMs;
     await this.audit.append({
-      actorType: 'owner',
+      actorType,
       actorId,
       action: 'recording.playback_granted',
       targetType: 'recording',
@@ -723,9 +723,10 @@ export class RecordingService {
     download: boolean,
     meta: RequestMeta = {},
     range: ByteRange | null = null,
+    actorType: 'owner' | 'application' = 'owner',
   ): Promise<{ res: Response; rec: RecordingDoc; release: () => void }> {
     if (!this.verifyToken(token, recordingId, adminSessionId)) {
-      await this.audit.append({ actorType: 'owner', actorId, action: 'recording.audio_denied', targetType: 'recording', targetId: recordingId, result: 'denied', ip: meta.ip, requestId: meta.requestId });
+      await this.audit.append({ actorType, actorId, action: 'recording.audio_denied', targetType: 'recording', targetId: recordingId, result: 'denied', ip: meta.ip, requestId: meta.requestId });
       throw new CallError('not_found', 'recording not found');
     }
     const rec = await this.get(recordingId);
@@ -755,7 +756,7 @@ export class RecordingService {
     if (audio && (!audio.range || !served.kinds.has(download))) {
       served.kinds.add(download);
       await this.audit.append({
-        actorType: 'owner',
+        actorType,
         actorId,
         action: 'recording.audio_served',
         targetType: 'recording',

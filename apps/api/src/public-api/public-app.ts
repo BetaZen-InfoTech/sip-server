@@ -22,7 +22,12 @@ import { V1IvrController } from './v1-ivr.controller'; // Phase 10
 import { V1MetaController } from './v1-meta.controller'; // Phase 11 (A)
 import { MetaWebhookController } from './meta-webhook.controller'; // Phase 11 (A)
 import { V1BizenlyController } from './v1-bizenly.controller'; // Phase 11 (B)
+import { V1CallControlController, V1RecordingAudioController } from './v1-call-control.controller'; // 0.9.0
+import { V1BzIntCoreController } from './v1-bzint-core.controller'; // 0.9.0 Bizenly integration
+import { V1BzIntDidsController } from './v1-bzint-dids.controller'; // 0.9.0 Bizenly integration
+import { V1BzIntResourcesController } from './v1-bzint-resources.controller'; // 0.9.0 Bizenly integration
 import { BindingError } from '../apps/binding'; // Phase 11
+import { ApiRequestLog } from './api-log'; // D13
 
 export { AppTokenGuard, RequireScope };
 export type { PublicRequest };
@@ -129,6 +134,7 @@ export class PublicController {
       if (err instanceof AppError) {
         if (err.code === 'app_disabled') return oauthError(400, 'unauthorized_client', 'application is disabled');
         if (err.code === 'invalid_scope') return oauthError(400, 'invalid_scope', err.message);
+        if (err.code === 'ip_not_allowed') return oauthError(403, 'ip_not_allowed', err.message); // D13
         return oauthError(401, 'invalid_client', 'invalid client credentials');
       }
       throw err;
@@ -183,7 +189,7 @@ class PublicModule {
   static forContext(ctx: AppContext, options: PublicOptions): DynamicModule {
     return {
       module: PublicModule,
-      controllers: [PublicController, V1Controller, V1IvrController, V1AiController, RtcPublicController, RtcTicketPublicController, RingPublicController, V1BillingController, V1ComplianceController, V1MetaController, MetaWebhookController, V1BizenlyController],
+      controllers: [PublicController, V1Controller, V1IvrController, V1AiController, RtcPublicController, RtcTicketPublicController, RingPublicController, V1BillingController, V1ComplianceController, V1MetaController, MetaWebhookController, V1BizenlyController, V1CallControlController, V1RecordingAudioController, V1BzIntCoreController, V1BzIntDidsController, V1BzIntResourcesController],
       providers: [
         { provide: APP_CONTEXT, useValue: ctx },
         { provide: APP_LIMITER, useValue: new TokenBucketLimiter(() => ctx.now().getTime()) },
@@ -210,6 +216,9 @@ export async function createPublicApp(
   const filter = new ApiExceptionFilter();
   server.use(requestIdMiddleware as express.RequestHandler);
   server.use(securityHeadersMiddleware);
+  const apiLog = new ApiRequestLog(ctx.store); // D13: one metadata row per authenticated request, written in batches
+  apiLog.start();
+  server.use(`/${PUBLIC_PREFIX}`, apiLog.middleware());
   server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? 1200, 60_000).middleware('v1'));
   server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? 30, 60_000).middleware('token'));
   server.use([`/${PUBLIC_PREFIX}/ivr`, `/${PUBLIC_PREFIX}/ai`], express.json({ limit: '256kb', strict: true, type: 'application/json' })); // Phase 10
@@ -228,5 +237,10 @@ export async function createPublicApp(
   await app.init();
   server.use((_req: Request, _res: Response, next: NextFunction) => next(new ApiError(404, 'not_found', 'not found')));
   server.use(errorHandler(filter));
+  const close = app.close.bind(app);
+  app.close = async () => {
+    await apiLog.stop();
+    return close();
+  };
   return app;
 }

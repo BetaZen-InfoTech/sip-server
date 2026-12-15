@@ -247,6 +247,10 @@ export interface Application {
   createdAt: string;
   updatedAt: string;
   lastTokenAt: string | null;
+  /** D13: IPv4/IPv6 networks the application API may be called from; empty = no restriction. */
+  allowedCidrs?: string[];
+  /** D13: access-token lifetime in seconds. */
+  tokenTtlSeconds?: number;
 }
 
 export interface Credential {
@@ -255,6 +259,8 @@ export interface Credential {
   label: string | null;
   createdAt: string;
   revokedAt: string | null;
+  /** D13: scheduled revocation after a rotation. */
+  revokesAt?: string | null;
   lastUsedAt: string | null;
 }
 

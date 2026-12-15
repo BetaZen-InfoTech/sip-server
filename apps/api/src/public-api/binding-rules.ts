@@ -36,6 +36,7 @@ export interface BindingRule {
 
 const unboundOnly: BindingRule = { unbound: 'allow', bound: 'deny' };
 const onCall: BindingRule = { params: { id: 'call' } };
+const onCallParty: BindingRule = { params: { id: 'call' }, callTenantOnly: true };
 const mgmt = (extra: BindingRule): BindingRule => ({ ...extra, voiceAccount: 'deny' });
 
 export const BINDING_RULES: Record<string, BindingRule> = {
@@ -119,6 +120,98 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   provisionBizenlyWorkstation: { unbound: 'allow' }, // the service checks the workstation against the binding
   resolveBizenlyStorefront: { unbound: 'allow' }, // the handler checks the hostname against the binding
   waapiStatus: { unbound: 'allow', handlerFilter: true },
+  // 0.9.0 common call control, call data and recordings (every application kind). The service checks app, tenant and voice account again.
+  // callTenantOnly: the binding checks the tenant; the service checks that a voice-account-bound token is the call's voice account, its claimer or a party.
+  holdCall: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  resumeCall: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  muteCall: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  unmuteCall: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  sendCallDtmf: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  playCallAudio: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  transferCall: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true }, // targetVoiceAccountId: checked by the service (same application, binding tenants)
+  startAttendedTransfer: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  completeAttendedTransfer: onCallParty,
+  cancelAttendedTransfer: onCallParty,
+  forwardCall: onCallParty,
+  parkCall: { params: { id: 'call' }, body: { voiceAccountId: 'voice_account' }, callTenantOnly: true },
+  retrieveCall: onCallParty,
+  mergeCalls: { params: { id: 'call' }, body: { otherCallId: 'call' }, callTenantOnly: true },
+  createCallConference: onCallParty,
+  addCallParticipant: onCallParty,
+  removeCallParticipant: onCallParty,
+  listCallParticipants: onCallParty,
+  getCallEvents: onCallParty,
+  getCallCdr: onCallParty,
+  getCallQuality: onCallParty,
+  getCallSummary: onCallParty,
+  startCallRecording: onCallParty,
+  pauseCallRecording: onCallParty,
+  resumeCallRecording: onCallParty,
+  stopCallRecording: onCallParty,
+  listRecordings: { unbound: 'allow', handlerFilter: true, query: { tenantId: 'tenant', voiceAccountId: 'voice_account' } },
+  getRecording: { unbound: 'allow', handlerFilter: true }, // the service loads the recording's call by app and binding
+  createRecordingAccess: { unbound: 'allow', handlerFilter: true },
+  getRecordingAudio: { unbound: 'allow', bound: 'check' }, // no bearer token: the signed URL is the credential
+  // 0.9.0 /v1/integrations/bizenly/*: resource management by Bizenly's backend (unbound tokens are always allowed, also for
+  // applications whose profile requires binding). Workstation / DID / operation scoped routes are `handlerFilter`: the handler
+  // MUST resolve the resource with BizenlyAccess (bizenly/access.ts), which enforces app ownership (404) and the binding
+  // scope (403 binding_mismatch, audited). Application-wide inventory, management writes, webhooks and sync are closed to
+  // bound tokens.
+  bzGetCapabilities: { unbound: 'allow', bound: 'check' }, // flags and operationIds only, no tenant data
+  bzGetHealth: unboundOnly,
+  bzGetResources: unboundOnly,
+  bzGetEntitlements: unboundOnly,
+  bzListAgencies: unboundOnly,
+  bzCreateWorkstation: unboundOnly,
+  bzListWorkstations: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.tenantFilter
+  bzGetWorkstation: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.workstation
+  bzUpdateWorkstation: unboundOnly,
+  bzSuspendWorkstation: unboundOnly,
+  bzReactivateWorkstation: unboundOnly,
+  bzArchiveWorkstation: unboundOnly,
+  bzDecommissionWorkstation: unboundOnly,
+  bzGetWorkstationResources: { unbound: 'allow', handlerFilter: true },
+  bzGetWorkstationUsage: { unbound: 'allow', handlerFilter: true },
+  bzListWorkstationDids: { unbound: 'allow', handlerFilter: true },
+  bzGetWorkstationChannels: { unbound: 'allow', handlerFilter: true },
+  bzSetWorkstationChannels: unboundOnly,
+  bzListDids: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.tenantFilter over did_allocations
+  bzListAvailableDids: unboundOnly, // application-wide inventory
+  bzListInvalidDids: { unbound: 'allow', handlerFilter: true },
+  bzGetDid: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.did (assigned DIDs only for bound tokens)
+  bzGetDidHistory: { unbound: 'allow', handlerFilter: true }, // rows of this application, and of the binding's tenants
+  bzGetDidReplacementCandidates: unboundOnly, // lists application-wide inventory
+  bzReserveDid: unboundOnly,
+  bzCancelDidReservation: unboundOnly,
+  bzAssignDid: unboundOnly,
+  bzBulkAssignDids: unboundOnly,
+  bzReleaseDid: unboundOnly,
+  bzTransferDid: unboundOnly,
+  bzReplaceDid: unboundOnly,
+  bzVerifyDid: unboundOnly,
+  bzAllocateChannels: unboundOnly,
+  bzReleaseChannels: unboundOnly,
+  bzChannelsUsage: { unbound: 'allow', handlerFilter: true }, // per-workstation rows filtered by the binding scope
+  bzCreateSipEndpoint: mgmt({ unbound: 'allow', handlerFilter: true }), // body workstationId -> BizenlyAccess.workstation
+  bzListSipEndpoints: { unbound: 'allow', handlerFilter: true },
+  bzRotateSipEndpoint: mgmt({ unbound: 'allow', params: { id: 'voice_account' } }),
+  bzRevokeSipEndpoint: mgmt({ unbound: 'allow', params: { id: 'voice_account' } }),
+  bzProvisionWhatsappSip: mgmt({ unbound: 'allow', handlerFilter: true }), // body workstationId -> BizenlyAccess.workstation
+  bzListWhatsappSipAccounts: { unbound: 'allow', handlerFilter: true },
+  bzVerifyWhatsappSip: mgmt({ unbound: 'allow', params: { id: 'meta_connection' } }),
+  bzDisconnectWhatsappSip: mgmt({ unbound: 'allow', params: { id: 'meta_connection' } }),
+  bzCreateWebhook: unboundOnly,
+  bzListWebhooks: unboundOnly,
+  bzTestWebhook: unboundOnly,
+  bzListWebhookDeliveries: unboundOnly,
+  bzRedeliverWebhook: unboundOnly,
+  bzDisableWebhook: unboundOnly,
+  bzSyncSnapshot: unboundOnly,
+  bzSyncChanges: unboundOnly,
+  bzSyncStatus: unboundOnly,
+  bzSyncResync: unboundOnly,
+  bzListOperations: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.tenantFilter
+  bzGetOperation: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.operation
 };
 
 export function bindingRule(operationId: string): BindingRule | null {

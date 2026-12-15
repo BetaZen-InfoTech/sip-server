@@ -10,6 +10,8 @@ import { IceServerModel, WEBRTC_ROUTES } from '../rtc/rtc-contract';
 import { RTC_HARDENING_ROUTES } from '../rtc/rtc-hardening-contract';
 import { BILLING_ROUTES } from './billing-contract';
 import { BIZENLY_ROUTES } from './bizenly-contract'; // Phase 11 (B)
+import { BIZENLY_INT_ROUTES } from './bizenly-int-contract'; // 0.9.0 /v1/integrations/bizenly/*
+import { CALL_CONTROL_ROUTES } from './routes-call-control'; // 0.9.0 common call control and recordings
 import { META_ROUTES } from './meta-contract'; // Phase 11 (A)
 import { COMPLIANCE_ROUTES } from './compliance-contract';
 
@@ -91,6 +93,29 @@ export const ERROR_CODES = [
   'permission_request_limited',
   'business_initiated_unavailable',
   'opted_out',
+  // 0.9.0 Bizenly deep integration (design D13)
+  'version_conflict',
+  'field_not_writable',
+  'workstation_decommissioned',
+  'workstation_not_active',
+  'did_not_available',
+  'did_not_eligible',
+  'did_busy',
+  'did_not_assigned',
+  'reservation_expired',
+  'entitlement_exceeded',
+  'self_service_disabled',
+  'capacity_exceeded',
+  'cursor_expired',
+  'ip_not_allowed',
+  'webhook_host_not_allowed',
+  'operation_not_found',
+  'integration_version_unsupported',
+  // 0.9.0 common call control and recordings
+  'recording_disabled',
+  'recording_unreadable',
+  'consent_prompt_missing',
+  'insufficient_storage',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -769,6 +794,8 @@ export const ROUTES: readonly RouteSpec[] = [
   // Phase 11
   ...META_ROUTES,
   ...BIZENLY_ROUTES,
+  ...BIZENLY_INT_ROUTES,
+  ...CALL_CONTROL_ROUTES,
 ];
 
 const BY_ID = new Map<string, RouteSpec>(ROUTES.map((r) => [r.operationId, r]));

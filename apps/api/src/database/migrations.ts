@@ -9,6 +9,7 @@ import { up0014 } from './migration-0014';
 import { up0015 } from './migration-0015';
 import { up0016 } from './migration-0016';
 import { up0017 } from './migration-0017';
+import { up0018 } from './migration-0018'; // 0.9.0 Bizenly deep integration
 
 /**
  * Ordered schema migrations (DB-01). Each one is idempotent: creating a collection, setting its
@@ -693,5 +694,10 @@ export const MIGRATIONS: readonly Migration[] = [
     id: '0017_recording_encryption',
     description: 'Recordings may carry the state of their encrypted file (enc); existing rows and files are not touched',
     up: up0017,
+  },
+  {
+    id: '0018_bizenly_integration',
+    description: 'Bizenly integration: workstations, agencies, entitlements, DID lifecycle fields and history, reservations, release jobs, quarantine, health checks, channel allocations, operations, change feed, sync and API logs (additive; backfills only missing fields)',
+    up: up0018,
   },
 ];

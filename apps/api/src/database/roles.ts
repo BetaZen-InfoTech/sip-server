@@ -46,6 +46,10 @@ const SPECIAL: Partial<Record<CollectionName, string[]>> = {
   turn_grants: ['find', 'insert', 'remove'],
   // Phase 15: security alert records are kept until their TTL (the service never deletes them).
   security_alerts: ['find', 'insert', 'update'],
+  // 0.9.0 (0018): the integration change feed and the API request log are written once and expire by TTL; `remove` is
+  // only used when an application is deleted.
+  integration_changes: ['find', 'insert', 'remove'],
+  integration_api_logs: ['find', 'insert', 'remove'],
 };
 
 interface Privilege {

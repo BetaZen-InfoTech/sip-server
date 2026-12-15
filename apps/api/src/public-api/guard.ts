@@ -6,6 +6,7 @@ import { AppError, type ApplicationDoc } from '../apps/application.service';
 import type { BindingScope, TokenBinding } from '../apps/binding'; // Phase 11 (types)
 import type { Scope } from '../apps/catalog';
 import type { TokenBucketLimiter } from '../apps/rate-limit';
+import { normalizeIp } from '../apps/ip-allow';
 import { ApiError, type AppRequest } from '../http/http-support';
 import { APP_CONTEXT } from '../http/tokens';
 import { routeSpec } from './contract';
@@ -14,6 +15,8 @@ export interface PublicRequest extends AppRequest {
   application?: { app: ApplicationDoc; scopes: Scope[]; tokenId: string; binding: TokenBinding | null };
   /** Phase 11: the tenants (and voice account) this request may touch; tenantIds null = the whole application. Set by the guard. */
   bindingScope?: BindingScope;
+  /** D13: operationId of the matched route (set by the guard; read by the API request log). */
+  routeId?: string;
 }
 
 export const REQUIRED_SCOPE = 'betazen:required-scope';
@@ -69,6 +72,13 @@ export class AppTokenGuard implements CanActivate {
         throw new ApiError(401, 'invalid_token', 'invalid or expired token');
       }
       throw err;
+    }
+
+    // D13: operationId for the API request log, and the per-application IP allow-list (before the rate limiter: a refused address must not burn the application budget).
+    req.routeId = this.reflector.getAllAndOverride<string | undefined>(ROUTE_ID, [context.getHandler(), context.getClass()]);
+    const clientIp = req.ip ? normalizeIp(req.ip) : null;
+    if (!(await this.ctx.apps.checkIp(req.application.app, clientIp, { surface: 'request', key: `req:${req.application.tokenId}`, requestId: req.requestId }))) {
+      throw new ApiError(403, 'ip_not_allowed', 'requests from this address are not allowed for this application');
     }
 
     // Per-application request budget (owner policy). Applies to every authenticated request.

@@ -101,6 +101,11 @@ export class OutboxEventBus implements EventBus {
       tenantId: input.tenantId,
       data: input.data,
     };
+    // 0.9.0 (design D11): optional fields are appended only when set, so envelopes without them stay byte-identical.
+    if (input.workstationId) envelope.workstationId = input.workstationId;
+    if (input.agencyId) envelope.agencyId = input.agencyId;
+    if (input.resource) envelope.resource = { type: input.resource.type, id: input.resource.id, version: input.resource.version };
+    if (input.correlationId) envelope.correlationId = input.correlationId;
     const body = JSON.stringify(envelope);
     if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw new EventTooLargeError(`event ${input.type} is larger than ${MAX_BODY_BYTES} bytes`);
     await outbox.insertOne(

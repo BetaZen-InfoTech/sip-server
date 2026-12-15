@@ -38,7 +38,7 @@ import { SipSecurity } from './pages/SipSecurity';
 import { WebRtc } from './pages/WebRtc';
 import { WhatsApp } from './pages/WhatsApp'; // Phase 11
 import { ErrorNote, Logo, Spinner, useTick } from './ui';
-import { NAV_GROUPS, PAGES, type PageId } from './nav';
+import { NAV_GROUPS, PAGES, pageHref, pageIdFromHash, type PageId } from './nav';
 import { Server } from './pages/Server';
 import { Ssh } from './pages/Ssh';
 import { ConfigCenter } from './pages/ConfigCenter';
@@ -46,10 +46,14 @@ import { Diagnostics } from './pages/Diagnostics';
 
 // Documentation Center: loaded on demand so the bundled docs are not shipped with the other pages.
 const Docs = lazy(() => import('./pages/Docs').then((m) => ({ default: m.Docs })));
+// Integrations group (Bizenly section shell with its lazily loaded sections, WAapi page, other applications).
+const BizenlyIntegration = lazy(() => import('./pages/bizenly/BizenlyIntegration').then((m) => ({ default: m.BizenlyIntegration })));
+const WaapiIntegration = lazy(() => import('./pages/integrations/WaapiIntegration').then((m) => ({ default: m.WaapiIntegration })));
+const OtherApplications = lazy(() => import('./pages/integrations/OtherApplications').then((m) => ({ default: m.OtherApplications })));
 
 function pageFromHash(): PageId {
   // "#/guides/dns" → page "guides" (the rest selects a tab inside the page).
-  const id = window.location.hash.replace(/^#\/?/, '').split('/')[0];
+  const id = pageIdFromHash(window.location.hash);
   return (PAGES.find((p) => p.id === id)?.id ?? 'overview') as PageId;
 }
 
@@ -172,7 +176,7 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {group.ids.map((id) => (
             <a
               key={id}
-              href={`#/${id}`}
+              href={pageHref(id)}
               onClick={() => setMenuOpen(false)}
               className={`block rounded-lg px-3 py-2 text-sm font-medium transition ${page === id ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'}`}
               aria-current={page === id ? 'page' : undefined}
@@ -265,6 +269,13 @@ function Shell({ state, onSignedOut }: { state: AuthState; onSignedOut: () => vo
           {page === 'recovery' && <Recovery />}
           {page === 'compliance' && <Compliance />}
           {page === 'applications' && <Applications />}
+          {(page === 'integrations-bizenly' || page === 'integrations-waapi' || page === 'integrations-other') && (
+            <Suspense fallback={<Spinner className="h-6 w-6 text-slate-400" />}>
+              {page === 'integrations-bizenly' && <BizenlyIntegration />}
+              {page === 'integrations-waapi' && <WaapiIntegration />}
+              {page === 'integrations-other' && <OtherApplications />}
+            </Suspense>
+          )}
           {page === 'webrtc' && <WebRtc />}
           {page === 'whatsapp' && <WhatsApp />}
           {page === 'api' && <ApiReference />}
