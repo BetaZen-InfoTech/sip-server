@@ -6,8 +6,10 @@ import type { Tx } from '../database/mongo';
 import { ApiError } from '../http/http-support';
 import type { BzDidView, BzHealthCheckView } from '../public-api/bizenly-int-contract';
 import type { TrunkDoc } from '../telephony/sip.service';
+import { countLiveCalls } from './did-common';
 import { classifyHealth, HEALTH_WINDOW_MS, PROVIDER_REJECTION_CAUSES, type CallFailure, type ConfigMismatch, type HealthEvidence, type TrunkLive } from './did-health-classify';
 import type { BizenlyDeps } from './deps';
+import { publishSipEndpointChanges } from './sip-endpoint-feed';
 import {
   ALLOCATION_TRANSITIONS,
   canTransition,
@@ -20,6 +22,7 @@ import {
   type DidAssignmentHistoryDoc,
   type DidHealth,
   type DidHealthCheckDoc,
+  type DidReleaseJobDoc,
   type ExternalWorkstationDoc,
   type HealthCheckSource,
   type ProviderStatus,
@@ -187,13 +190,13 @@ export class DidHealthChecks implements DidHealthService {
     let lastSuccessAt: Date | null = doc.last_success_at ?? null;
     {
       const sessions = await this.d.store
-        .col<{ _id: string; created_at: Date; answered_at: Date | null; ended_at: Date | null; hangup_cause: number | null; state: string }>('call_sessions')
-        .find({ did: doc._id, created_at: { $gte: new Date(from) } }, { projection: { created_at: 1, answered_at: 1, ended_at: 1, hangup_cause: 1, state: 1 }, sort: { created_at: -1 }, limit: 1000 })
+        .col<{ _id: string; created_at: Date; answered_at: Date | null; ended_at: Date | null; hangup_cause: number | null; state: string; end_reason?: string | null; hangup_text?: string | null }>('call_sessions')
+        .find({ did: doc._id, created_at: { $gte: new Date(from) } }, { projection: { created_at: 1, answered_at: 1, ended_at: 1, hangup_cause: 1, state: 1, end_reason: 1, hangup_text: 1 }, sort: { created_at: -1 }, limit: 1000 })
         .toArray();
       for (const s of sessions) {
         if (s.answered_at) {
           if (!lastSuccessAt || s.answered_at.getTime() > lastSuccessAt.getTime()) lastSuccessAt = s.answered_at;
-        } else if ((s.state === 'failed' || s.state === 'completed' || s.state === 'canceled') && s.hangup_cause !== null && PROVIDER_REJECTION_CAUSES.includes(s.hangup_cause)) {
+        } else if (isOperatorFailure(s)) {
           failures.push({ callId: s._id, at: s.ended_at ?? s.created_at, cause: s.hangup_cause });
         }
       }
@@ -227,6 +230,8 @@ export class DidHealthChecks implements DidHealthService {
       if (!doc) throw new ApiError(404, 'not_found', 'DID not found');
       const { evidence, alloc } = await this.gather(doc, o);
       const verdict = classifyHealth(evidence);
+      // The owner's maintenance flag is not the health tick's to lift: the status stays `maintenance` while the flag is set.
+      if (doc.owner_maintenance === true) verdict.operational = 'maintenance';
       const now = this.d.now();
       const prev: DidHealth = doc.health ?? OK_HEALTH;
       const stateChanged = prev.state !== verdict.state;
@@ -597,6 +602,11 @@ export class DidHealthChecks implements DidHealthService {
     if (this.advancing.has(opId)) return;
     this.advancing.add(opId);
     let stepName = 'select';
+    let assigned = false;
+    let selOuter: Selection | null = null;
+    let scopeOuter: BzScope | null = null;
+    let appOuter = '';
+    let tenantOuter: string | null = null;
     try {
       const op = await this.ops().findOne({ _id: opId });
       if (!op || TERMINAL_OPERATION_STATES.includes(op.state) || op.kind !== 'did_replace') return;
@@ -610,6 +620,9 @@ export class DidHealthChecks implements DidHealthService {
         return;
       }
       const scope: BzScope = original ?? { appId: op.app_id, actor: { type: op.created_by.type, id: op.created_by.id }, meta: {}, tenantIds: null, tokenId: null };
+      scopeOuter = scope;
+      appOuter = op.app_id;
+      tenantOuter = op.tenant_id ?? null;
       const done = (n: string) => op.steps.find((s) => s.name === n)?.state === 'done';
       if (op.state === 'waiting') await this.d.operations.setState(opId, 'running');
       const ws = await this.workstations().findOne({ app_id: op.app_id, workstation_id: op.workstation_id ?? '' });
@@ -622,14 +635,16 @@ export class DidHealthChecks implements DidHealthService {
         const existing = await this.allocations().findOne({ _id: sel.t });
         if (existing && !(existing.app_id === op.app_id && existing.tenant_id === op.tenant_id)) throw new ApiError(409, 'did_not_available', 'the replacement number was taken in the meantime');
         if (!existing) {
-          await this.d.services().didLifecycle.assign(scope, {
-            number: sel.t,
-            workstationId: ws.workstation_id,
-            note: `replacement for ${sel.f}`.slice(0, 200),
-          });
+          await this.d.services().didLifecycle.assign(
+            scope,
+            { number: sel.t, workstationId: ws.workstation_id, note: `replacement for ${sel.f}`.slice(0, 200) },
+            { replacing: sel.f },
+          );
         }
         await this.d.operations.step(opId, 'assign', 'done', sel.t);
       }
+      assigned = true;
+      selOuter = sel;
 
       // ---- copy routing
       stepName = 'copy_routing';
@@ -645,6 +660,14 @@ export class DidHealthChecks implements DidHealthService {
       if (!done('release_old')) {
         const rel = this.d.services().didRelease;
         let job = jobId ? await rel.get(jobId) : null;
+        if (!job) {
+          // A crash between start() and the step write loses the id: find the job this operation started (it is the newest 'replaced' job of the old number).
+          job = await this.d.store.col<DidReleaseJobDoc>('did_release_jobs').findOne({ did: sel.f, app_id: op.app_id, reason: 'replaced', created_at: { $gte: op.created_at } } as never, { sort: { created_at: -1 } });
+          if (job) {
+            jobId = job._id;
+            await this.d.operations.step(opId, 'release_old', 'running', job._id);
+          }
+        }
         if (!job) {
           job = await rel.start({ appId: op.app_id, number: sel.f, reason: 'replaced', activeCalls: sel.a, operationId: null, actor: scope.actor, meta: scope.meta });
           jobId = job._id;
@@ -667,6 +690,29 @@ export class DidHealthChecks implements DidHealthService {
       stepName = 'complete';
       await this.complete(op, sel, ws, scope.actor, scope.meta);
     } catch (err) {
+      if (assigned && selOuter && scopeOuter) {
+        if (!(err instanceof ApiError) && stepName !== 'assign') {
+          // Infrastructure error after the new number was taken: nothing is compensated, the tick retries the remaining (idempotent) steps.
+          this.d.log('warn', `did replacement ${opId} step ${stepName} will be retried: ${err instanceof Error ? err.message : 'error'}`);
+          await this.d.operations.setState(opId, 'waiting').catch(() => undefined);
+          return;
+        }
+        if (stepName === 'copy_routing') {
+          // Definitive failure of the routing copy. It is one transaction, so nothing was moved and the workstation still runs on the
+          // old number: the unused replacement is given back, but only while it is still this workstation's and carries no call.
+          // After the copy (release_old) the workstation already runs on the replacement: it is NEVER taken away here, the operation
+          // fails with both numbers assigned and the owner or the application decides (release the old number again, or the new one).
+          try {
+            const alloc = await this.allocations().findOne({ _id: selOuter.t });
+            const mine = !!alloc && alloc.app_id === appOuter && alloc.tenant_id === tenantOuter;
+            if (mine && (await countLiveCalls(this.d, selOuter.t)) === 0) {
+              await this.d.services().didLifecycle.ownerRelease(appOuter, selOuter.t, { reason: 'replacement failed' }, { type: 'system', id: 'did-replace' }, {});
+            }
+          } catch (e) {
+            this.d.log('warn', `did replacement ${opId}: giving back ${selOuter.t} failed: ${e instanceof Error ? e.message : 'error'}`);
+          }
+        }
+      }
       await this.failOp(opId, stepName, err);
     } finally {
       this.advancing.delete(opId);
@@ -754,6 +800,10 @@ export class DidHealthChecks implements DidHealthService {
       });
     });
     this.d.didRoutes.invalidate();
+    if (counts.endpoints) {
+      this.d.tenancy?.touchProvisioning?.();
+      await publishSipEndpointChanges(this.d, appId, op.tenant_id);
+    }
     this.d.emitter.nudge(appId);
     return `routes ${counts.routes}, routing ${counts.routing}, inbound ${counts.inbound}, endpoints ${counts.endpoints}, defaults ${counts.defaults}${warning}`.slice(0, 290);
   }
@@ -807,4 +857,22 @@ export class DidHealthChecks implements DidHealthService {
     });
     this.d.emitter.nudge(appId);
   }
+}
+
+/**
+ * End reasons that are the controller's own decisions (limits, shutdown, compliance), never evidence about the operator.
+ * `rejected` is NOT in the list: the runtime also maps a real operator rejection (cause 21) to it; those that are policy are
+ * recognised by `hangup_text` below.
+ */
+const INTERNAL_END_REASONS: readonly string[] = ['cps_limit', 'capacity', 'runtime_lost', 'asterisk_restart', 'kill_switch', 'opt_out', 'fraud_blocked', 'spend_cap', 'app_disabled', 'park_timeout'];
+/** `hangup_text` that CallRuntime.finalRefusal / the application / the DID fallback write for a refusal made before or without an operator leg. */
+const INTERNAL_REFUSAL_TEXT = /^(closed \(DID business hours\)|invalid (endpoint|number) argument|number not routed|whatsapp routing|the voice account endpoint|the endpoint does not exist|cross-application|the application, tenant or policy|rejected by the (application|DID fallback))/;
+
+/** True when an unanswered, ended session is a failure that came from the operator leg and counts for the health rules. */
+export function isOperatorFailure(s: { state: string; hangup_cause: number | null; end_reason?: string | null; hangup_text?: string | null }): boolean {
+  if (!(s.state === 'failed' || s.state === 'completed' || s.state === 'canceled')) return false;
+  if (s.hangup_cause === null || !PROVIDER_REJECTION_CAUSES.includes(s.hangup_cause)) return false;
+  if (s.end_reason && INTERNAL_END_REASONS.includes(s.end_reason)) return false;
+  if (s.hangup_text && INTERNAL_REFUSAL_TEXT.test(s.hangup_text)) return false;
+  return true;
 }

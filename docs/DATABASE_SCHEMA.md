@@ -277,7 +277,7 @@ The wrapped data key is in the file itself, never in the database. `sha256` and 
 
 ## Migration 0018_bizenly_integration (release 0.9.0, ADR-125 to ADR-140)
 
-**Additive only.** The migration creates 17 new collections, adds optional members to the `did_numbers` validator and backfills only fields that are missing. It never renames or drops a field or collection, never rewrites an `_id` and never tightens a validator so that an existing document fails. It is idempotent: validators are re-applied with `collMod`, indexes are re-created with identical definitions, backfills skip what exists. Because the database has no down-migration, the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`; a release older than 0.9.0 refuses a database that has it, and the way back is the pre-upgrade backup (see [DEPLOYMENT.md](DEPLOYMENT.md)). Unless stated, every new collection has a validator with `validationLevel: strict`, ids are UUID strings, times are BSON dates, and extra fields are allowed (as everywhere in this schema). All 17 are registered in `COLLECTIONS` of `database/mongo.ts`; `integration_changes` and `integration_api_logs` get `find, insert, remove` only in the database role (TTL collections).
+**Additive only.** The migration creates 17 new collections (an eighteenth, `channel_allocation_history`, is registered in the collection registry and created on its first write, with no validator and no index yet), adds optional members to the `did_numbers` validator and backfills only fields that are missing. It never renames or drops a field or collection, never rewrites an `_id` and never tightens a validator so that an existing document fails. It is idempotent: validators are re-applied with `collMod`, indexes are re-created with identical definitions, backfills skip what exists. Because the database has no down-migration, the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`; a release older than 0.9.0 refuses a database that has it, and the way back is the pre-upgrade backup (see [DEPLOYMENT.md](DEPLOYMENT.md)). Unless stated, every new collection has a validator with `validationLevel: strict`, ids are UUID strings, times are BSON dates, and extra fields are allowed (as everywhere in this schema). All 17 are registered in `COLLECTIONS` of `database/mongo.ts`; `integration_changes` and `integration_api_logs` get `find, insert, remove` only in the database role (TTL collections).
 
 ### New collections
 
@@ -292,7 +292,8 @@ The wrapped data key is in the file itself, never in the database. `sha256` and 
 | `did_quarantine_records` | uuid | `did`, `did_id`, `app_id`, `tenant_id`, `release_job_id`, `started_at`, `until`, `ended_at`, `outcome` (`available`, `retired`, `held`), `reason` | `{did, started_at -1}`; `{ended_at, until}` |
 | `did_health_checks` | uuid | `did`, `did_id`, `at`, `source` (`owner`, `application`, `system`), `app_id`, `result` (`state`, `failure_class`, `failure_reason`, `since`), `operational_status`, `checks[]` (<= 50) | `{did, at -1}` |
 | `channel_allocations` | tenant id | `app_id`, `tenant_id`, `workstation_id`, `agency_id`, `mode` (`dedicated`, `shared`), `channels`, `burst`, `inbound_max`, `outbound_max`, `cps`, `max_call_duration_sec`, `daily_minutes`, `monthly_minutes`, `ai_sessions`, `translation_sessions`, `conference_legs`, `ai_budget_minor`, `in_use`, `in_use_inbound`, `in_use_outbound`, `ai_in_use`, `translation_in_use`, `version`, `updated_at` | `{app_id}` |
-| `channel_reservations` | session id | `kind` (`call`, `ai`, `translation`), `app_id`, `tenant_id`, `did`, `direction`, `session_id`, `max_call_duration_sec`, `created_at`. One row per admitted session; deleting it releases the channel | `{tenant_id}`; `{did}`; `{created_at}` |
+| `channel_reservations` | session id (conference legs: `conf:<callId>:<token>`) | `kind` (`call`, `ai`, `translation`, `conference_leg`), `app_id`, `tenant_id`, `did`, `direction`, `session_id`, `max_call_duration_sec`, `created_at`, `token` (the admission token of an AI or translation slot, so a stop and start of the same call never frees the new slot), `leg_id` (conference legs). One row per admitted session; deleting it releases the channel | `{tenant_id}`; `{did}`; `{created_at}` |
+| `channel_allocation_history` (not created by the migration) | uuid | append-only periods of a workstation's channel count: `app_id`, `tenant_id`, `workstation_id`, `agency_id`, `channels`, `started_at`, `ended_at` (null while open). Written in the same transaction as every allocate, resize and release (a changed count closes the open period and opens a new one; a release closes it). The usage report computes `channelDays` from it (basis `allocation_history`); allocations that predate it have no period and are held for the whole range. Rows are never deleted. No index yet: add `{app_id, tenant_id, started_at}` if it grows | none |
 | `resource_operations` | uuid | `app_id`, `kind` (`did_release`, `did_replace`, `did_bulk_assign`, `workstation_decommission`, `resync`), `state` (`pending`, `running`, `waiting`, `succeeded`, `failed`, `cancelled`), `resource {type, id}`, `tenant_id`, `workstation_id`, `steps[]` (<= 200), `result`, `error`, `created_at`, `updated_at`, `created_by` | `{app_id, created_at -1}`; `{state, updated_at}` |
 | `integration_changes` | `<appId>:<seq>` | `app_id`, `seq` (per-application, from `integration_counters`), `resource_type` (`workstation`, `agency`, `did`, `channel_allocation`, `sip_endpoint`, `whatsapp_account`, `entitlements`), `resource_id`, `version`, `op` (`upsert`, `delete`), `tenant_id`, `workstation_id`, `at`, `data` (the application-facing view at that version) | unique `{app_id, seq}`; TTL on `at`, 30 days |
 | `integration_counters` | application id | `seq` (last issued change number) | the `_id` |
@@ -318,12 +319,13 @@ The wrapped data key is in the file itself, never in the database. `sha256` and 
 | `max_concurrent`, `monthly_cost { amount_minor, currency }` | optional cap and recurring cost |
 | `offered_app_ids[]` | owner-curated pool: applications that may see and take this DID when it is not assigned (<= 100) |
 | `reservation_id`, `quarantine_until`, `last_verified_at`, `last_success_at`, `channel_pool_id` | lifecycle markers |
+| `owner_maintenance` | boolean: the owner put the number into maintenance (Bizenly panel switch). While set, `operational_status` stays `maintenance` (the health check does not overwrite it) and the number is not offered for reservation or assignment (`409 did_not_eligible`). Not backfilled: a missing field means `false` |
 | `meta` | free object (at most 20 keys with short string values, enforced by the API) |
 | `version` | integer, incremented by every change |
 
 New indexes on `did_numbers`: unique sparse `{did_id}`, `{allocation_status, provider_status, enabled}`, `{offered_app_ids}`. New index on `call_sessions`: `{did, state}` (partial: `did` is a string), used by the release checks and the per-DID concurrency.
 
-Other optional fields (no validator change; the collections allow extra fields): `applications.allowed_cidrs` (array of at most 50 canonical CIDRs; empty means no restriction), `applications.token_ttl_seconds` (300 to 86400, default 3600), `tenants` and `voice_accounts` `disabled_by` now also accept `workstation`.
+Other optional fields (no validator change; the collections allow extra fields): `applications.allowed_cidrs` (array of at most 50 canonical CIDRs; empty means no restriction), `applications.token_ttl_seconds` (300 to 86400, default 3600), `tenants` and `voice_accounts` `disabled_by` now also accept `workstation`. On `external_workstations` (the validator allows extra members): `suspended_by` (`{ type, id }` of the owner, application or system that suspended or archived the row; absent on rows from before the review round, which an application may reactivate) and `mapping_disabled_tenant` (true when the mapping sync disabled an active tenant; the sync restores exactly that tenant when the workstation returns to the mapping). `channel_reservations` accepts the kind `conference_leg` and the members `token` and `leg_id` in the migration validator, so a database that ran an earlier build of 0018 needs the validator re-applied (the migration does this on a rerun; 0.9.0 is unreleased).
 
 ### Backfills (only where a field is missing)
 
@@ -333,6 +335,7 @@ Other optional fields (no validator change; the collections allow extra fields):
 | History | one open `did_assignment_history` row per existing allocation (`started_at` = `allocated_at`, source `migration`) |
 | Entitlements | a row for each existing Bizenly application with `allow_cross_workstation_internal_calls: true` (behaviour unchanged) and everything else denied |
 | Workstations | `external_workstations` and `external_agencies` rows from existing Bizenly tenants (status `active` or `suspended`, source `owner_mapping`, version 1) |
+| Race with a running 0.8.5 API | at the end of the migration, a number left `assigned` without an allocation goes back to `available`, and an open `migration` history row without an allocation is closed; the hourly reconciler repairs the same drift later (counter `assignment_history_closed`) |
 
 ### Retention
 
@@ -341,7 +344,7 @@ Other optional fields (no validator change; the collections allow extra fields):
 | `integration_changes` | 30 days (TTL); a consumer whose cursor is older must take a new snapshot (`410 cursor_expired`) |
 | `integration_api_logs` | 14 days (TTL) |
 | `integration_sync_logs`, `did_health_checks`, `resource_operations` | kept until the owner prunes; small |
-| `did_assignment_history`, `did_quarantine_records`, `did_release_jobs` | kept (history is never overwritten; call history and recordings of a former holder stay with that holder) |
+| `did_assignment_history`, `did_quarantine_records`, `did_release_jobs`, `channel_allocation_history` | kept (history is never overwritten; call history and recordings of a former holder stay with that holder) |
 
 ### Specification section 26: name mapping
 

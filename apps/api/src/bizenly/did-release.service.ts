@@ -6,6 +6,7 @@ import type { BzDidView } from '../public-api/bizenly-int-contract';
 import type { EndpointDoc, TrunkDoc } from '../telephony/sip.service';
 import { FINAL_STATES } from '../telephony/call-model';
 import type { BizenlyDeps } from './deps';
+import { publishSipEndpointChanges } from './sip-endpoint-feed';
 import {
   didVisible,
   nextVersion,
@@ -38,6 +39,9 @@ import type { Actor, BzScope, DidReleaseService, OperationAccepted, ReleaseReque
  */
 
 type Job = DidReleaseJobDoc & { lease_until?: Date | null };
+
+/** The allocation changed hands while the job was waiting: the job must not write anything for the new holder. */
+class StaleJob extends Error {}
 
 const S = {
   validated: 'validated',
@@ -148,7 +152,7 @@ export class DidRelease implements DidReleaseService {
     if (job.state !== 'failed') throw new ApiError(409, 'conflict', `the release is ${job.state}, only a failed release can be retried`);
     await this.d.store.transaction(async (tx) => {
       const op = await this.d.operations.create({ appId: job.app_id, kind: 'did_release', resource: { type: 'did', id: job.did_id ?? job.did }, tenantId: job.tenant_id, workstationId: job.workstation_id, steps: OP_STEPS }, actor, tx);
-      const r = await this.jobs().updateOne({ _id: job._id, state: 'failed' }, { $set: { state: 'requested', error: null, wait_deadline: null, operation_id: op._id, updated_at: this.d.now() } }, { session: tx });
+      const r = await this.jobs().updateOne({ _id: job._id, state: 'failed' }, { $set: { state: 'requested', error: null, wait_deadline: null, operation_id: op._id, updated_at: this.d.now() }, $pull: { steps_done: S.validated } }, { session: tx });
       if (r.matchedCount !== 1) throw new ApiError(409, 'conflict', 'the release changed meanwhile');
       await this.audit('did.release.retried', job, actor, meta, {}, tx);
     });
@@ -209,11 +213,23 @@ export class DidRelease implements DidReleaseService {
     const did = await this.dids().findOne({ _id: input.number }, { session: tx });
     if (!did) throw new ApiError(404, 'not_found', 'DID not found');
     // Idempotent per DID: an open job is returned as is. A failed one is revived with the new policy.
-    const existing = await this.jobs().findOne({ did: input.number, state: { $in: [...OPEN_STATES, 'failed'] } }, { session: tx });
+    const curAlloc = (await this.d.store.col<BzDidAllocationDoc>('did_allocations').findOne({ _id: input.number }, { session: tx })) as BzDidAllocationDoc | null;
+    const candidates = await this.jobs().find({ did: input.number, state: { $in: [...OPEN_STATES, 'failed'] } }, { session: tx }).toArray();
+    let existing: Job | null = null;
+    for (const j of candidates) {
+      // A job of a previous holder (the allocation changed hands since) is superseded: it never blocks nor is revived for the new holder.
+      if (j.state === 'failed' && (!curAlloc || curAlloc.app_id !== j.app_id || (curAlloc.tenant_id ?? null) !== j.tenant_id)) {
+        await this.jobs().updateOne({ _id: j._id, state: 'failed' }, { $set: { state: 'cancelled', updated_at: now } }, { session: tx });
+        continue;
+      }
+      existing = j;
+      break;
+    }
     if (existing) {
       if (existing.app_id !== input.appId) throw new ApiError(409, 'did_busy', 'the number is being released by another application');
       if (existing.state === 'failed') {
-        await this.jobs().updateOne({ _id: existing._id, state: 'failed' }, { $set: { state: 'requested', error: null, wait_deadline: null, active_calls: input.activeCalls, updated_at: now } }, { session: tx });
+        // validate() runs again: the allocation may have changed since the job failed.
+        await this.jobs().updateOne({ _id: existing._id, state: 'failed' }, { $set: { state: 'requested', error: null, wait_deadline: null, active_calls: input.activeCalls, updated_at: now }, $pull: { steps_done: S.validated } }, { session: tx });
         return (await this.jobs().findOne({ _id: existing._id }, { session: tx }))!;
       }
       return existing;
@@ -322,7 +338,13 @@ export class DidRelease implements DidReleaseService {
       await reload();
     }
     if (!done(S.cleaned)) {
-      await this.cleanup(job);
+      try {
+        await this.cleanup(job);
+      } catch (err) {
+        if (!(err instanceof StaleJob)) throw err;
+        await this.fail(job, ctx.agencyId, 'allocation_changed', 'the number was released or assigned to someone else while the release was waiting');
+        return stop();
+      }
       await reload();
     }
     if (!done(S.history)) {
@@ -334,7 +356,13 @@ export class DidRelease implements DidReleaseService {
       await reload();
     }
     if (!done(S.quarantined)) {
-      await this.finalize(job, ctx.agencyId);
+      try {
+        await this.finalize(job, ctx.agencyId);
+      } catch (err) {
+        if (!(err instanceof StaleJob)) throw err;
+        await this.fail(job, ctx.agencyId, 'allocation_changed', 'the number was released or assigned to someone else while the release was waiting');
+        return stop();
+      }
       await reload();
     }
     if ((job.state as ReleaseJobState) === 'quarantined') return this.endQuarantine(job);
@@ -396,6 +424,7 @@ export class DidRelease implements DidReleaseService {
     let touched = 0;
     await this.d.store.transaction(async (tx) => {
       const now = this.d.now();
+      await this.assertStillMine(tx, job);
       const eps = await this.d.store.col<EndpointDoc>('sip_endpoints').find({ app_id: job.app_id, outbound_did: job.did }, { session: tx, projection: { _id: 1 } }).toArray();
       const epIds = eps.map((e) => e._id);
       await this.d.store.col('did_routes').deleteOne({ _id: job.did } as never, { session: tx });
@@ -414,6 +443,10 @@ export class DidRelease implements DidReleaseService {
       await this.mark(job._id, S.cleaned, tx);
     });
     this.d.didRoutes.invalidate();
+    if (touched) {
+      this.d.tenancy?.touchProvisioning?.();
+      await publishSipEndpointChanges(this.d, job.app_id, job.tenant_id);
+    }
     await this.afterStep(S.cleaned, job._id);
     await this.opStep(job, 'routing_cleanup', 'done', null);
     let detail: string | null = touched ? `${touched} caller ID presentation(s) removed` : null;
@@ -422,6 +455,13 @@ export class DidRelease implements DidReleaseService {
       if (pending) detail += '; the SIP configuration must be applied to take effect on Asterisk';
     }
     await this.opStep(job, 'outbound_cleanup', 'done', detail);
+  }
+
+  /** In the writing transaction: the number is still allocated to the job's application and tenant and still release_pending. */
+  private async assertStillMine(tx: Tx, job: Job): Promise<void> {
+    const alloc = await this.d.store.col<BzDidAllocationDoc>('did_allocations').findOne({ _id: job.did }, { session: tx });
+    const did = await this.dids().findOne({ _id: job.did }, { session: tx, projection: { allocation_status: 1 } });
+    if (!alloc || alloc.app_id !== job.app_id || (alloc.tenant_id ?? null) !== job.tenant_id || did?.allocation_status !== 'release_pending') throw new StaleJob();
   }
 
   private async clearDefaults(tx: Tx, job: Job): Promise<void> {
@@ -485,6 +525,7 @@ export class DidRelease implements DidReleaseService {
     const now = this.d.now();
     const until = quarantineUntil(now, ent.quarantine_days);
     await this.d.store.transaction(async (tx) => {
+      await this.assertStillMine(tx, job);
       await this.d.store.col<BzDidAllocationDoc>('did_allocations').deleteOne({ _id: job.did, app_id: job.app_id } as never, { session: tx });
       const upd = await this.dids().findOneAndUpdate(
         { _id: job.did, allocation_status: { $ne: 'retired' } },
@@ -564,7 +605,7 @@ export class DidRelease implements DidReleaseService {
     await this.d.store.transaction(async (tx) => {
       const upd = await this.dids().findOneAndUpdate(
         { _id: did._id, allocation_status: 'quarantined' },
-        { $set: { allocation_status: 'available', quarantine_until: null, updated_at: now }, $inc: { version: 1 } },
+        { $set: { allocation_status: 'available', quarantine_until: null, operational_status: did.owner_maintenance === true ? 'maintenance' : 'unknown', operational_status_at: now, updated_at: now }, $inc: { version: 1 } },
         { returnDocument: 'after', session: tx },
       );
       if (!upd) return; // another worker or the owner moved it already

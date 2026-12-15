@@ -570,3 +570,17 @@ describe('replacement', () => {
     expect(res.operation.state).toBe('succeeded');
   });
 });
+
+describe('operator failure filter (own policy refusals are not operator rejections)', () => {
+  it('closed hours, capacity, fallback and application rejections never count; a real operator cause 21 does', async () => {
+    const { isOperatorFailure } = await import('../../src/bizenly/did-health.service');
+    const base = { state: 'failed', hangup_cause: 21 as number | null };
+    expect(isOperatorFailure({ ...base, end_reason: 'rejected', hangup_text: 'closed (DID business hours)' })).toBe(false);
+    expect(isOperatorFailure({ ...base, end_reason: 'rejected', hangup_text: 'rejected by the DID fallback' })).toBe(false);
+    expect(isOperatorFailure({ ...base, end_reason: 'failed', hangup_text: 'number not routed' })).toBe(false);
+    expect(isOperatorFailure({ state: 'failed', hangup_cause: 34, end_reason: 'capacity', hangup_text: 'capacity' })).toBe(false);
+    expect(isOperatorFailure({ ...base, end_reason: 'rejected', hangup_text: 'Call Rejected' })).toBe(true);
+    expect(isOperatorFailure({ ...base, end_reason: 'rejected' })).toBe(true);
+    expect(isOperatorFailure({ state: 'failed', hangup_cause: 17, end_reason: 'busy' })).toBe(false); // busy is not a provider rejection cause
+  });
+});

@@ -70,6 +70,30 @@ describe('IVR runner (live, ARI stub)', () => {
     expect((await h.db.col('call_events').find({ session_id: sid }).toArray()).map((e) => e.type)).toContain('managed_dial');
   });
 
+  it('a real run stores the events and the ivr_runs row that the ivr.execution.* public events are built from', async () => {
+    const flow = await menuFlow();
+    await route(flow.id);
+    const { a, sid } = await ring();
+    await finishAll(a);
+    h.stub.dtmf(a, '1');
+    const b = await until(() => [...h.stub.channels.keys()].find((id) => id.startsWith(`bz-${sid}-b`)));
+    h.stub.answer(b);
+    const run = await until(async () => {
+      const r = await h.db.col('ivr_runs').findOne({ _id: sid as never });
+      return r?.outcome === 'transferred' && r.ended_at ? r : null;
+    });
+    expect(run).toMatchObject({ flow_id: flow.id, version: flow.version, outcome: 'transferred' });
+    const events = await h.db.col('call_events').find({ session_id: sid }).sort({ at: 1 } as never).toArray();
+    const started = events.find((e) => e.type === 'ivr_started');
+    const ended = events.find((e) => e.type === 'ivr_ended');
+    // exactly the fields CallEventRouter reads (flowId, version / outcome), once each
+    expect(started?.data).toMatchObject({ flowId: flow.id, version: flow.version });
+    expect(ended?.data).toMatchObject({ outcome: 'transferred' });
+    expect(events.filter((e) => e.type === 'ivr_started')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'ivr_ended')).toHaveLength(1);
+    expect(run.ended_at!.getTime()).toBeGreaterThanOrEqual(run.started_at.getTime());
+  });
+
   it('transfer failed (busy) continues at onFailure and hangs up', async () => {
     await route((await menuFlow()).id);
     const { a, sid } = await ring();

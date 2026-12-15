@@ -260,6 +260,67 @@ describe('suspend / reactivate / archive', () => {
     expect(await h.db.col('audit_logs').countDocuments({ action: { $in: ['bizenly.workstation.suspended', 'bizenly.workstation.reactivated'] } })).toBe(2);
   });
 
+  it('suspend and a voice-account disable publish the sip_endpoint to the change feed of that application only', async () => {
+    const app = await mkApp(MAP);
+    const other = await mkApp({ agencies: [{ agencyId: 'ag-Z', workstationIds: ['wsZ1'] }] });
+    const s = appScope(app);
+    const w = (await ws().create(s, { workstationId: 'wsA1' })).workstation;
+    const a = await addAccount(app, w.tenantId!, 'Feed one');
+    const b = await addAccount(app, w.tenantId!, 'Feed two');
+    const eps = async (sc: BzScope, cursor = '0') => (await h.ctx.bz.sync.changes(sc, { cursor, limit: 500 })).items.filter((i) => i.resourceType === 'sip_endpoint');
+    const before = await eps(s);
+    const mark = String((await h.ctx.bz.sync.changes(s, { cursor: '0', limit: 500 })).latestSeq);
+
+    await ws().suspend(s, 'wsA1', {});
+    const afterSuspend = await eps(s, mark);
+    expect(afterSuspend.map((i) => i.resourceId).sort()).toEqual([a.id, b.id].sort());
+    expect(afterSuspend.length).toBeGreaterThan(0);
+    expect(before.length).toBeGreaterThanOrEqual(0);
+
+    await ws().reactivate(s, 'wsA1', {});
+    const mark2 = String((await h.ctx.bz.sync.changes(s, { cursor: '0', limit: 500 })).latestSeq);
+    await h.ctx.tenancy.setVoiceAccountEnabled(app, a.id, false, OWNER);
+    const afterDisable = await eps(s, mark2);
+    expect(afterDisable.length).toBeGreaterThan(0);
+    expect(afterDisable.some((i) => i.resourceId === a.id)).toBe(true);
+
+    expect(await eps(appScope(other))).toEqual([]);
+  });
+
+  it('an application cannot undo a suspension or archive made by the owner; its own suspension it can undo', async () => {
+    const app = await mkApp(MAP);
+    const s = appScope(app);
+    const o = ownerScope(app._id, 'owner-1', {});
+    await ws().create(s, { workstationId: 'wsA1' });
+    await ws().suspend(o, 'wsA1', { reason: 'fraud' });
+    expect(await apiErr(ws().reactivate(s, 'wsA1', {}))).toMatchObject({ status: 403, code: 'suspended_by_owner' });
+    expect((await ws().get(o, 'wsA1')).status).toBe('suspended');
+    await ws().archive(o, 'wsA1', {});
+    expect(await apiErr(ws().reactivate(s, 'wsA1', {}))).toMatchObject({ status: 403, code: 'suspended_by_owner' });
+    expect((await ws().reactivate(o, 'wsA1', {})).status).toBe('active');
+    // the application's own suspension is its own to undo; an owner repeating it takes it over
+    await ws().suspend(s, 'wsA1', {});
+    await ws().suspend(o, 'wsA1', {});
+    expect(await apiErr(ws().reactivate(s, 'wsA1', {}))).toMatchObject({ status: 403, code: 'suspended_by_owner' });
+    await ws().reactivate(o, 'wsA1', {});
+    await ws().suspend(s, 'wsA1', {});
+    await ws().suspend(s, 'wsA1', {}); // idempotent
+    expect((await ws().reactivate(s, 'wsA1', {})).status).toBe('active');
+  });
+
+  it('suspend, reactivate and decommission drop the inbound gate cache', async () => {
+    const app = await mkApp(MAP);
+    const s = appScope(app);
+    await ws().create(s, { workstationId: 'wsA1' });
+    const inv = jest.spyOn(h.ctx.voice.didRoutes, 'invalidate');
+    await ws().suspend(s, 'wsA1', {});
+    expect(inv).toHaveBeenCalledTimes(1);
+    await ws().reactivate(s, 'wsA1', {});
+    expect(inv).toHaveBeenCalledTimes(2);
+    await ws().decommission(s, 'wsA1', {});
+    expect(inv.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('archive behaves like suspend plus archivedAt and can be reactivated; invalid transitions are 409', async () => {
     const app = await mkApp(MAP);
     const s = appScope(app);
@@ -405,6 +466,60 @@ describe('decommission', () => {
 });
 
 describe('existing (backfilled) Bizenly tenants', () => {
+  it('the owner enabling/disabling a tenant moves its workstation row, so the reconciler does not undo it', async () => {
+    const app = await mkApp(MAP);
+    await h.ctx.tenancy.importFromMapping(app, OWNER);
+    const s = ownerScope(app._id, 'owner-1', {});
+    const t = (await h.ctx.tenancy.tenantByRef(app, 'wsA1'))!;
+    // 0.8.x disabled tenant, backfilled by migration 0018 as a suspended row
+    await h.ctx.tenancy.updateTenant(app, t._id, { status: 'disabled' }, OWNER); // legacy path: tenant only
+    await ws().list(s, { limit: 50 });
+    await h.db.col('external_workstations').updateOne({ app_id: app._id, workstation_id: 'wsA1' }, { $set: { status: 'suspended', status_reason: 'tenant disabled before 0.9.0' } });
+    await ws().syncOwnerTenantStatus(app._id, t._id, 'active', OWNER, {});
+    await h.ctx.tenancy.updateTenant(app, t._id, { status: 'active' }, OWNER);
+    expect((await ws().get(s, 'wsA1')).status).toBe('active');
+    expect((await tenant(t._id))!.status).toBe('active');
+    await ws().syncOwnerTenantStatus(app._id, t._id, 'disabled', OWNER, {});
+    expect((await ws().get(s, 'wsA1')).status).toBe('suspended');
+    expect((await tenant(t._id))!.status).toBe('disabled');
+  });
+
+  it('a tenant the owner disabled before 0.9.0 (migrated row without suspended_by) cannot be reactivated by the application', async () => {
+    const app = await mkApp(MAP);
+    await h.ctx.tenancy.importFromMapping(app, OWNER);
+    const o = ownerScope(app._id, 'owner-1', {});
+    const s = appScope(app);
+    const t = (await h.ctx.tenancy.tenantByRef(app, 'wsA1'))!;
+    await h.ctx.tenancy.updateTenant(app, t._id, { status: 'disabled' }, OWNER);
+    await ws().list(o, { limit: 50 });
+    // exactly what migration 0018 writes for such a tenant: suspended, its reason, no suspended_by
+    await h.db.col('external_workstations').updateOne({ app_id: app._id, workstation_id: 'wsA1' }, { $set: { status: 'suspended', status_reason: 'tenant disabled before 0.9.0' }, $unset: { suspended_by: '' } });
+    expect(await apiErr(ws().reactivate(s, 'wsA1', {}))).toMatchObject({ status: 403, code: 'suspended_by_owner' });
+    expect((await tenant(t._id))!.status).toBe('disabled');
+    // the owner can
+    expect((await ws().reactivate(o, 'wsA1', {})).status).toBe('active');
+    expect((await tenant(t._id))!.status).toBe('active');
+  });
+
+  it('the owner disabling a tenant the application already suspended takes the suspension over; an archived row follows the owner enable', async () => {
+    const app = await mkApp(MAP);
+    const s = appScope(app);
+    const o = ownerScope(app._id, 'owner-1', {});
+    await ws().create(s, { workstationId: 'wsA1' });
+    const t = (await h.ctx.tenancy.tenantByRef(app, 'wsA1'))!;
+    await ws().suspend(s, 'wsA1', {});
+    await ws().syncOwnerTenantStatus(app._id, t._id, 'disabled', OWNER, {});
+    expect(await apiErr(ws().reactivate(s, 'wsA1', {}))).toMatchObject({ status: 403, code: 'suspended_by_owner' });
+    expect((await tenant(t._id))!.status).toBe('disabled');
+    // owner enable: the row follows, also from archived (otherwise the reconciler would disable the tenant again)
+    await ws().syncOwnerTenantStatus(app._id, t._id, 'active', OWNER, {});
+    expect((await ws().get(o, 'wsA1')).status).toBe('active');
+    await ws().archive(s, 'wsA1', {});
+    await ws().syncOwnerTenantStatus(app._id, t._id, 'active', OWNER, {});
+    expect((await ws().get(o, 'wsA1')).status).toBe('active');
+    expect((await tenant(t._id))!.status).toBe('active');
+  });
+
   it('rows appear for tenants created before 0.9.0, voice accounts keep working, and mapping changes re-status them', async () => {
     const app = await mkApp(MAP);
     await h.ctx.tenancy.importFromMapping(app, OWNER); // the 0.8 way: tenants only
@@ -435,6 +550,25 @@ describe('existing (backfilled) Bizenly tenants', () => {
     // a non-Bizenly application is left alone
     const other = await h.ctx.apps.create({ name: `custom-${n}`, kind: 'custom', mapping: {} }, 'o');
     expect(await ws().syncFromMapping(other._id, systemScope(other._id).actor, {})).toEqual({ added: 0, updated: 0 });
+  });
+
+  it('a tenant disabled because its workstation left the mapping is restored when it returns', async () => {
+    const app = await mkApp(MAP);
+    await h.ctx.tenancy.importFromMapping(app, OWNER);
+    const sys = { type: 'owner' as const, id: 'owner-1' };
+    await ws().syncFromMapping(app._id, sys, {});
+    const t = (await h.ctx.tenancy.tenantByRef(app, 'wsA2'))!;
+    await h.ctx.apps.update(app._id, { mapping: { ...app.mapping, agencies: [{ agencyId: 'ag-A', workstationIds: ['wsA1'] }, { agencyId: 'ag-B', workstationIds: ['wsB1'] }] } }, 'owner-1');
+    await ws().syncFromMapping(app._id, sys, {});
+    await h.db.col('tenants').updateOne({ _id: t._id as never }, { $set: { status: 'disabled' } }); // what the reconciler does next
+    await h.ctx.apps.update(app._id, { mapping: app.mapping }, 'owner-1');
+    await ws().syncFromMapping(app._id, sys, {});
+    expect(await tenant(t._id)).toMatchObject({ status: 'active' });
+    // a tenant the owner disabled for another reason is not touched by a mapping round trip
+    const t1 = (await h.ctx.tenancy.tenantByRef(app, 'wsA1'))!;
+    await h.db.col('tenants').updateOne({ _id: t1._id as never }, { $set: { status: 'disabled' } });
+    await ws().syncFromMapping(app._id, sys, {});
+    expect(await tenant(t1._id)).toMatchObject({ status: 'disabled' });
   });
 
   it('a mapped workstation without a tenant has no row until it is provisioned', async () => {

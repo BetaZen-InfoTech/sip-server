@@ -9,7 +9,7 @@ import { AiJobsService, type JobRuntime } from './jobs.service';
 import { MediaHost } from './media/media-host';
 import { runMediaSelfTest, type MediaSelfTestResult } from './media/self-test';
 import { AiAgentMode } from './modes/ai-agent.mode';
-import type { AiCapacityGate, ModeDeps, RuntimeEvents } from './modes/mode-common';
+import { admitBeforeDial, type AiCapacityGate, type ModeDeps, type RuntimeEvents } from './modes/mode-common';
 import { TranslationMode } from './modes/translation.mode';
 import { AppAiPolicyService } from './policy.service';
 import { ProviderService } from './provider.service';
@@ -165,7 +165,14 @@ export function createAiModule(deps: AiModuleDeps): AiModuleImpl {
     const agent = await agents.load(i.agentId, { appId: i.appId, kind: 'voice_agent' });
     if (!agent) throw new AiError('not_found', 'the AI agent was not found or is not published');
     if (agent.doc.app_id !== i.appId && !pol.allowedAgentIds.includes(agent.doc._id)) throw new AiError('target_not_allowed', 'this agent is not available to the application');
-    await runtime.originateManaged({ sessionId: i.sessionId, target: { kind: 'external', viaEndpointId: i.endpointId, destination: i.destination }, controller: { kind: 'ai_agent', agentId: i.agentId, language: i.language }, actor: i.actor, metadata: i.metadata });
+    // D7: the workstation's AI session slot is taken before anyone is dialled (refused: ai_capacity, nothing rings).
+    const undo = await admitBeforeDial(modeDeps, { sessionId: i.sessionId, appId: i.appId, tenantId: i.tenantId });
+    try {
+      await runtime.originateManaged({ sessionId: i.sessionId, target: { kind: 'external', viaEndpointId: i.endpointId, destination: i.destination }, controller: { kind: 'ai_agent', agentId: i.agentId, language: i.language }, actor: i.actor, metadata: i.metadata });
+    } catch (e) {
+      undo();
+      throw e;
+    }
   };
 
   return {

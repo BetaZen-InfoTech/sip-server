@@ -4,7 +4,7 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.8.5, early development.** Done so far:
+> **Status: v0.9.0, early development.** Done so far:
 >
 > - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
@@ -31,9 +31,10 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 >   generated device files in a Downloads Center.
 > - Integrations: WhatsApp Business Calling (Meta), Bizenly and WAapi profiles with per-request ownership checks.
 >   These need the owner's Meta, carrier and AI credentials before they carry real calls.
->   In the unreleased 0.9.0 work the Bizenly integration is much deeper: a `/v1/integrations/bizenly` namespace, workstation
+>   Since 0.9.0 the Bizenly integration is much deeper (automated tests only, nothing verified against a real Bizenly backend): a `/v1/integrations/bizenly` namespace, workstation
 >   and DID lifecycle (reserve, assign, release with quarantine, replace), channel allocations with a live capacity gate,
->   sync and a documentation portal. It is implemented and tested against stubs only; nothing is verified against a real
+>   sync and a documentation portal; a review round after the first implementation fixed security and correctness issues
+>   (see [CHANGELOG.md](CHANGELOG.md)). It is implemented and tested against stubs only; nothing is verified against a real
 >   Bizenly, Meta account or trunk. See [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md).
 > - Security hardening: SIP fraud guard, spend caps, WebSocket tickets, security keys and step-up.
 > - Setup wizard, server and SSH management, Documentation Center, Diagnostics and a Configuration Center.

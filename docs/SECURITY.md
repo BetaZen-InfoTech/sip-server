@@ -407,7 +407,7 @@ Status: IMPLEMENTED, with the automated tests listed in [TESTING.md](TESTING.md)
 
 ### 17.1 What Bizenly can and cannot reach
 
-- Bizenly authenticates server to server with OAuth 2.0 client credentials. Its application credential belongs in Bizenly's backend. A bound token (workstation, agency, tenant or voice account) is for per-workstation reads and for what a device needs; management writes need the unbound backend token.
+- Bizenly authenticates server to server with OAuth 2.0 client credentials. Its application credential belongs in Bizenly's backend. A bound token (workstation, agency, tenant or voice account) is for per-workstation reads and for what a device needs; management writes need the unbound backend token. A voice-account-bound token is refused on 17 workstation-wide Bizenly reads (SIP endpoints, WhatsApp accounts, usage, usage report, operations, DIDs, workstations, channel usage). Idempotency replays are per binding: the binding is part of the request hash, so a token with another binding gets `422 idempotency_key_reused` and never another binding's stored response.
 - It never receives: root or SSH access, operator or trunk credentials, trunk ids, hosts or CIDRs (the DID view carries only the operator enum and a one-way `trunkRef`, the first 16 hex digits of a SHA-256 of the trunk id), the vault, AI provider secrets, or any data of another application.
 - A workstation id, agency id or tenant id in a request is never proof of ownership. It is checked against the owner's mapping and against the token binding on every request. A resource of another application is `404`, never `403`, so existence is not revealed. A bound token outside its binding gets `403 binding_mismatch`, audited and throttled.
 - The owner decides what Bizenly may do itself (entitlements, section 17.5). Defaults deny everything. Bizenly can read its entitlements but never change them.
@@ -417,9 +417,9 @@ Status: IMPLEMENTED, with the automated tests listed in [TESTING.md](TESTING.md)
 | Control | Behaviour |
 |---|---|
 | IP allow-list | per application, up to 50 IPv4 or IPv6 CIDR entries, normalised (host bits cleared, IPv4-mapped IPv6 addresses treated as IPv4), empty list means no restriction. Enforced at token issue, on every bearer request and on the event stream (`403 ip_not_allowed`); a refusal is audited as `api.ip_denied` at most once a minute per key. Changed by the owner with step-up. Applications behind a changing address should keep the list empty rather than lock themselves out |
-| Token lifetime | 300 to 86400 seconds per application, default 3600; a changed lifetime applies to new tokens |
+| Token lifetime | 300 to 86400 seconds per application, default 3600; a changed lifetime applies to new tokens, and lowering it also caps every token already issued at the new lifetime |
 | Credential rotation | owner action with step-up: a new credential now, the old one revoked after `overlapHours` (0 to 168, default 24; 0 revokes at once). Secrets are shown once. The client secret is HMAC-hashed at rest as before |
-| Revocation and suspension | disabling the application revokes its tokens (`POST setup/suspend`); a suspended workstation disables its voice accounts, devices and WhatsApp routing without deleting anything |
+| Revocation and suspension | disabling the application revokes its tokens (`POST setup/suspend`) and stops the IVR- and AI-routed numbers of the application from starting flows; a suspended workstation disables its voice accounts, devices and WhatsApp routing without deleting anything. A suspension or archive made by the owner (or the system) is recorded (`suspended_by`) and cannot be undone by the application (`403 suspended_by_owner`); the owner's tenant enable or disable moves the workstation row too |
 | Rate limits | 1200 requests a minute per client address on `/v1`, 30 a minute on token issue, plus the existing per-application limits |
 
 ### 17.3 API request log
@@ -438,10 +438,14 @@ Status: IMPLEMENTED, with the automated tests listed in [TESTING.md](TESTING.md)
 - A dedicated DID can be assigned to one workstation only; the allocation id is the number, so the database rejects a second holder.
 - The channel gate is authoritative at call admission: a workstation cannot exceed its allocation, its per-DID concurrency or its direction limits, and no allocation can raise physical trunk limits, which stay enforced below it. In direct runtime mode inbound capacity cannot be enforced (reported as `controlled_mode_only`).
 - Cross-workstation internal calls need `allowCrossWorkstationInternalCalls`; a new Bizenly application starts with `false`.
+- The conference-leg limit (`429 concurrency_limit`, quota `conference_legs`), the AI and translation session limits and the monthly AI budget (`ai_budget_exceeded`) are enforced live, and a refused or failed call gives its channel back. A reserve or assign of a number that another application holds, or that is not visible, answers `404`, so a number's holder is not revealed.
+- The release button of the Bizenly panel runs the release workflow; an owner release supersedes an open job, and every workflow step re-checks inside its transaction that the allocation is still the job's, so a stale job cannot act on the next holder's number.
 
 ### 17.6 DID release, quarantine and history isolation
 
-A released DID stops taking calls the moment the job is created (`release_pending` is refused at the routing gate), its IVR, AI and business-hours routes are deleted, the presented number of the tenant's endpoints is cleared, pending ring sessions and call requests for it are cancelled, and it sits in quarantine for `quarantineDays` before it can be assigned again, and only if it is enabled and the provider status is `active`. Call records and recordings stay stamped with the original application and workstation, and every query that serves an application filters by its id, so the next holder never sees the previous holder's history or recordings. Releasing never cancels the operator subscription.
+A released DID stops taking calls the moment the job is created (`release_pending` is refused at the routing gate), its IVR, AI and business-hours routes are deleted, the presented number of the tenant's endpoints is cleared, pending ring sessions and call requests for it are cancelled, and it sits in quarantine for `quarantineDays` before it can be assigned again, and only if it is enabled and the provider status is `active`. Call records and recordings stay stamped with the original application and workstation, and every query that serves an application filters by its id, so the next holder never sees the previous holder's history or recordings. Releasing never cancels the operator subscription. The history rule also holds after a second hand-over: a number that went from workstation A to B never shows A's recordings to B, and A keeps reading them.
+
+**Recordings.** The recording routes need a bound token when the application requires binding (no unbound exception). A recording that policy made mandatory (started by policy, or owner policy mode `always`) cannot be paused or stopped by an application: `409 conflict`, audited as `recording.<action>` denied with reason `mandatory_by_policy`. Playback streams for an application are limited per token and per grant, and a stream ends after 30 minutes. The installer's nginx `location /v1/` writes its access log without the query string, so the `?t=` token of a recording URL is not logged.
 
 ### 17.7 SIP endpoint credentials
 
@@ -451,7 +455,7 @@ The SIP password is returned only by the create and rotate response. Tests check
 
 - `GET /docs/bizenly` and its pages are served by the public API outside the `v1` prefix: GET and HEAD only, contract content only (routes, scopes, error codes, events, rate limits, prose), no account data, no secrets, placeholders for credentials in examples and in the package.
 - A strict Content-Security-Policy with a fresh nonce on every response, no external assets, no inline handlers. nginx adds only the HSTS header there (a second, stricter CSP would break the nonce script).
-- `docsAccess: basic` (owner setting, step-up): HTTP Basic with the fixed user `bizenly-docs` and a generated password shown once; only a scrypt hash (`scrypt$N$r$p$salt$hash`) is stored. The user name is compared in constant time, 10 failures from one address lock that address for 15 minutes, and a basic mode without a stored hash answers 401 (fail closed). Responses are `private, no-store` in basic mode and `public, max-age=300` in public mode.
+- `docsAccess: basic` (owner setting, step-up): HTTP Basic with the fixed user `bizenly-docs` and a generated password shown once; only a scrypt hash (`scrypt$N$r$p$salt$hash`) is stored. The user name is compared in constant time, 10 failures from one client lock that client for 15 minutes (an IPv6 /64 counts as one client; the failure table is capped at 5000 entries), the password is verified with asynchronous scrypt so a flood cannot block the event loop (a verified header is cached by its hash for at most 10 seconds), and a basic mode without a stored hash answers 401 (fail closed). Responses are `private, no-store` in basic mode and `public, max-age=300` in public mode.
 - The mode is global to the portal: if any Bizenly application is set to `basic`, every visitor needs the password, and the hash of any such application is accepted. Use Basic over TLS only (the site is TLS-only).
 - Package downloads, the prompt and the documentation pages in the panel need the owner session and are audited (`bizenly.package.downloaded`, `bizenly.prompt.generated`).
 
@@ -460,13 +464,16 @@ The SIP password is returned only by the create and rotate response. Tests check
 - Call metadata (`module`, `entityType`, `entityId`, `initiatedBy`, `correlationId` and up to 10 custom keys, string values of at most 128 characters) is untrusted data: stored and echoed, never used for ownership, permissions or routing.
 - Owner CSV export of DIDs prefixes cells that start with `=`, `+`, `-` or `@`.
 - Every write of the integration is audited with the actor type (`application`, `owner` or `system`); step-up is required for entitlements, workstation create, reactivate and decommission, DID assign, release, transfer, replace, force-available and retire, provider status, sharing, documentation access, and application security changes.
+- Webhooks registered by an application are re-checked for the life of the endpoint: when the owner removes the host or switches self-service off, the `webhooks.policy` scheduler job disables them within a minute, and `test` and `redeliver` answer `403 webhook_host_not_allowed`. `POST sync/resync` needs `workstations:manage`.
 - No secret is in the code, the logs, the generated documentation or the package.
 
 ### 17.10 Residual risks and limits
 
 - The documentation portal mode is global, not per application.
+- The Live Calls and WhatsApp SIP pages of the Bizenly panel list only the application's own data, but their control actions still call the owner-wide routes (`/admin/v1/calls/:id/*`, `/meta/connections/:id`), which check no application. This is acceptable only because the panel is owner-only; the WhatsApp page also still receives the server-wide Meta overview in the browser.
+- Policy refusals in DID health are recognised from stored end reasons and hangup texts; a new unlisted refusal text would still be counted as an operator failure.
 - The cross-workstation pool check of channels is exact within the one API process (single-server design); each workstation's own limit is guarded in the database.
 - API log rows can be dropped under database failure; the audit log is the record of writes.
 - DID health recovery after a successful call can take up to 5 minutes (the evaluation tick).
-- A DID replacement that fails after the assignment leaves the new DID assigned (no automatic rollback).
+- A DID replacement whose routing copy fails definitively gives the unused new number back, but only while it is still that workstation's and carries no call (no dedicated test). Once the routing was copied the workstation runs on the new number, so a later failure (the old number could not be released) never takes it away: the operation fails with both numbers assigned and a person decides. An infrastructure error leaves the operation `waiting` for the scheduler to retry.
 - Nothing in this section has been exercised against a real Bizenly deployment; run the security specs of [TESTING.md](TESTING.md) and the live checks before relying on it.

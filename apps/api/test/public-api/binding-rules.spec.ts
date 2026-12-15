@@ -36,7 +36,7 @@ describe('token binding rule table', () => {
       const bodyFields = r.body && 'shape' in (r.body as object) ? Object.keys((r.body as unknown as { shape: Record<string, unknown> }).shape) : [];
       if (hasIdParam) {
         // a path id must be looked up (params) unless the whole route is application wide or provisioning
-        const covered = !!rule.params || rule.unbound === 'allow';
+        const covered = !!rule.params || rule.unbound === 'allow' || rule.handlerFilter === true; // handlerFilter: the handler resolves the resource with the binding scope (recordings: the service loads the call by app and binding)
         expect([r.operationId, covered]).toEqual([r.operationId, true]);
       }
       for (const f of bodyFields) {

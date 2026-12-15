@@ -95,7 +95,10 @@ interface Transfer {
  */
 export interface CallCapacityGate {
   admit(input: { sessionId: string; appId: string | null; tenantId: string | null; did: string | null; direction: 'inbound' | 'outbound' | 'internal' }): Promise<{ ok: true } | { ok: false; limit: string; reason: string }>;
+  /** Frees the call's channel and the AI / translation slots held for it (idempotent). */
   release(sessionId: string): Promise<void>;
+  /** The workstation's AI session slot of an inbound call routed to an AI agent, taken before the call is answered. */
+  admitAi?(input: { id: string; kind: 'ai' | 'translation'; appId: string | null; tenantId: string | null }): Promise<{ ok: true } | { ok: false; limit: string; reason: string }>;
 }
 
 /** D9: DIDs in these allocation states present no caller ID (documents without the field are not matched by $nin). */
@@ -997,10 +1000,12 @@ export class CallRuntime extends EventEmitter {
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
+      await this.capacityDrop(sid, false);
       if (isDuplicateKey(err)) return;
       throw err;
     }
     this.fraud?.release?.(sid); // the spend estimate and nothing else of an admitted but then refused call
+    await this.capacityDrop(sid, true); // D7: an API call took its channel when the request was accepted
     await this.logEvent(doc, 'refused', ch.id, { reason, why: why ?? null });
     if (!this.sessions.has(sid)) this.seqs.delete(sid); // a refused call never reaches finalize
     if (direction === 'outbound') {
@@ -1018,15 +1023,49 @@ export class CallRuntime extends EventEmitter {
     await this.voice?.onCallEnded(sid, reason).catch(() => undefined);
   }
 
-  /** D7: the workstation's channel admission for a stamped session; the refusal reason, or null. A gate failure never blocks a call. */
-  private async capacityAdmit(doc: CallSessionDoc): Promise<string | null> {
+  /**
+   * D7: the workstation's channel admission for a stamped session; the refusal reason, or null. A gate failure never
+   * blocks a call. `did`: the number the call is counted against for the per-DID limit: the called DID of an inbound
+   * call, the caller-ID DID of an outbound call (the same rule as an API call request, which admits its caller ID).
+   */
+  private async capacityAdmit(doc: CallSessionDoc, did: string | null = doc.did): Promise<string | null> {
     if (!this.capacity || !doc.app_id || !doc.tenant_id) return null;
     try {
-      const r = await this.capacity.admit({ sessionId: doc._id, appId: doc.app_id, tenantId: doc.tenant_id, did: doc.did, direction: doc.direction });
+      const r = await this.capacity.admit({ sessionId: doc._id, appId: doc.app_id, tenantId: doc.tenant_id, did, direction: doc.direction });
       return r.ok ? null : r.reason;
     } catch (err) {
       this.o.log('warn', `capacity admission of ${doc._id} failed, call admitted: ${err instanceof Error ? err.message : String(err)}`);
       return null;
+    }
+  }
+
+  /**
+   * D7: an inbound call routed to an AI agent takes the workstation's AI session slot before it is answered (the AI mode's
+   * own admission later finds it held). Refusal reason, or null. Same failure policy as capacityAdmit (never blocks).
+   */
+  private async capacityAdmitAi(doc: CallSessionDoc): Promise<string | null> {
+    if (!this.capacity?.admitAi || !doc.app_id || !doc.tenant_id) return null;
+    try {
+      const r = await this.capacity.admitAi({ id: doc._id, kind: 'ai', appId: doc.app_id, tenantId: doc.tenant_id });
+      return r.ok ? null : r.reason;
+    } catch (err) {
+      this.o.log('warn', `AI session admission of ${doc._id} failed, call admitted: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /**
+   * D7: gives back what the gate holds for a call that will not run: `ended` = a failed session with this id was just
+   * written (nothing else can own the id); otherwise the insert failed, and the reservation is freed only when no session
+   * carries the id (a restart replaying the channel of a live call must not free that call's channel).
+   */
+  private async capacityDrop(sid: string, ended: boolean): Promise<void> {
+    if (!this.capacity) return;
+    try {
+      if (!ended && (await this.sessionsCol().findOne({ _id: sid }, { projection: { _id: 1 } }))) return;
+      await this.capacity.release(sid);
+    } catch (err) {
+      this.o.log('warn', `capacity release of ${sid}: ${err instanceof Error ? err.message : String(err)}`); // the reconciler frees it
     }
   }
 
@@ -1047,10 +1086,12 @@ export class CallRuntime extends EventEmitter {
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
+      await this.capacityDrop(doc._id, false);
       if (isDuplicateKey(err)) return;
       throw err;
     }
     this.fraud?.release?.(doc._id);
+    await this.capacityDrop(doc._id, true); // e.g. the call's channel when only its AI session slot was refused
     await this.logEvent(doc, 'refused', doc.a_channel_id, { reason: 'busy', why });
     if (!this.sessions.has(doc._id)) this.seqs.delete(doc._id);
     await (ari ?? this.ariClient)?.hangup(doc.a_channel_id, 17).catch(() => undefined);
@@ -1551,6 +1592,7 @@ export class CallRuntime extends EventEmitter {
         timeout: 60,
         variables: { 'CALLERID(num)': callerWanted, 'CALLERID(name)': '' },
         parties: { callerUsername: m[1]!, calleeUsername: null },
+        capacityDid: did._id, // D7: the per-DID limit counts the caller ID, as for an API call request
       });
     } finally {
       this.reserved.delete(sid);
@@ -1562,15 +1604,16 @@ export class CallRuntime extends EventEmitter {
   private async begin(
     doc: CallSessionDoc,
     ari: AriClient,
-    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined; parties?: { callerUsername: string | null; calleeUsername: string | null }; stamped?: boolean },
+    c: { channelEndpoint: string; calleeEndpoint: string | null; calleeTrunk: string | null; calleeNumber: string; timeout: number; variables: Record<string, string> | undefined; parties?: { callerUsername: string | null; calleeUsername: string | null }; stamped?: boolean; /** D7: the DID the call is counted against (outbound: the caller ID); default doc.did. */ capacityDid?: string | null },
   ): Promise<void> {
     doc.state = 'routing';
     if (!c.stamped) await this.stamp(doc, c.parties ?? { callerUsername: null, calleeUsername: c.calleeEndpoint });
-    const overCapacity = await this.capacityAdmit(doc); // D7
+    const overCapacity = await this.capacityAdmit(doc, c.capacityDid !== undefined ? c.capacityDid : doc.did); // D7
     if (overCapacity) return this.capacityRefusal(doc, ari, overCapacity);
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
+      await this.capacityDrop(doc._id, false); // D7: the reservation just taken (none when the session exists)
       if (isDuplicateKey(err)) return; // a restart replayed this channel: the earlier session owns it
       throw err;
     }
@@ -1613,6 +1656,7 @@ export class CallRuntime extends EventEmitter {
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
+      await this.capacityDrop(doc._id, false); // D7
       if (isDuplicateKey(err)) return; // a restart replayed this channel: the earlier session owns it
       throw err;
     }
@@ -3099,9 +3143,14 @@ export class CallRuntime extends EventEmitter {
     await this.stamp(doc, parties);
     const overCapacity = await this.capacityAdmit(doc); // D7
     if (overCapacity) return this.capacityRefusal(doc, ari, overCapacity);
+    // D7: a call for an AI agent takes the workstation's AI session slot BEFORE it is answered: over the limit it ends busy
+    // instead of being answered and cut off (capacityRefusal also gives the channel back).
+    const overAi = decision.kind === 'ai_agent' ? await this.capacityAdmitAi(doc) : null;
+    if (overAi) return this.capacityRefusal(doc, ari, overAi);
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
+      await this.capacityDrop(doc._id, false); // D7
       if (isDuplicateKey(err)) return;
       throw err;
     }
@@ -3159,7 +3208,7 @@ export class CallRuntime extends EventEmitter {
   }
 
   /** The same checks as startOutboundCall, run before any channel exists. Returns what the originate needs. */
-  private async outboundChecks(ep: EndpointDoc, destination: string, settings: Awaited<ReturnType<CallRuntime['settings']>>, sid: string): Promise<{ trunk: TrunkDoc; callerWanted: string; dialNumber: string }> {
+  private async outboundChecks(ep: EndpointDoc, destination: string, settings: Awaited<ReturnType<CallRuntime['settings']>>, sid: string): Promise<{ trunk: TrunkDoc; callerWanted: string; dialNumber: string; didId: string }> {
     if (settings.outboundBlocked) throw new CallError('outbound_blocked', 'outbound calling is blocked');
     if (!ep.enabled) throw new CallError('validation_failed', 'the endpoint is disabled');
     if (!ep.outbound_trunk_id || !ep.outbound_did) throw new CallError('validation_failed', 'the endpoint may not use a trunk');
@@ -3208,7 +3257,7 @@ export class CallRuntime extends EventEmitter {
     this.cps.set(trunk.name, list);
     this.reserved.set(sid, trunk.name);
     this.reservedMeta.set(sid, { endpoint: ep.username, appId: ep.app_id ?? null });
-    return { trunk, callerWanted, dialNumber };
+    return { trunk, callerWanted, dialNumber, didId: did._id };
   }
 
   /**
@@ -3227,6 +3276,7 @@ export class CallRuntime extends EventEmitter {
       let ep: EndpointDoc | null;
       let channelEndpoint: string;
       let doc: CallSessionDoc;
+      let capacityDid: string | null = null; // D7: an outbound call counts against its caller-ID DID
       const synth: AriChannel = { id: channelId, name: '', state: 'Down', caller: { number: '' } };
       if (spec.target.kind === 'endpoint') {
         ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: spec.target.endpointId });
@@ -3247,6 +3297,7 @@ export class CallRuntime extends EventEmitter {
         ep = await this.store.col<EndpointDoc>('sip_endpoints').findOne({ _id: spec.target.viaEndpointId });
         if (!ep) throw new CallError('not_found', 'endpoint not found');
         const o = await this.outboundChecks(ep, spec.target.destination, settings, sid);
+        capacityDid = o.didId;
         channelEndpoint = `PJSIP/${o.dialNumber}@trunk-${o.trunk.name}`;
         doc = this.baseDoc(sid, synth, 'outbound', { to: spec.target.destination.slice(0, 32), trunk_name: o.trunk.name, endpoint_usernames: [ep.username], caller_id_presented: o.callerWanted });
         doc.legs = [this.mkLeg(channelId, 'callee', 'trunk', { trunk: o.trunk.name, number: spec.target.destination }, 'dialing')];
@@ -3258,11 +3309,12 @@ export class CallRuntime extends EventEmitter {
       doc.mode = spec.controller.kind === 'ivr' ? 'ivr' : 'human';
       if (spec.metadata) doc.app_metadata = spec.metadata;
       await this.stamp(doc, { callerUsername: spec.target.kind === 'external' ? ep.username : null, calleeUsername: spec.target.kind === 'endpoint' ? ep.username : null });
-      const overCapacity = await this.capacityAdmit(doc); // D7
+      const overCapacity = await this.capacityAdmit(doc, capacityDid); // D7
       if (overCapacity) throw this.releasedBy(sid, new CallError('conflict', overCapacity));
       try {
         await this.sessionsCol().insertOne(doc);
       } catch (err) {
+        await this.capacityDrop(sid, false); // D7: freed only when no call carries this id
         if (isDuplicateKey(err)) throw new CallError('conflict', 'a call with this id already exists');
         throw err;
       }

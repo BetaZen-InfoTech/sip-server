@@ -178,6 +178,21 @@ describe('usage (spec 32)', () => {
     await expect(resources().usage(w.scope, w.ws1, { from: '2026-12-15', to: '2026-12-01' })).rejects.toMatchObject({ status: 422 });
   });
 
+  it('channel days follow the allocation history: released and resized allocations are charged for the days they were held', async () => {
+    const w = await world();
+    const hist = (tenant: string, channels: number, from: string, to: string | null) =>
+      db().col('channel_allocation_history').insertOne({ _id: randomUUID(), app_id: w.app._id, tenant_id: tenant, workstation_id: null, agency_id: null, channels, started_at: new Date(from), ended_at: to ? new Date(to) : null } as never);
+    await hist(w.t2, 10, '2026-10-20T08:00:00Z', '2026-12-01T09:30:00Z'); // released on 1 December: November is fully charged
+    await hist(w.t1, 2, '2026-10-01T00:00:00Z', '2026-11-30T10:00:00Z');
+    await hist(w.t1, 20, '2026-11-30T10:00:00Z', null); // resized on the last day of November
+    await db().col('channel_allocations').insertOne({ _id: w.t1, app_id: w.app._id, tenant_id: w.t1, channels: 20, burst: 0, in_use: 0, version: 2 } as never, bypass);
+    const r = await resources().usageReport(w.scope, { period: '2026-11', groupBy: 'workstation' });
+    expect(r.rows.find((x) => x.workstationId === w.ws2)!.usage.channels).toEqual({ allocated: 10, channelDays: 300, basis: 'allocation_history' });
+    expect(r.rows.find((x) => x.workstationId === w.ws1)!.usage.channels.channelDays).toBe(2 * 29 + 20);
+    const dec = await resources().usageReport(w.scope, { period: '2026-12', groupBy: 'workstation' });
+    expect(dec.rows.find((x) => x.workstationId === w.ws2)?.usage.channels.channelDays ?? 0).toBe(0);
+  });
+
   it('report: per workstation / agency / application with operators, DID days, WhatsApp, AI, recordings', async () => {
     const w = await world();
     const tn = await trunkName();
@@ -208,7 +223,7 @@ describe('usage (spec 32)', () => {
     expect(u1.whatsappCalling).toEqual({ calls: 1, talkSeconds: 100 });
     expect(u1.ai).toMatchObject({ sessions: 1, audioInMs: 5000, inputTokens: 40 });
     expect(u1.recording).toMatchObject({ recordings: 1, newBytes: 4000, storedBytes: 4000 });
-    expect(u1.channels).toEqual({ allocated: 3, channelDays: 45, basis: 'current_allocation' });
+    expect(u1.channels).toEqual({ allocated: 3, channelDays: 45, basis: 'allocation_history' });
     const u2 = byWs.rows.find((x) => x.workstationId === w.ws2)!.usage;
     expect(u2.conference).toEqual({ calls: 1, talkSeconds: 60 });
     expect(u2.translation).toMatchObject({ sessions: 1, translateChars: 70 });

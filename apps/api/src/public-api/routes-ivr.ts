@@ -41,6 +41,21 @@ const SetRoute = z
   .object({ did: z.string().regex(/^\+[1-9][0-9]{6,14}$/), target: z.discriminatedUnion('kind', [z.object({ kind: z.literal('ivr'), flowId: uuid }).strict(), z.object({ kind: z.literal('ai_agent'), agentId: uuid }).strict()]) })
   .strict();
 
+const PromptView = z
+  .object({ id: uuid, ownerKind: z.enum(['ivr_flow', 'ai_agent']), ownerId: uuid, key: z.string(), lang: z.string(), text: z.string().nullable(), source: z.enum(['upload', 'tts']).nullable(), hasAudio: z.boolean(), durationMs: z.number().int().nullable(), updatedAt: stamp })
+  .meta({ id: 'IvrPrompt', description: 'A spoken prompt of one of the application\'s IVR flows (text and/or audio). The audio hash and provider settings are not exposed.' });
+const IvrRunModel = z
+  .object({ sessionId: uuid, flowId: uuid, flowName: z.string(), version: z.number().int(), startedAt: stamp, endedAt: stamp.nullable(), outcome: z.string().nullable(), lang: z.string(), steps: z.number().int(), path: z.array(z.object({ node: z.string(), type: z.string(), at: stamp })), error: z.string().nullable() })
+  .meta({ id: 'IvrRun', description: 'One execution of a flow (the call\'s session id).' });
+const IvrCallbackModel = z
+  .object({ id: uuid, sessionId: uuid, flowId: uuid, node: z.string(), number: z.string(), did: z.string().nullable(), state: z.enum(['pending', 'done', 'cancelled']), dueAt: stamp, createdAt: stamp })
+  .meta({ id: 'IvrCallback', description: 'A call-back request stored by a callback node of the application\'s flow.' });
+const Validate = z.object({ graph: z.unknown().optional() }).strict();
+const Synth = z.object({ providerId: z.string().min(1).max(64), voice: z.string().max(64).optional(), model: z.string().max(64).optional() }).strict();
+const RunsQ = z.object({ flowId: uuid.optional(), outcome: z.string().max(20).optional(), cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
+const CallbacksQ = z.object({ flowId: uuid.optional(), state: z.enum(['pending', 'done', 'cancelled']).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) });
+const RunParam = z.object({ sessionId: uuid });
+
 const COMMON = ['invalid_token', 'insufficient_scope', 'rate_limited'];
 const e = (...extra: string[]) => [...COMMON, ...extra] as unknown as RouteSpec['errors'];
 const scope = (s: string) => s as Scope;
@@ -72,6 +87,54 @@ export const IVR_ROUTES: readonly RouteSpec[] = [
   {
     operationId: 'rollbackIvrFlow', method: 'post', path: 'ivr/flows/:id/rollback', scope: scope('ivr:manage'), summary: 'Make an earlier version the published one', tag: 'IVR', params: Id, body: Rollback,
     response: { status: 200, schema: IvrFlowModel }, errors: e('validation_failed', 'not_found'), idempotent: true,
+  },
+  {
+    operationId: 'archiveIvrFlow', method: 'post', path: 'ivr/flows/:id/archive', scope: scope('ivr:manage'), summary: 'Deactivate (archive) an IVR flow', tag: 'IVR', params: Id,
+    description: 'An archived flow no longer answers calls; numbers routed to it stop routing to it. Nothing is deleted: unarchive restores it.',
+    response: { status: 200, schema: IvrFlowModel }, errors: e('not_found'), idempotent: true,
+  },
+  {
+    operationId: 'unarchiveIvrFlow', method: 'post', path: 'ivr/flows/:id/unarchive', scope: scope('ivr:manage'), summary: 'Reactivate an archived IVR flow', tag: 'IVR', params: Id,
+    response: { status: 200, schema: IvrFlowModel }, errors: e('not_found'), idempotent: true,
+  },
+  {
+    operationId: 'validateIvrFlow', method: 'post', path: 'ivr/flows/:id/validate', scope: scope('ivr:manage'), summary: 'Validate the draft (or a graph you send) without saving', tag: 'IVR', params: Id, body: Validate,
+    response: { status: 200, schema: z.object({ issues: z.array(IvrIssueModel) }) }, errors: e('validation_failed', 'not_found'), idempotent: false,
+  },
+  {
+    operationId: 'listIvrFlowVersions', method: 'get', path: 'ivr/flows/:id/versions', scope: scope('ivr:manage'), summary: 'Published versions of an IVR flow', tag: 'IVR', params: Id,
+    response: { status: 200, schema: z.object({ items: z.array(IvrVersionModel) }) }, errors: e('not_found'), idempotent: false,
+  },
+  {
+    operationId: 'listIvrPrompts', method: 'get', path: 'ivr/flows/:id/prompts', scope: scope('ivr:manage'), summary: 'Prompts (text and audio) of an IVR flow', tag: 'IVR', params: Id,
+    response: { status: 200, schema: z.object({ items: z.array(PromptView) }) }, errors: e('not_found'), idempotent: false,
+  },
+  {
+    operationId: 'uploadIvrPromptAudio', method: 'post', path: 'ivr/prompts/:id/audio', scope: scope('ivr:manage'), summary: 'Upload the audio of a prompt (greeting or multilingual prompt)', tag: 'IVR', params: Id,
+    description: 'The request body is the raw audio, Content-Type `audio/wav` (at most 6 MB; converted to 16 kHz mono). It replaces the audio of that prompt (key and language). There is no JSON body.',
+    response: { status: 200, schema: PromptView }, errors: e('validation_failed', 'not_found'), idempotent: false,
+  },
+  {
+    operationId: 'synthesizeIvrPrompt', method: 'post', path: 'ivr/prompts/:id/synthesize', scope: scope('ivr:manage'), summary: 'Synthesize the audio of a prompt from its text', tag: 'IVR', params: Id, body: Synth,
+    description: 'Needs a text-to-speech provider that is allowed for the application and has a key; otherwise 409 `provider_key_missing`.',
+    response: { status: 200, schema: PromptView }, errors: e('validation_failed', 'not_found', 'provider_key_missing', 'provider_not_allowed', 'ai_disabled'), idempotent: false,
+  },
+  {
+    operationId: 'getIvrPromptAudio', method: 'get', path: 'ivr/prompts/:id/audio', scope: scope('ivr:manage'), summary: 'Download the audio of a prompt', tag: 'IVR', params: Id,
+    description: 'Answers `audio/wav` (16 kHz mono), not JSON.',
+    response: { status: 200, schema: z.string().describe('audio/wav bytes'), contentType: 'audio/wav' }, errors: e('not_found'), idempotent: false,
+  },
+  {
+    operationId: 'listIvrRuns', method: 'get', path: 'ivr/runs', scope: scope('ivr:manage'), summary: 'Executions (logs) of the application\'s IVR flows', tag: 'IVR', query: RunsQ,
+    response: { status: 200, schema: z.object({ items: z.array(IvrRunModel), nextCursor: z.string().nullable() }) }, errors: e('validation_failed'), idempotent: false,
+  },
+  {
+    operationId: 'getIvrRun', method: 'get', path: 'ivr/runs/:sessionId', scope: scope('ivr:manage'), summary: 'One execution of an IVR flow with its path', tag: 'IVR', params: RunParam,
+    response: { status: 200, schema: IvrRunModel }, errors: e('not_found'), idempotent: false,
+  },
+  {
+    operationId: 'listIvrCallbacks', method: 'get', path: 'ivr/callbacks', scope: scope('ivr:manage'), summary: 'Call-back requests collected by the application\'s IVR flows', tag: 'IVR', query: CallbacksQ,
+    response: { status: 200, schema: z.object({ items: z.array(IvrCallbackModel) }) }, errors: e('validation_failed'), idempotent: false,
   },
   {
     operationId: 'listDidRoutes', method: 'get', path: 'did-routes', scope: scope('numbers:read'), summary: 'The routing of the application\'s numbers', tag: 'Numbers',

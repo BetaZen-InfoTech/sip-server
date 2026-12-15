@@ -60,6 +60,7 @@ jobs:
         working-directory: apps/api
         env:
           NODE_OPTIONS: --experimental-vm-modules
+          BZ_REQUIRE_OPENSSL: '1'
         run: npx jest --maxWorkers=3 --ci --shard=${{ matrix.shard }}/4 --json --outputFile="$RUNNER_TEMP/jest.json"
       - name: Report
         if: ${{ !cancelled() }}

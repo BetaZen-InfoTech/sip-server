@@ -44,7 +44,7 @@ describe('authentication, scopes, application kind', () => {
     const id = '11111111-1111-4111-8111-111111111111';
     const mk = (n: string) => e.h.mkApp(`NoScope ${n}`, { kind: 'bizenly', mapping: { bizenlyApplicationId: `b-${n}`, agencies: [{ agencyId: 'ag-X', workstationIds: ['wsX'] }] }, scopes: ['calls:read'] });
     const noScope = await mk('dids');
-    const reads = ['dids', 'dids/available', 'dids/invalid', `dids/${id}`, `dids/${id}/history`, `dids/${id}/replacement-candidates`];
+    const reads = ['dids', 'dids/available', 'dids/invalid', `dids/${id}`, `dids/${id}/history`, `dids/${id}/usage`, `dids/${id}/replacement-candidates`];
     for (const p of reads) expect([p, (await noScope.get(`${BZ}/${p}`)).status]).toEqual([p, 403]);
     const writes = ['dids/reserve', 'dids/assign', 'dids/bulk-assign', `dids/${id}/release`, `dids/${id}/transfer`, `dids/${id}/replace`, `dids/${id}/verify`, `dids/reservations/${id}/cancel`];
     for (const p of writes) {
@@ -86,6 +86,9 @@ describe('reserve, assign, read, verify, release over HTTP', () => {
     schemaOf('bzGetDid').parse(one.body);
     expect(JSON.stringify(one.body)).not.toContain(e.jio);
     schemaOf('bzGetDidHistory').parse((await A.t.get(`${BZ}/dids/${id}/history`).expect(200)).body);
+    const usage = await A.t.get(`${BZ}/dids/${id}/usage`).expect(200);
+    schemaOf('bzGetDidUsage').parse(usage.body);
+    expect(usage.body).toMatchObject({ didId: id, calls: { inbound: 0, outbound: 0 } });
     schemaOf('bzListInvalidDids').parse((await A.t.get(`${BZ}/dids/invalid`).expect(200)).body);
     const ws = await A.t.get(`${BZ}/workstations/w1/dids`).expect(200);
     expect(ws.body.items.map((x: any) => x.id)).toEqual([id]);
@@ -158,7 +161,7 @@ describe('isolation between applications', () => {
   it('another application gets 404 for every DID route on a DID it does not hold, and never sees it in its lists', async () => {
     const id = await assigned(A, 'w1', '+911140002001');
     await assigned(B, 'b1', '+911140002002');
-    for (const p of [`dids/${id}`, `dids/${id}/history`, `dids/${id}/replacement-candidates`]) {
+    for (const p of [`dids/${id}`, `dids/${id}/history`, `dids/${id}/usage`, `dids/${id}/replacement-candidates`]) {
       const r = await B.t.get(`${BZ}/${p}`);
       expect([p, r.status, code(r)]).toEqual([p, 404, 'not_found']);
     }

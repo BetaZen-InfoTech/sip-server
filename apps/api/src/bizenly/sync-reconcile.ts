@@ -3,8 +3,9 @@ import type { ApplicationDoc, RequestMeta } from '../apps/application.service';
 import type { DidAllocationDoc, TenantDoc } from '../apps/tenancy.service';
 import { bizenlyWorkstations } from '../apps/bizenly';
 import { ApiError } from '../http/http-support';
+import type { Tx } from '../database/mongo';
 import type { BizenlyDeps } from './deps';
-import { committedOf } from './capacity-model';
+import { allocationCounters, committedOf, type CounterFields } from './capacity-model';
 import {
   nextVersion,
   tenantStatusOf,
@@ -12,6 +13,7 @@ import {
   type BzDidDoc,
   type ChannelAllocationDoc,
   type ChannelReservationDoc,
+  type ChannelReservationKind,
   type DidAssignmentHistoryDoc,
   type DidReleaseJobDoc,
   type ExternalWorkstationDoc,
@@ -165,7 +167,26 @@ export class Reconciler {
     }
     const hist = await this.d.store.col<DidAssignmentHistoryDoc>('did_assignment_history').find({ app_id: app._id, ended_at: null }).limit(10_000).toArray();
     const held = new Set(ids);
-    for (const h of hist) if (!held.has(h.did)) report('assignment_history_open_without_allocation', `assignment history of ${h.did} is open but the DID is not allocated to this application`);
+    for (const h of hist) {
+      if (held.has(h.did)) continue;
+      // The allocation is gone but the period is still open (a release by an older release racing the 0018 backfill, or a crash): re-check
+      // inside a transaction, then close the period and free a number that is still marked assigned. Never touches a live allocation.
+      const closed = await this.closeStaleHistory(h, actor).catch(() => false);
+      if (closed) fix('assignment_history_closed');
+      else report('assignment_history_open_without_allocation', `assignment history of ${h.did} is open but the DID is not allocated to this application`);
+    }
+  }
+
+  private async closeStaleHistory(h: DidAssignmentHistoryDoc, actor: Actor): Promise<boolean> {
+    const now = this.d.now();
+    return this.d.store.transaction(async (tx) => {
+      if (await this.d.store.col<DidAllocationDoc>('did_allocations').findOne({ _id: h.did }, { session: tx })) return false;
+      const r = await this.d.store.col<DidAssignmentHistoryDoc>('did_assignment_history').updateOne({ _id: h._id, ended_at: null } as never, { $set: { ended_at: now, ended_by: { type: actor.type, id: actor.id }, end_reason: 'released' } } as never, { session: tx });
+      if (r.modifiedCount !== 1) return false;
+      await this.d.store.col<BzDidDoc>('did_numbers').updateOne({ _id: h.did, allocation_status: 'assigned' } as never, { $set: { allocation_status: 'available', reservation_id: null, updated_at: now } }, { session: tx });
+      await this.d.audit.append({ actorType: actor.type, actorId: actor.id, action: 'bizenly.sync.history_closed', targetType: 'did', targetId: h.did, result: 'success', details: { historyId: h._id } }, tx);
+      return true;
+    });
   }
 
   private async repairDid(appId: string, n: BzDidDoc, observed: string | undefined, target: 'assigned' | 'release_pending', actor: Actor, meta: RequestMeta): Promise<boolean> {
@@ -229,26 +250,38 @@ export class Reconciler {
       }
     }
 
-    // in_use counters vs the open reservations (the gate's own repair uses the same rule; a CAS on the observed counter keeps this safe)
-    const res = await this.d.store.col<ChannelReservationDoc>('channel_reservations').find({ app_id: app._id }).limit(50_000).toArray();
-    const by = new Map<string, { call: number; ai: number; translation: number }>();
-    for (const r of res) {
-      const e = by.get(r.tenant_id) ?? { call: 0, ai: 0, translation: 0 };
-      if (r.kind === 'call') e.call++;
-      else if (r.kind === 'ai') e.ai++;
-      else if (r.kind === 'translation') e.translation++;
-      by.set(r.tenant_id, e);
-    }
+    // in_use counters vs the open reservations (the gate's own repair uses the same rule). The scan only finds candidates;
+    // the repair re-reads the allocation and counts the tenant's reservations in ONE snapshot transaction and sets every
+    // counter field together (an admission or release committing meanwhile writes the allocation, so one of the two retries).
+    const resvCol = this.d.store.col<ChannelReservationDoc>('channel_reservations');
+    const countsOf = async (tenantId: string | null, tx?: Tx): Promise<Map<string, CounterFields>> => {
+      const rows = await resvCol
+        .aggregate<{ _id: { t: string; k: ChannelReservationKind; d: string | null }; n: number }>(
+          [{ $match: tenantId ? { app_id: app._id, tenant_id: tenantId } : { app_id: app._id } }, { $group: { _id: { t: '$tenant_id', k: '$kind', d: '$direction' }, n: { $sum: 1 } } }],
+          tx ? { session: tx } : {},
+        )
+        .toArray();
+      const by = new Map<string, { kind: ChannelReservationKind; direction: string | null; n: number }[]>();
+      for (const r of rows) by.set(r._id.t, [...(by.get(r._id.t) ?? []), { kind: r._id.k, direction: r._id.d ?? null, n: r.n }]);
+      return new Map([...by].map(([t, list]) => [t, allocationCounters(list)]));
+    };
+    const same = (a: Partial<CounterFields>, b: CounterFields) => (Object.keys(b) as (keyof CounterFields)[]).every((k) => (a[k] ?? 0) === b[k]);
+    const scan = await countsOf(null);
     for (const a of allocs) {
-      const want = by.get(a.tenant_id) ?? { call: 0, ai: 0, translation: 0 };
-      if ((a.in_use ?? 0) === want.call && (a.ai_in_use ?? 0) === want.ai && (a.translation_in_use ?? 0) === want.translation) continue;
-      const seen = (v: number | undefined) => (v === undefined ? { $exists: false } : v);
-      const r = await allocCol.updateOne(
-        { _id: a._id, in_use: seen(a.in_use), ai_in_use: seen(a.ai_in_use), translation_in_use: seen(a.translation_in_use) } as never,
-        { $set: { in_use: want.call, ai_in_use: want.ai, translation_in_use: want.translation } },
-      );
-      if (r.modifiedCount === 1) fix('channel_in_use');
-      else report('channel_in_use_changing', `in-use counter of tenant ${a.tenant_id} was changing during reconciliation; it is checked again next run`);
+      if (same(a, scan.get(a.tenant_id) ?? allocationCounters([]))) continue;
+      try {
+        const changed = await this.d.store.transaction(async (tx) => {
+          const cur = await allocCol.findOne({ _id: a._id, app_id: app._id }, { session: tx });
+          if (!cur) return false;
+          const want = (await countsOf(cur.tenant_id, tx)).get(cur.tenant_id) ?? allocationCounters([]);
+          if (same(cur, want)) return false;
+          await allocCol.updateOne({ _id: cur._id, app_id: app._id }, { $set: want }, { session: tx });
+          return true;
+        });
+        if (changed) fix('channel_in_use');
+      } catch (e) {
+        report('channel_in_use_changing', `in-use counters of tenant ${a.tenant_id} were changing during reconciliation; they are checked again next run (${String(e).slice(0, 80)})`);
+      }
     }
   }
 }

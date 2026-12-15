@@ -1,7 +1,7 @@
 import { PH, table, type Gen } from './gen';
 
 const WS_OPS = ['bzCreateWorkstation', 'bzListWorkstations', 'bzGetWorkstation', 'bzUpdateWorkstation', 'bzSuspendWorkstation', 'bzReactivateWorkstation', 'bzArchiveWorkstation', 'bzDecommissionWorkstation', 'bzGetWorkstationResources', 'bzGetWorkstationUsage', 'bzListWorkstationDids', 'bzGetWorkstationChannels'];
-const DID_OPS = ['bzListDids', 'bzListAvailableDids', 'bzListInvalidDids', 'bzGetDid', 'bzGetDidHistory', 'bzGetDidReplacementCandidates', 'bzReserveDid', 'bzCancelDidReservation', 'bzAssignDid', 'bzBulkAssignDids', 'bzReleaseDid', 'bzTransferDid', 'bzReplaceDid', 'bzVerifyDid'];
+const DID_OPS = ['bzListDids', 'bzListAvailableDids', 'bzListInvalidDids', 'bzGetDid', 'bzGetDidHistory', 'bzGetDidUsage', 'bzGetDidReplacementCandidates', 'bzReserveDid', 'bzCancelDidReservation', 'bzAssignDid', 'bzBulkAssignDids', 'bzReleaseDid', 'bzTransferDid', 'bzReplaceDid', 'bzVerifyDid'];
 const CH_OPS = ['bzSetWorkstationChannels', 'bzAllocateChannels', 'bzReleaseChannels', 'bzChannelsUsage'];
 const SIP_OPS = ['bzCreateSipEndpoint', 'bzListSipEndpoints', 'bzRotateSipEndpoint', 'bzRevokeSipEndpoint'];
 const WA_OPS = ['bzProvisionWhatsappSip', 'bzListWhatsappSipAccounts', 'bzVerifyWhatsappSip', 'bzDisconnectWhatsappSip'];
@@ -172,6 +172,7 @@ ${g.routesTable(SIP_OPS)}
 Rules:
 
 - The SIP password appears once, in the create and rotate answers. It is not stored by idempotency; a replay shows it as null. Hand it to the device and discard it.
+- \`dtmfMode\` (optional on create, always present on the endpoint) sets how the endpoint sends and receives touch tones: \`rfc4733\` (default), \`inband\`, \`info\` or \`auto\`. A WebRTC endpoint is always \`rfc4733\`; another value together with \`webrtc: true\` is refused with \`validation_failed\`. A new mode reaches the phone after the owner applies the SIP configuration.
 - Revoking an endpoint stops registration and revokes its devices.
 - A suspended workstation's endpoints stop registering and come back on reactivation.
 - A token bound to a workstation can create endpoints only for that workstation.

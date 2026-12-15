@@ -130,10 +130,10 @@ export default function Usage({ appId }: SectionProps) {
           </select>
         </Field>
         <Field label="From">
-          <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} max={to} data-testid="usage-from" />
+          <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} data-testid="usage-from" />
         </Field>
         <Field label="To">
-          <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} min={from} data-testid="usage-to" />
+          <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} data-testid="usage-to" />
         </Field>
         <Field label="Billing month" hint="Month the billing rows cover.">
           <input className="input" type="month" value={period} onChange={(e) => setPeriod(e.target.value)} data-testid="usage-period" />

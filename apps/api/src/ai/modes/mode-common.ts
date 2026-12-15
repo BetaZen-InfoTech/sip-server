@@ -14,7 +14,7 @@ import type { AppAiPolicyService, AppAiPolicy } from '../policy.service';
 import type { ProviderService } from '../provider.service';
 import type { AiSettingsService } from '../settings.service';
 import type { TranscriptDoc, TranscriptService } from '../transcripts.service';
-import type { UsageService } from '../usage.service';
+import { estimateCost, toMinorUnits, type Rates, type UsageService } from '../usage.service';
 
 /** The parts of CallRuntime the modes use after a call handle is gone (keeps tests able to supply a small fake). */
 export interface RuntimeEvents {
@@ -29,18 +29,80 @@ export interface TrackRecorder {
 
 /** 0.9.0 (design D7): workstation AI / translation session limits (the Bizenly capacity gate). */
 export interface AiCapacityGate {
-  admitAi(input: { id: string; kind: 'ai' | 'translation'; appId: string | null; tenantId: string | null }): Promise<{ ok: true } | { ok: false; limit: string; reason: string }>;
-  releaseAi(id: string, kind: 'ai' | 'translation'): Promise<void>;
+  /** `token` identifies this admission: a later admission of the same call and kind takes the slot over. */
+  admitAi(input: { id: string; kind: 'ai' | 'translation'; appId: string | null; tenantId: string | null }): Promise<{ ok: true; reserved?: boolean; token?: string } | { ok: false; limit: string; reason: string }>;
+  /** With `token`: frees the slot only while that admission still holds it. */
+  releaseAi(id: string, kind: 'ai' | 'translation', token?: string): Promise<void>;
+  /** The workstation's monthly AI budget in minor units (channel_allocations.ai_budget_minor); null = none. */
+  aiBudgetMinor?(appId: string, tenantId: string): Promise<number | null>;
+}
+
+/** The budget period: the UTC calendar month (first day, YYYY-MM-DD). */
+const budgetPeriodStart = (now: Date): string => `${now.toISOString().slice(0, 7)}-01`;
+
+/** The tenant's AI spend this month in minor units per currency: usage per provider priced with the owner's provider rates. */
+export async function tenantAiSpendMinor(d: Pick<ModeDeps, 'store' | 'usage' | 'now'>, tenantId: string): Promise<Map<string, number>> {
+  const usage = await d.usage.tenantUsage(tenantId, budgetPeriodStart(d.now()));
+  const out = new Map<string, number>();
+  if (!usage.length) return out;
+  const provs = await aiCol<{ _id: string; rates?: Rates | null }>(d.store, 'ai_providers')
+    .find({ _id: { $in: usage.map((u) => u.providerId) } }, { projection: { rates: 1 } })
+    .toArray();
+  const rates = new Map(provs.map((p) => [p._id, p.rates ?? null]));
+  for (const u of usage) {
+    const r = rates.get(u.providerId) ?? null;
+    const amount = estimateCost(u.counters, r);
+    if (amount && r) out.set(r.currency, (out.get(r.currency) ?? 0) + toMinorUnits(amount, r.currency));
+  }
+  return out;
+}
+
+/**
+ * Spec 13 "AI budget limits": the workstation's AI budget (`channel_allocations.ai_budget_minor`, set with the channel
+ * allocation) is a monthly cap (UTC calendar month) in minor units of the currency of the owner's provider rates. The spend
+ * is the tenant's AI usage this month (AI agents and translations, every provider) priced with each provider's
+ * owner-entered rates, the same estimate the AI usage report shows; usage of a provider without rates is not priced.
+ * Throws ai_budget_exceeded (429) when the spend has reached the budget (a budget of 0 allows no AI session). No gate,
+ * no allocation or a null budget: nothing to check. A failure to read is logged and admits (the session gate's policy).
+ */
+export async function assertWorkstationBudget(d: Pick<ModeDeps, 'capacityGate' | 'store' | 'usage' | 'now' | 'log'>, appId: string | null, tenantId: string | null): Promise<void> {
+  const gate = d.capacityGate;
+  if (!gate?.aiBudgetMinor || !appId || !tenantId) return;
+  let budget: number | null;
+  let spent: Map<string, number>;
+  try {
+    budget = await gate.aiBudgetMinor(appId, tenantId);
+    if (budget === null) return;
+    spent = await tenantAiSpendMinor(d, tenantId);
+  } catch (e) {
+    d.log('warn', `workstation AI budget check failed, session admitted: ${String(e).slice(0, 120)}`);
+    return;
+  }
+  if (budget <= 0) throw new AiError('ai_budget_exceeded', 'the workstation has no AI budget', { limit: 'ai_budget', budgetMinor: budget, spentMinor: 0, currency: null });
+  for (const [currency, minor] of spent) {
+    if (minor >= budget) throw new AiError('ai_budget_exceeded', `the workstation's AI budget for this month is used up (${minor} of ${budget} minor units, ${currency})`, { limit: 'ai_budget', budgetMinor: budget, spentMinor: minor, currency });
+  }
 }
 
 /**
  * D7: takes the workstation's AI / translation session slot (keyed by the call session) after the in-process reservation
- * `res`. Refused: `res` is released and ai_capacity (429) thrown. The returned reservation gives both back. Without a
- * gate, or for a call without an application tenant, `res` is returned unchanged; a gate failure never blocks a session.
+ * `res`. Refused: `res` is released and ai_capacity (429, details.limit = ai_sessions | translation_sessions) thrown. The
+ * returned reservation gives both back; the slot is released with this admission's token, so stopping a mode and starting
+ * it again on the same call can never free the new session's slot. Without a gate, or for a call without an application
+ * tenant, `res` is returned unchanged.
+ * Failure policy (deliberate, asserted by test/ai/modes-capacity.spec.ts): a gate that FAILS (database error) admits the
+ * session, the same rule as the call channel gate (CallRuntime.capacityAdmit): an outage of the limit store must not stop
+ * calls; the reconciler repairs the counters afterwards.
  */
 export async function admitWorkstationSession(d: ModeDeps, kind: 'ai' | 'translation', info: { sessionId: string; appId: string | null; tenantId: string | null }, res: { release(): void }): Promise<{ release(): void }> {
   const gate = d.capacityGate;
   if (!gate || !info.appId || !info.tenantId) return res;
+  try {
+    await assertWorkstationBudget(d, info.appId, info.tenantId); // spec 13: the workstation's monthly AI budget
+  } catch (e) {
+    res.release();
+    throw e;
+  }
   let r: Awaited<ReturnType<AiCapacityGate['admitAi']>>;
   try {
     r = await gate.admitAi({ id: info.sessionId, kind, appId: info.appId, tenantId: info.tenantId });
@@ -50,17 +112,43 @@ export async function admitWorkstationSession(d: ModeDeps, kind: 'ai' | 'transla
   }
   if (!r.ok) {
     res.release();
-    throw new AiError('ai_capacity', r.reason);
+    throw new AiError('ai_capacity', r.reason, { limit: r.limit });
   }
+  const token = r.token;
   let released = false;
   return {
     release: () => {
       res.release();
-      if (released) return;
+      if (released || !token) return; // no token: nothing was reserved (the workstation has no allocation)
       released = true;
-      void gate.releaseAi(info.sessionId, kind).catch((e) => d.log('warn', `workstation session release failed: ${String(e).slice(0, 120)}`));
+      void gate.releaseAi(info.sessionId, kind, token).catch((e) => d.log('warn', `workstation session release failed: ${String(e).slice(0, 120)}`));
     },
   };
+}
+
+/**
+ * D7: an outbound AI call takes the workstation's AI session slot BEFORE it is dialled (CallRequestService -> outbound
+ * hook), so a call over the limit is refused (ai_capacity, 429) instead of ringing the customer and hanging up once they
+ * answer. The AI mode's own admission at answer finds the slot held and takes it over. Returns the undo for a dial that
+ * fails; a call that ends unanswered frees the slot with its channel (CapacityGate.release). Same failure policy as
+ * admitWorkstationSession (a failing gate admits).
+ */
+export async function admitBeforeDial(d: Pick<ModeDeps, 'capacityGate' | 'log' | 'store' | 'usage' | 'now'>, info: { sessionId: string; appId: string | null; tenantId: string | null }): Promise<() => void> {
+  const gate = d.capacityGate;
+  const none = () => undefined;
+  if (!gate || !info.appId || !info.tenantId) return none;
+  await assertWorkstationBudget(d, info.appId, info.tenantId); // over the monthly AI budget: nothing is dialled
+  let r: Awaited<ReturnType<AiCapacityGate['admitAi']>>;
+  try {
+    r = await gate.admitAi({ id: info.sessionId, kind: 'ai', appId: info.appId, tenantId: info.tenantId });
+  } catch (e) {
+    d.log('warn', `workstation AI admission before dialling failed, call admitted: ${String(e).slice(0, 120)}`);
+    return none;
+  }
+  if (!r.ok) throw new AiError('ai_capacity', r.reason, { limit: r.limit });
+  const token = r.token;
+  if (!token) return none;
+  return () => void gate.releaseAi(info.sessionId, 'ai', token).catch((e) => d.log('warn', `workstation AI release failed: ${String(e).slice(0, 120)}`));
 }
 
 export interface ModeDeps {
@@ -200,7 +288,7 @@ export async function remainingDaily(d: ModeDeps, agentId: string, appId: string
  * each spend the whole remaining allowance. The main thread sees every usage delta: it re-checks the shared totals
  * (throttled) and tells the caller when the allowance is gone.
  */
-export function makeBudgetWatch(d: ModeDeps, agentId: string, appId: string | null, agentCaps: DailyCaps | undefined, policy: AppAiPolicy | null, onExceeded: () => void, everyMs = 3000): () => void {
+export function makeBudgetWatch(d: ModeDeps, agentId: string, appId: string | null, agentCaps: DailyCaps | undefined, policy: AppAiPolicy | null, onExceeded: () => void, everyMs = 3000, tenantId: string | null = null): () => void {
   let last = 0;
   let busy = false;
   let fired = false;
@@ -210,6 +298,7 @@ export function makeBudgetWatch(d: ModeDeps, agentId: string, appId: string | nu
     last = now;
     busy = true;
     remainingDaily(d, agentId, appId, agentCaps, policy)
+      .then(() => assertWorkstationBudget(d, appId, tenantId)) // spec 13: the workstation's monthly AI budget
       .catch((e: unknown) => {
         if (e instanceof AiError && e.code === 'ai_budget_exceeded') {
           fired = true;

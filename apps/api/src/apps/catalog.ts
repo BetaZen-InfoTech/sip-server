@@ -129,6 +129,7 @@ export const WEBHOOK_EVENTS = [
   'ai.session.failed',
   'usage.updated',
   'billing.reconciled',
+  'billing.adjusted',
 ] as const;
 
 const id = (label: string) =>

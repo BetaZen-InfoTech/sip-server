@@ -161,6 +161,6 @@ Bizenly's Admin App Settings has a "WhatsApp SIP Calling" profile. It reaches th
 
 A suspended Bizenly workstation has its WhatsApp routes set to none and its connections disabled for routing (reactivation restores them); a decommissioned workstation disconnects WhatsApp calling as one of its steps. Neither deletes a WABA.
 
-What the facade's account view does **not** contain as separate fields: SIP hostname, transport, media-encryption mode, calling permission and last-verification result. They are in the Meta connection views and in the owner panel. `whatsapp.sip.activated` is not emitted: activation is an owner action in the Meta module that has no integration hook yet.
+The facade's account view carries the SIP host, transport, media encryption (SRTP key exchange), calling status and eligibility as of the last check, outgoing calling, the incoming route, webhook verification time, last check time and last error. `whatsapp.sip.activated` is emitted when the owner activates the connection (and every owner-side change of a connection updates the `whatsapp_account` feed row).
 
 Status: IMPLEMENTED; TESTED against stubs (`test/bizenly/api-resources.spec.ts`); **never run against a real Meta account**, and not VERIFIED. Blocked on the owner and the customer: a Meta Business account, an eligible Cloud API number and a live answered call. See [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section 13.

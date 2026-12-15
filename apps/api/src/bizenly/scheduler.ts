@@ -1,4 +1,6 @@
 import type { BizenlyIntegration } from './index';
+import { SipPresence } from './sip-presence';
+import { sweepSelfServiceWebhooks } from './webhook-selfservice';
 
 /**
  * 0.9.0 Bizenly deep integration: the ONE place that runs the integration's periodic work.
@@ -7,7 +9,7 @@ import type { BizenlyIntegration } from './index';
  * scheduler calls them. Rules:
  *  - a job never overlaps itself (a slow run skips the next beat instead of piling up);
  *  - a failing job is logged and tried again on its next beat, it never takes the process or another job down;
- *  - timers are unref'ed, so they never keep the process alive, and `stop()` waits for the runs in flight so a
+ *  - timers are unref'ed, so they never keep the process alive, and `stop()` waits (bounded) for the runs in flight so a
  *    shutdown does not cut a database transaction short.
  */
 export interface SchedulerJob {
@@ -20,7 +22,10 @@ const SEC = 1000;
 const MIN = 60 * SEC;
 
 export function bizenlyJobs(bz: BizenlyIntegration): SchedulerJob[] {
+  const presence = new SipPresence(bz.deps);
   return [
+    // sip.endpoint.registered / unregistered from Asterisk's live endpoint state (transitions only).
+    { name: 'sip.presence', everyMs: 30 * SEC, run: () => presence.tick() },
     // DID reservations that ran out return to the pool (also done lazily on reads).
     { name: 'did.reservations', everyMs: 30 * SEC, run: () => bz.didLifecycle.expireReservations() },
     // Release state machine: waiting calls, cleanup, quarantine, quarantine end.
@@ -35,6 +40,8 @@ export function bizenlyJobs(bz: BizenlyIntegration): SchedulerJob[] {
     { name: 'did.health', everyMs: 5 * MIN, run: () => bz.didHealth.tick() },
     // usage.updated (throttled inside) and the daily billing.reconciled.
     { name: 'usage', everyMs: 5 * MIN, run: () => bz.resources.tick() },
+    // Self-service webhook endpoints whose host the owner no longer allows are disabled.
+    { name: 'webhooks.policy', everyMs: 1 * MIN, run: () => sweepSelfServiceWebhooks({ store: bz.deps.store, audit: bz.deps.audit, entitlements: bz.entitlements, now: bz.deps.now }) },
     // Periodic reconciliation; gated to once an hour per application inside.
     { name: 'sync.reconcile', everyMs: 5 * MIN, run: () => bz.sync.tick() },
   ];
@@ -68,14 +75,27 @@ export class BizenlyScheduler {
     for (const job of this.jobs) await this.fire(job);
   }
 
-  async stop(): Promise<void> {
+  /**
+   * Stops the timers at once and waits for the runs in flight, but at most `deadlineMs`: a long job (DID health over a large
+   * inventory) must not hold the shutdown past systemd's TimeoutStopSec before the usage/fraud buffers are flushed. A run that
+   * outlives the deadline is abandoned (its failures are caught in fire(); the work is idempotent and starts again on the next beat).
+   */
+  async stop(deadlineMs = 2000): Promise<void> {
     this.started = false;
     for (const t of this.timers) {
       clearTimeout(t);
       clearInterval(t);
     }
     this.timers = [];
-    await Promise.allSettled([...this.running.values()]);
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, deadlineMs);
+    });
+    try {
+      await Promise.race([Promise.allSettled([...this.running.values()]), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private fire(job: SchedulerJob): Promise<void> {

@@ -15,6 +15,10 @@ export interface WorkstationRow extends ExternalWorkstationDoc {
     /** connection id -> the route it had before it was taken out of routing (stored shape of MetaRoute). */
     meta_routes: Record<string, Record<string, unknown>>;
   } | null;
+  /** Who suspended/archived the workstation; an application may not undo a suspension made by the owner or the system. */
+  suspended_by?: { type: string; id: string } | null;
+  /** The mapping sync suspended the workstation while its tenant was active (the reconciler then disabled the tenant): returning to the mapping restores that tenant. */
+  mapping_disabled_tenant?: boolean;
   /** Decommission request parameters. */
   decommission?: { active_calls: 'wait' | 'terminate'; reason: string | null } | null;
 }

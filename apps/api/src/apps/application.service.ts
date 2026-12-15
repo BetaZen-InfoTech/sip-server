@@ -479,6 +479,10 @@ export class ApplicationService {
     }
     await this.store.transaction(async (tx) => {
       await this.apps().updateOne({ _id: id }, { $set: set }, { session: tx });
+      // A shorter lifetime also applies to the tokens already issued (incident response): none lives longer than now + the new lifetime.
+      if (set.token_ttl_seconds !== undefined) {
+        await this.tokens().updateMany({ app_id: id }, { $min: { expires_at: new Date(this.now().getTime() + set.token_ttl_seconds * 1000) } }, { session: tx });
+      }
       await this.audit.append(
         {
           actorType: 'owner',

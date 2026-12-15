@@ -124,7 +124,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
         pending: new Set(), aux: [], bridges: [], moved: [], recordingPaused: false, tracks: false, finishing: false, endReason: null, error: null, usage: {}, startedAt: d.now(), run, partyLang, detected: null, watchBudget: () => undefined,
       };
       const made = a;
-      made.watchBudget = makeBudgetWatch(d, loaded.doc._id, info.appId, cfg.limits.daily, policy, () => void this.finish(made, { kind: 'hangup', reason: 'limit' }, 'budget'));
+      made.watchBudget = makeBudgetWatch(d, loaded.doc._id, info.appId, cfg.limits.daily, policy, () => void this.finish(made, { kind: 'hangup', reason: 'limit' }, 'budget'), 3000, info.tenantId);
       this.active.set(info.sessionId, a);
       d.usage.record({ appId: info.appId, agentId: cfg.limits.daily?.sessions !== undefined ? null : loaded.doc._id }, { sessions: 1 });
       await call.setMode('translation', { kind: 'translator', id: loaded.doc._id, version: versionNum });
@@ -264,7 +264,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
         return;
       case 'usage':
         for (const [k, v] of Object.entries(m.delta)) a.usage[k] = (a.usage[k] ?? 0) + (v ?? 0);
-        this.d.usage.record({ appId: a.appId, agentId: a.agent.doc._id, providerId: m.providerId ?? null }, m.delta);
+        this.d.usage.record({ appId: a.appId, agentId: a.agent.doc._id, providerId: m.providerId ?? null, tenantId: a.tenantId }, m.delta);
         a.watchBudget();
         return;
       case 'limit':

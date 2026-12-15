@@ -70,6 +70,9 @@ export const e164 = z
   .transform((v) => v.replace(/[\s()-]/g, ''))
   .refine((v) => E164_RE.test(v), 'must be an E.164 number with country code, e.g. +919876543210');
 
+export const ENDPOINT_DTMF_MODES = ['rfc4733', 'inband', 'info', 'auto'] as const;
+export type EndpointDtmfMode = (typeof ENDPOINT_DTMF_MODES)[number];
+
 export const EndpointInput = z
   .object({
     username: z
@@ -89,6 +92,8 @@ export const EndpointInput = z
     enabled: z.boolean().default(true),
     /** Browser/app endpoint (DTLS-SRTP + ICE over WSS). */
     webrtc: z.boolean().default(false),
+    /** DTMF transport of this endpoint (PJSIP dtmf_mode). Absent = rfc4733. A WebRTC endpoint always uses rfc4733. */
+    dtmfMode: z.enum(ENDPOINT_DTMF_MODES).optional(),
     /** Outbound calling through a trunk; null = internal calls only. */
     outboundTrunkId: z.string().uuid().nullable().default(null),
     /** Caller ID presented on outbound calls: one of this trunk's DIDs (never free text: no spoofing). */
@@ -96,7 +101,12 @@ export const EndpointInput = z
     /** Destination allowlist (E.164 prefixes), e.g. ["+91"]. Empty = no outbound destinations. */
     allowedPrefixes: z.array(z.string().trim().regex(/^\+[1-9][0-9]{0,5}$/, 'prefix like +91 or +9180')).max(20).default([]),
   })
-  .strict();
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.webrtc && v.dtmfMode !== undefined && v.dtmfMode !== 'rfc4733') {
+      ctx.addIssue({ code: 'custom', path: ['dtmfMode'], message: 'a WebRTC endpoint always uses rfc4733; choose rfc4733 or switch WebRTC off' });
+    }
+  });
 export type EndpointInput = z.infer<typeof EndpointInput>;
 
 export const TrunkInput = z

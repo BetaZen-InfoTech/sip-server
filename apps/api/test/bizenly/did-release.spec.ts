@@ -488,3 +488,40 @@ describe('the next holder', () => {
     await expect(access.didInScope({ appId: b._id, actor: { type: 'application', id: b._id }, meta: {}, tenantIds: null, tokenId: null }, f.didId)).resolves.toMatchObject({ allocation: { app_id: b._id } });
   });
 });
+
+describe('stale jobs of a previous holder', () => {
+  it('a failed job of a previous holder neither blocks nor is revived for the new holder; a revived own job is validated again', async () => {
+    const f = await fixture(await bizenlyApp());
+    const call = await liveCall(f);
+    const j = await startJob(f, 'wait');
+    expect((await release.advance(j._id)).state).toBe('waiting_calls');
+    env.clock.offsetMs += 5 * 3600_000;
+    expect((await release.advance(j._id)).state).toBe('failed');
+    // the number changes hands behind the failed job (owner action), and a new application holds it
+    const B = await bizenlyApp();
+    const tenantB = randomUUID();
+    await env.db.col('did_allocations').updateOne({ _id: f.didNumber } as never, { $set: { app_id: B._id, tenant_id: tenantB } });
+    await env.db.col('did_numbers').updateOne({ _id: f.didNumber } as never, { $set: { allocation_status: 'assigned' } });
+    await endCall(call);
+    const jb = await release.start({ appId: B._id, number: f.didNumber, reason: 'released', activeCalls: 'wait', actor: owner, meta: {} });
+    expect(jb._id).not.toBe(j._id);
+    expect(jb).toMatchObject({ app_id: B._id, tenant_id: tenantB });
+    expect(await env.db.col('did_release_jobs').findOne({ _id: j._id } as never)).toMatchObject({ state: 'cancelled' });
+  });
+
+  it('a job whose allocation changed hands before cleanup fails instead of wiping the new holder', async () => {
+    const f = await fixture(await bizenlyApp());
+    const call = await liveCall(f);
+    const j = await startJob(f, 'wait');
+    expect((await release.advance(j._id)).state).toBe('waiting_calls');
+    const B = await bizenlyApp();
+    await env.db.col('did_allocations').updateOne({ _id: f.didNumber } as never, { $set: { app_id: B._id } });
+    await env.db.col('did_numbers').updateOne({ _id: f.didNumber } as never, { $set: { allocation_status: 'assigned' } });
+    await endCall(call);
+    const after = await release.advance(j._id);
+    expect(after.state).toBe('failed');
+    expect(await env.db.col('did_routes').findOne({ _id: f.didNumber } as never)).not.toBeNull();
+    expect(await env.db.col('did_allocations').findOne({ _id: f.didNumber } as never)).toMatchObject({ app_id: B._id });
+    expect((await did(f)).allocation_status).toBe('assigned');
+  });
+});

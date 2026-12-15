@@ -37,6 +37,44 @@ export interface WebhookSelfServiceDeps {
   now: () => Date;
 }
 
+/** Endpoints registered through this namespace carry this marker, so the owner's host list governs them for their whole life. */
+type SelfServiceEndpointDoc = WebhookEndpointDoc & { self_service?: boolean };
+
+/** true when the owner's CURRENT entitlements still allow a self-service endpoint to this URL. */
+function stillAllowed(ent: { webhook_self_service: boolean; webhook_allowed_hosts: string[] }, url: string): boolean {
+  if (!ent.webhook_self_service) return false;
+  try {
+    return ent.webhook_allowed_hosts.map((h) => h.toLowerCase()).includes(new URL(url).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Disables the self-service endpoints whose host the owner no longer allows (or whose application lost self-service).
+ * Run by the scheduler, so shrinking the list stops deliveries within a minute; also called before test and redeliver.
+ */
+export async function sweepSelfServiceWebhooks(
+  d: { store: Store; audit: AuditLog; entitlements: Pick<EntitlementsPort, 'cached'>; now: () => Date },
+  onlyApp?: string,
+): Promise<number> {
+  const col = d.store.col<SelfServiceEndpointDoc>('webhook_endpoints');
+  const rows = await col.find({ self_service: true, enabled: true, ...(onlyApp ? { app_id: onlyApp } : {}) }).toArray();
+  const ents = new Map<string, Awaited<ReturnType<EntitlementsPort['cached']>>>();
+  let disabled = 0;
+  for (const e of rows) {
+    if (!ents.has(e.app_id)) ents.set(e.app_id, await d.entitlements.cached(e.app_id));
+    if (stillAllowed(ents.get(e.app_id)!, e.url)) continue;
+    const r = await col.updateOne({ _id: e._id, enabled: true }, { $set: { enabled: false, updated_at: d.now() } });
+    if (r.modifiedCount !== 1) continue;
+    disabled += 1;
+    await d.audit
+      .append({ actorType: 'system', actorId: 'bizenly-scheduler', action: 'integration.webhook.disabled_policy', result: 'success', ip: null, requestId: null, targetType: 'webhook_endpoint', targetId: e._id, details: { appId: e.app_id, reason: 'host_not_allowed_or_self_service_off' } })
+      .catch(() => undefined);
+  }
+  return disabled;
+}
+
 const KNOWN_EVENTS: ReadonlySet<string> = new Set(WEBHOOK_EVENTS);
 
 export function webhookView(e: WebhookEndpointDoc): BzWebhookView {
@@ -100,6 +138,15 @@ export class WebhookSelfService {
     throw err;
   }
 
+  /** The owner's host list and self-service switch are re-checked on every use of a self-service endpoint, not only on create. */
+  private async recheck(scope: BzScope, e: WebhookEndpointDoc): Promise<void> {
+    if (!(e as SelfServiceEndpointDoc).self_service) return;
+    const ent = await this.d.entitlements.cached(scope.appId);
+    if (stillAllowed(ent, e.url)) return;
+    await sweepSelfServiceWebhooks(this.d, scope.appId);
+    throw new ApiError(403, 'webhook_host_not_allowed', 'the owner no longer allows this webhook host for this application; the endpoint was disabled');
+  }
+
   /** The endpoint of THIS application (404 for anything else). */
   private async owned(scope: BzScope, id: string): Promise<WebhookEndpointDoc> {
     try {
@@ -128,6 +175,7 @@ export class WebhookSelfService {
     try {
       const r = await this.d.webhooks.create(scope.appId, { url: input.url, events: input.events, ...(input.description ? { description: input.description } : {}) }, scope.appId, scope.meta);
       await this.audit(scope, 'integration.webhook.created', r.endpoint._id, { host, events: input.events.length });
+      await this.d.store.col<SelfServiceEndpointDoc>('webhook_endpoints').updateOne({ _id: r.endpoint._id }, { $set: { self_service: true } });
       return { webhook: webhookView(r.endpoint), signingSecret: r.signingSecret, notice: 'Store the signing secret now. It is shown only once and cannot be read again; rotating it is an owner action.' };
     } catch (err) {
       return this.fail(err);
@@ -140,12 +188,13 @@ export class WebhookSelfService {
 
   /** Sends a signed `webhook.test` event to THIS endpoint only; a delivered test is the `webhook_verified` bootstrap evidence. */
   async test(scope: BzScope, id: string): Promise<BzWebhookActionView> {
-    await this.owned(scope, id);
+    await this.recheck(scope, await this.owned(scope, id));
     try {
       const delivery = await this.d.webhooks.sendTest(scope.appId, id, scope.appId, scope.meta);
       if (delivery.status === 'delivered') await this.d.integration.recordEvidence(scope.appId, 'webhook_verified', { endpointId: id });
       await this.audit(scope, 'integration.webhook.tested', id, { status: delivery.status, httpStatus: delivery.http_status });
-      return { ok: true, queued: 1, eventId: delivery.event_id };
+      // ok means the test was accepted and attempted; `delivered` and `httpStatus` report the outcome of that synchronous attempt.
+      return { ok: true, queued: 1, eventId: delivery.event_id, delivered: delivery.status === 'delivered', httpStatus: delivery.http_status ?? null };
     } catch (err) {
       return this.fail(err);
     }
@@ -158,7 +207,7 @@ export class WebhookSelfService {
 
   /** One event again (same eventId) or every dead delivery since a time. Only dispatches of this application and this endpoint. */
   async redeliver(scope: BzScope, id: string, input: RedeliverWebhookInput): Promise<BzWebhookActionView> {
-    await this.owned(scope, id);
+    await this.recheck(scope, await this.owned(scope, id));
     try {
       if (input.eventId) {
         const dispatch = await this.d.store.col<DispatchDoc>('webhook_dispatches').findOne({ app_id: scope.appId, endpoint_id: id, event_id: input.eventId });

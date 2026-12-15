@@ -36,6 +36,8 @@ export interface RenderEndpoint {
   outbound: { trunkName: string; callerE164: string; allowedPrefixes: string[]; /** Phase 13: concurrent outbound calls of this endpoint in direct mode (bz-eplimit); absent = not rendered. */ maxConcurrent?: number } | null;
   /** Browser/app endpoint: DTLS-SRTP + ICE (webrtc = yes). Absent = false. */
   webrtc?: boolean;
+  /** PJSIP dtmf_mode of the endpoint. Absent = rfc4733; ignored (rfc4733) for a WebRTC endpoint. */
+  dtmfMode?: 'rfc4733' | 'inband' | 'info' | 'auto';
 }
 
 export interface RenderTrunk {
@@ -187,7 +189,7 @@ function renderPjsip(input: RenderInput, redact: boolean): string {
       'rtp_symmetric = yes',
       'force_rport = yes',
       'rewrite_contact = yes',
-      'dtmf_mode = rfc4733',
+      `dtmf_mode = ${e.webrtc ? 'rfc4733' : (e.dtmfMode ?? 'rfc4733')}`,
       'allow_subscribe = no',
       'trust_id_inbound = no',
       'send_pai = no',

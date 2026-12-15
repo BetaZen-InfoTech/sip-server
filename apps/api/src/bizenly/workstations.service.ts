@@ -260,6 +260,7 @@ export class WorkstationsService implements WorkstationService {
       default_outgoing_did_id: null,
       voice_account_id: null,
       status_reason: status === 'suspended' ? 'tenant disabled before provisioning' : null,
+      ...(status === 'suspended' ? { suspended_by: { type: 'system', id: 'tenant_disabled' } } : {}),
       suspended_at: status === 'suspended' ? now : null,
       archived_at: null,
       decommissioned_at: null,
@@ -454,10 +455,16 @@ export class WorkstationsService implements WorkstationService {
       const cur = await this.rows().findOne({ _id: first._id }, { session: tx });
       if (!cur) throw new ApiError(404, 'not_found', 'workstation not found');
       this.guardOpen(cur);
-      if (cur.status === to) return cur; // idempotent: the cascade below re-runs
+      // an owner/system suspension is never weakened to an application one
+      const by = scope.actor.type !== 'application' ? { type: scope.actor.type, id: scope.actor.id } : cur.suspended_by && cur.suspended_by.type !== 'application' ? cur.suspended_by : { type: scope.actor.type, id: scope.actor.id };
+      if (cur.status === to) {
+        // idempotent: the cascade below re-runs; an owner repeating the suspension takes ownership of it
+        if (cur.suspended_by?.type === 'application' && by.type !== 'application') return this.casUpdate(tx, cur, scope.actor, { suspended_by: by });
+        return cur;
+      }
       if (!canTransition(WORKSTATION_TRANSITIONS, cur.status, to)) throw new ApiError(409, 'conflict', `a ${cur.status} workstation cannot become ${to}`);
       if (cur.tenant_id) await this.d.tenancy.setTenantStatusTx(cur.app_id, cur.tenant_id, tenantStatusOf(to), tx);
-      const set: Record<string, unknown> = { status: to, status_reason: reason };
+      const set: Record<string, unknown> = { status: to, status_reason: reason, suspended_by: by };
       if (to === 'suspended') set.suspended_at = now;
       else {
         set.archived_at = now;
@@ -468,6 +475,7 @@ export class WorkstationsService implements WorkstationService {
       await this.emitUpsert(tx, next, undefined, to === 'suspended' ? 'workstation.suspended' : 'workstation.archived', { previousStatus: cur.status, reason });
       return next;
     });
+    this.d.didRoutes.invalidate(); // the inbound gate caches 10 s
     this.d.emitter.nudge(scope.appId);
     await this.cascadeDown(app, ws, scope.actor, scope.meta, endCalls);
     return this.viewOf((await this.rows().findOne({ _id: ws._id })) ?? ws);
@@ -530,16 +538,42 @@ export class WorkstationsService implements WorkstationService {
       if (!cur) throw new ApiError(404, 'not_found', 'workstation not found');
       this.guardOpen(cur);
       if (cur.status === 'active') return cur;
+      // A row without `suspended_by` was not suspended by an application (every application suspension records itself): it comes
+      // from the 0018 backfill of a tenant the owner had disabled, or from the mapping sync. Only a mapping suspension may be undone
+      // by the application (and only once the owner put the workstation back into the mapping, checked above).
+      const ownerMade = cur.suspended_by ? cur.suspended_by.type !== 'application' : cur.status_reason !== SUSPENDED_BY_MAPPING;
+      if (scope.actor.type === 'application' && ownerMade) {
+        throw new ApiError(403, 'suspended_by_owner', 'the workstation was suspended or archived by the owner; only the owner can reactivate it');
+      }
       if (!canTransition(WORKSTATION_TRANSITIONS, cur.status, 'active')) throw new ApiError(409, 'conflict', `a ${cur.status} workstation cannot be reactivated`);
       if (cur.tenant_id) await this.d.tenancy.setTenantStatusTx(cur.app_id, cur.tenant_id, 'active', tx);
-      const next = await this.casUpdate(tx, cur, scope.actor, { status: 'active', status_reason: input.reason ?? null, suspended_at: null, archived_at: null });
+      const next = await this.casUpdate(tx, cur, scope.actor, { status: 'active', status_reason: input.reason ?? null, suspended_at: null, archived_at: null }, { suspended_by: '', mapping_disabled_tenant: '' });
       await this.audit(scope, 'bizenly.workstation.reactivated', next, { from: cur.status, reason: input.reason ?? null }, tx);
       await this.emitUpsert(tx, next, undefined, 'workstation.reactivated', { previousStatus: cur.status, reason: input.reason ?? null });
       return next;
     });
+    this.d.didRoutes.invalidate();
     this.d.emitter.nudge(scope.appId);
     await this.cascadeUp(app, ws, scope.actor, scope.meta);
     return this.viewOf((await this.rows().findOne({ _id: ws._id })) ?? ws);
+  }
+
+  async syncOwnerTenantStatus(appId: string, tenantId: string, status: 'active' | 'disabled', actor: Actor, meta: RequestMeta): Promise<void> {
+    const t = await this.d.store.col<TenantDoc>('tenants').findOne({ _id: tenantId, app_id: appId });
+    if (!t?.workstation_id) return;
+    const row = await this.rows().findOne({ app_id: appId, workstation_id: t.workstation_id });
+    if (!row) return;
+    const scope: BzScope = { appId, actor, meta, tenantIds: null, tokenId: null };
+    if (status === 'active') {
+      // archived -> active is a legal transition; leaving the row archived would let the reconciler disable the tenant again
+      if (row.status === 'suspended' || row.status === 'archived') await this.reactivate(scope, row.workstation_id, { reason: undefined });
+    } else if (row.status === 'active') {
+      await this.suspend(scope, row.workstation_id, { reason: 'tenant disabled by owner' });
+    } else if (row.status === 'suspended' || row.status === 'archived') {
+      // Already off (by the application or by the mapping): the owner's explicit disable takes the suspension over, so neither an
+      // application reactivate nor the workstation's return to the mapping switches the tenant back on.
+      await this.rows().updateOne({ _id: row._id, status: row.status }, { $set: { suspended_by: { type: actor.type, id: actor.id } }, $unset: { mapping_disabled_tenant: '' } } as never);
+    }
   }
 
   /** Reverses exactly what the suspension switched off. */
@@ -599,6 +633,7 @@ export class WorkstationsService implements WorkstationService {
       await this.emitUpsert(tx, next, undefined, undefined);
       return { ws: next, op, fresh: true };
     });
+    this.d.didRoutes.invalidate();
     this.d.emitter.nudge(scope.appId);
     if (started.fresh) await this.runDecommission(started.op._id);
     const op = (await this.d.operations.get(scope.appId, started.op._id)) ?? started.op;
@@ -783,6 +818,8 @@ export class WorkstationsService implements WorkstationService {
               suspended_at: status === 'suspended' ? now : null, archived_at: null, decommissioned_at: null, decommission_operation_id: null,
               version: 1, created_at: now, updated_at: now, created_by: this.stamp(actor), updated_by: this.stamp(actor),
             };
+            if (status === 'suspended' && !mapped && tenant?.status === 'active') doc.mapping_disabled_tenant = true;
+            if (status === 'suspended' && mapped) doc.suspended_by = { type: 'system', id: 'tenant_disabled' }; // the owner disabled the tenant
             if (agencyId) await this.upsertAgency(scope, agencyId, null, 'owner_mapping', tx);
             await this.rows().insertOne(doc, { session: tx });
             await this.emitUpsert(tx, doc, null, undefined);
@@ -806,14 +843,20 @@ export class WorkstationsService implements WorkstationService {
           }
           if (tenantMissing && tenant) set.tenant_id = tenant._id;
           let event: string | undefined;
+          let unset: Record<string, ''> | undefined;
           if (wantStatus === 'suspended') {
             Object.assign(set, { status: 'suspended', status_reason: SUSPENDED_BY_MAPPING, suspended_at: this.d.now() });
+            if (tenant?.status === 'active') set.mapping_disabled_tenant = true; // the reconciler will disable the tenant: remember it, to undo exactly that
             event = 'workstation.suspended';
           } else if (wantStatus === 'active') {
             Object.assign(set, { status: 'active', status_reason: null, suspended_at: null });
+            // back in the mapping: restore the tenant that the mapping suspension disabled (never one the owner disabled otherwise)
+            const tid = cur.tenant_id ?? tenant?._id;
+            if (cur.mapping_disabled_tenant && tid) await this.d.tenancy.setTenantStatusTx(appId, tid, 'active', tx);
+            unset = { mapping_disabled_tenant: '' };
             event = 'workstation.reactivated';
           }
-          const next = await this.casUpdate(tx, cur, actor, set);
+          const next = await this.casUpdate(tx, cur, actor, set, unset);
           await this.emitUpsert(tx, next, undefined, event);
           updated++;
         });

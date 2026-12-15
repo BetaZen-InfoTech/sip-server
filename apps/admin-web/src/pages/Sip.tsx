@@ -221,6 +221,7 @@ interface EndpointForm {
   outboundDid: string;
   allowedPrefixes: string;
   webrtc: boolean;
+  dtmfMode: 'rfc4733' | 'inband' | 'info' | 'auto';
 }
 const EMPTY_ENDPOINT: EndpointForm = {
   username: '',
@@ -233,6 +234,7 @@ const EMPTY_ENDPOINT: EndpointForm = {
   outboundDid: '',
   allowedPrefixes: '',
   webrtc: false,
+  dtmfMode: 'rfc4733',
 };
 
 function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & { server: string | null }) {
@@ -277,6 +279,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
       outboundDid: ep.outboundDid ?? '',
       allowedPrefixes: ep.allowedPrefixes.join(', '),
       webrtc: ep.webrtc === true,
+      dtmfMode: ep.dtmfMode ?? 'rfc4733',
     });
   }
   function cancelEdit() {
@@ -299,6 +302,7 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
       outboundDid: trunk && form.outboundDid ? form.outboundDid : null,
       allowedPrefixes: trunk ? parseList(form.allowedPrefixes) : [],
       webrtc: form.webrtc,
+      dtmfMode: form.webrtc ? 'rfc4733' : form.dtmfMode,
     };
     try {
       if (editing) {
@@ -511,6 +515,14 @@ function EndpointsSection({ data, server, reload, withStepUp }: SectionProps & {
           WebRTC (browser/app)
         </label>
         <p className="mb-4 text-xs text-slate-500">Lets a browser or mobile app register over secure WebSocket (DTLS-SRTP, ICE). Needs WebRTC installed (WebRTC &amp; Devices page); the change takes effect at the next apply.</p>
+        <Field label="DTMF mode" hint="How keypad tones travel. rfc4733 suits nearly every phone; use inband only for a device that cannot send RFC 4733 events, info for SIP INFO. A WebRTC endpoint is always rfc4733. Takes effect at the next apply.">
+          <select className="input" value={form.webrtc ? 'rfc4733' : form.dtmfMode} disabled={form.webrtc} onChange={(e) => set('dtmfMode', e.target.value as EndpointForm['dtmfMode'])}>
+            <option value="rfc4733">rfc4733 (default)</option>
+            <option value="inband">inband</option>
+            <option value="info">info (SIP INFO)</option>
+            <option value="auto">auto</option>
+          </select>
+        </Field>
         <label className="mb-4 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={form.enabled} onChange={(e) => set('enabled', e.target.checked)} />
           Enabled

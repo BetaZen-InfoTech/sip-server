@@ -236,3 +236,41 @@ describe('Bizenly docs: downloadable package', () => {
     expect(text('BIZENLY_MASTER_INTEGRATION.md')).toContain('(BIZENLY_');
   });
 });
+
+describe('Bizenly docs: review fixes', () => {
+  it('declared but never emitted events say so; integration health events are described as health transitions', () => {
+    const wh = pages.find((p) => p.name === 'webhooks')!.markdown;
+    const row = (ev: string) => wh.split('\n').find((l) => l.startsWith(`| \`${ev}\``)) ?? '';
+    expect(row('trunk.status.changed')).toContain('NOT emitted');
+    // registration events are emitted since the review fixes (polled from Asterisk, transitions only)
+    for (const ev of ['sip.endpoint.registered', 'sip.endpoint.unregistered']) expect(row(ev)).not.toContain('NOT emitted');
+    expect(row('sip.endpoint.registered')).toContain('transitions only');
+    expect(row('integration.connected')).toContain('HEALTH');
+    expect(row('integration.disconnected')).toContain('HEALTH');
+    expect(row('call.completed')).toContain('talkSeconds'); // call view fields are listed, not just "plus event specific keys"
+  });
+
+  it('the prompt only names events and error codes that exist (and the check throws on a rename)', () => {
+    const { checkPromptLiterals } = jest.requireActual('../../src/bizenly/docs/pages/prompt') as typeof import('../../src/bizenly/docs/pages/prompt');
+    expect(() => checkPromptLiterals(prompt)).not.toThrow();
+    expect(() => checkPromptLiterals('handle `call.renamed_event` now')).toThrow(/unknown webhook event/);
+    expect(() => checkPromptLiterals('handle `no_such_code` now')).toThrow(/unknown error code/);
+  });
+
+  it('package, zip and prompt use the controller API host when given, never the default one', () => {
+    const base = 'https://voice.example.org';
+    const own = new BizenlyDocs({} as never);
+    const f = own.packageFiles(base);
+    const all = f.map((x) => x.content).join('\n');
+    expect(all).toContain(base);
+    const cfg = JSON.parse(f.find((x) => x.name === 'bizenly-integration-config.example.json')!.content) as { apiBaseUrl: string };
+    expect(cfg.apiBaseUrl).toBe(base);
+    expect(f.find((x) => x.name === 'bizenly-postman-environment.example.json')!.content).toContain(base);
+    expect(own.prompt(base)).toContain(base);
+    expect(own.prompt(base)).not.toContain('sip-api.betazeninfotech.com');
+    expect(readZip(own.zip(base)).get('bizenly-integration-config.example.json')!.toString('utf8')).toContain(base);
+    // invalid input falls back to the documented default; the default package is unchanged
+    expect(own.packageFiles('javascript:alert(1)').map((x) => x.content).join('\n')).toContain('sip-api.betazeninfotech.com');
+    expect(own.packageFiles().map((x) => x.content).join('\n')).not.toContain(base);
+  });
+});

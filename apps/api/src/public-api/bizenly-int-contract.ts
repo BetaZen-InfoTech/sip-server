@@ -240,10 +240,25 @@ export const BzWorkstationUsageModel = z
   .meta({ id: 'BzWorkstationUsage', description: 'Metered call quantities of one workstation per day (no prices; Bizenly applies its own pricing).' });
 export type BzWorkstationUsageView = z.infer<typeof BzWorkstationUsageModel>;
 
+export const BzDidUsageModel = z
+  .object({
+    didId: uuid,
+    number: z.string(),
+    from: z.string(),
+    to: z.string(),
+    activeCalls: z.number().int(),
+    calls: z.object({ inbound: z.number().int(), outbound: z.number().int(), answered: z.number().int(), talkSeconds: z.number().int() }),
+    rentalDays: z.number().int(),
+    monthlyCost: z.object({ amountMinor: z.number().int(), currency: z.string() }).nullable(),
+    accruedRental: z.object({ amountMinor: z.number().int(), currency: z.string() }).nullable(),
+  })
+  .meta({ id: 'BzDidUsage', description: 'Call counts, talk time and accrued rental of one DID in a day range (calls are limited to this application and, for a workstation-bound token, to its workstations).' });
+export type BzDidUsageView = z.infer<typeof BzDidUsageModel>;
+
 const UsageDirection = z.object({ calls: z.number().int(), answered: z.number().int(), talkSeconds: z.number().int(), billableSeconds: z.number().int(), billableMinutes: z.number() });
 const UsageBlockModel = z.object({
   did: z.object({ rentalDays: z.number(), distinctDids: z.number().int() }),
-  channels: z.object({ allocated: z.number().int(), channelDays: z.number(), basis: z.literal('current_allocation') }),
+  channels: z.object({ allocated: z.number().int(), channelDays: z.number(), basis: z.literal('allocation_history') }),
   calls: z.object({ inbound: UsageDirection, outbound: UsageDirection, internal: UsageDirection }),
   operators: z.array(z.object({ operator: z.string(), inboundBillableSeconds: z.number().int(), outboundBillableSeconds: z.number().int(), legs: z.number().int() })),
   whatsappCalling: z.object({ calls: z.number().int(), talkSeconds: z.number().int() }),
@@ -395,9 +410,9 @@ export const BzChannelAllocationModel = z
     maxCallDurationSec: z.number().int().nullable(),
     dailyMinutes: z.number().int().nullable(),
     monthlyMinutes: z.number().int().nullable(),
-    aiSessions: z.number().int(),
-    translationSessions: z.number().int(),
-    conferenceLegs: z.number().int(),
+    aiSessions: z.number().int().nullable().describe('null: the workstation sets no limit of its own. 0: none allowed.'),
+    translationSessions: z.number().int().nullable().describe('null: the workstation sets no limit of its own. 0: none allowed.'),
+    conferenceLegs: z.number().int().nullable().describe('null: the workstation sets no limit of its own. 0: none allowed.'),
     aiBudgetMinor: z.number().int().nullable(),
     inUse: z.number().int(),
     inUseInbound: z.number().int(),
@@ -446,6 +461,7 @@ export const BzSipEndpointModel = z
     registered: z.boolean().nullable().describe('Null when the registration state cannot be read right now.'),
     sip: z.object({ username: z.string(), extension: z.string() }),
     webrtc: z.boolean(),
+    dtmfMode: z.enum(['rfc4733', 'inband', 'info', 'auto']).describe('DTMF transport of the endpoint. WebRTC endpoints are always rfc4733.'),
     incomingMode: z.enum(['sip', 'claim']),
     outbound: z.object({ callerIdDidId: uuid.nullable(), callerId: z.string().nullable(), allowedPrefixes: z.array(z.string()) }).nullable(),
     createdAt: stamp,
@@ -477,6 +493,18 @@ export const BzWhatsappSipAccountModel = z
     callingDirection: z.enum(['inbound', 'outbound', 'both']),
     routingActive: z.boolean().describe('False while the workstation is suspended or the connection is disconnected from routing.'),
     version: z.number().int(),
+    sipHost: z.string().nullable().describe('SIP hostname Meta sends calls to (the controller sip-meta host), null until configured.'),
+    transport: z.literal('tls'),
+    mediaEncryption: z.object({ protocol: z.literal('srtp'), keyExchange: z.enum(['SDES', 'DTLS']) }),
+    callingStatus: z.enum(['ENABLED', 'DISABLED']).nullable().describe('Calling status at Meta as of the last check; null = not checked yet.'),
+    callingEligibility: z.enum(['AVAILABLE', 'LIMITED', 'BLOCKED']).nullable().describe('Meta can_receive_call_sip as of the last check.'),
+    outboundEnabled: z.boolean().describe('Outgoing WhatsApp calling is enabled for this connection.'),
+    route: z
+      .object({ kind: z.enum(['none', 'voice_account', 'ivr', 'ai_agent']), voiceAccountId: z.string().nullable(), flowId: z.string().nullable(), agentId: z.string().nullable() })
+      .describe('Where incoming WhatsApp calls are routed.'),
+    webhookVerifiedAt: stamp.nullable().describe('When a signed Meta webhook was last verified for this connection.'),
+    lastCheckedAt: stamp.nullable().describe('When the connection was last checked against Meta.'),
+    lastError: z.object({ code: z.string(), message: z.string(), at: stamp }).nullable(),
   })
   .meta({ id: 'BzWhatsappSipAccount', description: 'Official WhatsApp Business Calling (Meta Cloud API) connection of a workstation. QR-linked sessions cannot call.' });
 export type BzWhatsappSipAccountView = z.infer<typeof BzWhatsappSipAccountModel>;
@@ -516,7 +544,14 @@ export const BzWebhookDeliveryModel = z
   .meta({ id: 'BzWebhookDelivery' });
 export type BzWebhookDeliveryView = z.infer<typeof BzWebhookDeliveryModel>;
 
-export const BzWebhookActionModel = z.object({ ok: z.literal(true), queued: z.number().int(), eventId: z.string().nullable() }).meta({ id: 'BzWebhookAction' });
+export const BzWebhookActionModel = z
+  .object({
+    ok: z.literal(true),
+    queued: z.number().int(),
+    eventId: z.string().nullable(),
+    delivered: z.boolean().optional().describe('webhooks/:id/test only: true when the synchronous test delivery got a 2xx answer. ok:true only means the test was attempted.'),
+    httpStatus: z.number().int().nullable().optional().describe('webhooks/:id/test only: HTTP status of the test delivery, null when none was received.'),
+  }).meta({ id: 'BzWebhookAction' });
 export type BzWebhookActionView = z.infer<typeof BzWebhookActionModel>;
 
 export const BzSnapshotModel = z
@@ -662,6 +697,7 @@ export const BIZENLY_INT_ROUTES: readonly RouteSpec[] = [
   get('bzListInvalidDids', 'dids/invalid', 'numbers:read', 'Assigned DIDs that are invalid or degraded', page(BzDidModel), errs('validation_failed', 'binding_mismatch'), { query: DidFiltersQuery }),
   get('bzGetDid', 'dids/:id', 'numbers:read', 'One DID', BzDidModel, errs(...DID_ERR), { params: UuidParam }),
   get('bzGetDidHistory', 'dids/:id/history', 'numbers:read', 'Assignment history of a DID within this application', page(BzDidHistoryEntryModel), errs(...DID_ERR, 'validation_failed'), { params: UuidParam, query: PageQuery }),
+  get('bzGetDidUsage', 'dids/:id/usage', 'usage:read', 'Usage and costs of one DID in a day range', BzDidUsageModel, errs(...DID_ERR, 'validation_failed', 'did_not_assigned'), { params: UuidParam, query: UsageRangeQuery }),
   get('bzGetDidReplacementCandidates', 'dids/:id/replacement-candidates', 'numbers:read', 'Available DIDs recommended to replace this one (same operator first, then region)', z.object({ items: z.array(BzDidModel) }), errs(...DID_ERR, 'self_service_disabled'), { params: UuidParam }),
   post('bzReserveDid', 'dids/reserve', 'numbers:manage', 'Reserve an available DID for a short time', 201, BzDidReservationModel, errs('validation_failed', 'not_found', 'did_not_available', 'did_not_eligible', 'self_service_disabled', 'entitlement_exceeded'), true, {
     body: ReserveDidInput,
@@ -761,7 +797,7 @@ export const BIZENLY_INT_ROUTES: readonly RouteSpec[] = [
   get('bzSyncSnapshot', 'sync/snapshot', 'integration:read', 'Pages of current resource views plus the change-feed cursor to continue from', BzSnapshotModel, errs('validation_failed'), { query: SyncSnapshotQuery }),
   get('bzSyncChanges', 'sync/changes', 'integration:read', 'Resource changes after a cursor, ordered by seq', BzChangesModel, errs('validation_failed', 'cursor_expired'), { query: SyncChangesQuery }),
   get('bzSyncStatus', 'sync/status', 'integration:read', 'Sync cursor, lag and last reconciliation', BzSyncStatusModel, errs()),
-  post('bzSyncResync', 'sync/resync', 'integration:read', 'Ask for reconciliation and a resync (asynchronous; emits integration.resync.requested)', 202, BzOperationAcceptedModel, errs('validation_failed', 'conflict'), true, {
+  post('bzSyncResync', 'sync/resync', 'workstations:manage', 'Ask for reconciliation and a resync (asynchronous; emits integration.resync.requested)', 202, BzOperationAcceptedModel, errs('validation_failed', 'conflict'), true, {
     body: ResyncInput,
   }),
   get('bzListOperations', 'operations', 'integration:read', 'Operations of the application', page(BzOperationModel), errs('validation_failed'), { query: ListOperationsQuery }),

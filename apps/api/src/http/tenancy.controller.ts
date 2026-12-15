@@ -72,6 +72,11 @@ export class TenancyController {
   async updateTenant(@Param('id') id: string, @Param('tid') tid: string, @Body() body: unknown, @Req() req: AppRequest) {
     const app = await this.app(id);
     if ((body as { status?: unknown } | null)?.status === 'active') this.stepUp(req); // enabling needs fresh MFA, disabling does not
+    const status = (body as { status?: unknown } | null)?.status;
+    if (app.kind === 'bizenly' && (status === 'active' || status === 'disabled')) {
+      // 0.9.0: the workstation row moves with the owner's choice, otherwise the reconciler and the DID gate would undo it
+      await guarded(() => this.ctx.bz.workstations.syncOwnerTenantStatus(app._id, uuid(tid, 'tenant'), status, this.actor(req), metaOf(req)));
+    }
     return guarded(() => this.ctx.tenancy.updateTenant(app, uuid(tid, 'tenant'), body, this.actor(req), metaOf(req)));
   }
 

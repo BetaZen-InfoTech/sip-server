@@ -164,6 +164,7 @@ export const VoiceAccountModel = z
     enabled: z.boolean(),
     sip: z.object({ username: z.string(), extension: z.string() }),
     webrtc: z.boolean().describe('The endpoint speaks WebRTC (DTLS-SRTP, ICE) over WSS.'),
+    dtmfMode: z.enum(['rfc4733', 'inband', 'info', 'auto']).describe('DTMF transport of the SIP endpoint. WebRTC accounts are always rfc4733.'),
     incomingMode: z.enum(['sip', 'claim']).describe('`sip` rings the account\'s SIP contacts; `claim` offers incoming calls to devices (see answerCall).'),
     agencyId: z.string().nullable().describe('Bizenly agency of the tenant, copied when the account was created.'),
     workstationId: z.string().nullable().describe('Bizenly workstation of the tenant, copied when the account was created.'),

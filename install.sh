@@ -75,7 +75,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.8.5"
+INSTALLER_VERSION="0.9.0"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -2049,6 +2049,8 @@ location = /v1/events {
     proxy_buffering off;
 }
 location /v1/ {
+    # Recording access URLs carry a bearer token in the query string (?t=): never log the query (like /rtc/ws).
+    access_log /var/log/nginx/access.log betazen_noargs;
     limit_req zone=betazen_api burst=40 nodelay;
     include snippets/betazen-headers.conf;
     proxy_pass http://127.0.0.1:3000;

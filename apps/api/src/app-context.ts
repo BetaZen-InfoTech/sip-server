@@ -35,7 +35,9 @@ import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { createMonitoringModule, type MonitoringModule } from './monitoring';
 import { createNetworkModule, type NetworkDeps, type NetworkModule } from './network';
 import { createBizenlyIntegration, type BizenlyIntegration } from './bizenly'; // 0.9.0 Bizenly deep integration
+import { publishSipEndpointChanges } from './bizenly/sip-endpoint-feed';
 import { createBizenlyScheduler, type BizenlyScheduler } from './bizenly/scheduler';
+import { whatsappChangeHook } from './bizenly/whatsapp-events';
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
@@ -298,12 +300,20 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   // 0.9.0: Bizenly deep integration (no side effects at construction; sweepers are started by their builders).
   const bz = createBizenlyIntegration({ store, audit, bus: events.bus, tenancy, sip, apps, policies, profiles, binding, didRoutes: voice.didRoutes, webhooks, usage, metaConnections: meta.connections, runtime: () => runtime, now, log: warn });
   // 0.9.0 (D7): workstation channel and AI/translation session limits on the live call paths (no row = not limited).
+  meta.connections.useChangeHook(whatsappChangeHook({ store, emitter: bz.emitter, log: (_l, m) => warn('warn', m) }));
   runtime.setCapacityGate(bz.capacityGate);
   callRequests.setCapacityGate(bz.capacityGate);
   ai.setCapacityGate(bz.capacityGate);
   tenancy.useDidOwner(bz.didLifecycle);
+  tenancy.useEndpointChangeHook((app, tenantId) => (app.kind === 'bizenly' ? publishSipEndpointChanges(bz.deps, app._id, tenantId) : Promise.resolve(0)));
+  events.router.useDidOutcomes((o) => bz.didHealth.recordCallOutcome?.(o));
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
+  // 0.9.0 spec 32: an owner adjustment on the price side of an application is announced to it (cost-side adjustments are internal).
+  billing.ledger.useAdjustedPublisher(async (e) => {
+    if (e.side !== 'price' || !e.app_id) return;
+    await events.bus.publish({ appId: e.app_id, tenantId: null, type: 'billing.adjusted', data: { entryId: e._id, period: e.period, currency: e.currency, amountMicros: e.amount_micros }, dedupeKey: `billing.adjusted:${e._id}` });
+  });
   // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
   const hardeningHooks: NonNullable<Parameters<typeof createMonitoringModule>[0]['hardening']> = { aiCircuits: () => ai.circuits().length };
   const monitoring = createMonitoringModule({ store, audit, vault, config, calls: runtime, cdr, events, now, log: warn, mailer: opts.phase12?.alertMailer, procRoot: opts.phase12?.procRoot, metricsPort: opts.phase12?.metricsPort, hardening: hardeningHooks });

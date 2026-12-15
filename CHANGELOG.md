@@ -2,12 +2,12 @@
 
 All notable changes to this project. Dates are UTC.
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-12-15
 
-Bizenly deep integration. Built and tested against stubs; **not released, not verified**: no real Bizenly backend, Meta account, operator trunk or phone was used. Migration `0018_bizenly_integration` (additive, idempotent, **irreversible**: the way back is the pre-upgrade backup, so the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`). Existing routes, scopes, error codes, token formats and webhook field names are unchanged; the nginx public API snippet gains a `/docs/bizenly` location. See [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md) and [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md).
+Bizenly deep integration. Built and tested against stubs; **not verified live**: no real Bizenly backend, Meta account, operator trunk or phone was used. Migration `0018_bizenly_integration` (additive, idempotent, **irreversible**: the way back is the pre-upgrade backup, so the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`). Existing routes, scopes, error codes, token formats and webhook field names are unchanged; the nginx public API snippet gains a `/docs/bizenly` location. See [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md) and [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md).
 
 ### Added
-- Namespace `/v1/integrations/bizenly` (56 routes) for applications of kind `bizenly`: capabilities, health, resources, entitlements, agencies, workstations (provision, update, suspend, reactivate, archive, decommission), DIDs (reserve, assign, bulk assign, transfer, release, replace, verify), channels, SIP endpoints, WhatsApp SIP, webhooks, sync and operations, with optimistic versions and an integration version header.
+- Namespace `/v1/integrations/bizenly` (57 routes) for applications of kind `bizenly`: capabilities, health, resources, entitlements, agencies, workstations (provision, update, suspend, reactivate, archive, decommission), DIDs (reserve, assign, bulk assign, transfer, release, replace, verify), channels, SIP endpoints, WhatsApp SIP, webhooks, sync and operations, with optimistic versions and an integration version header.
 - DIDs have three separate statuses (provider, allocation, operational) plus health, history, a release workflow with quarantine, invalid-DID detection and replacement.
 - Owner-set entitlements per application (deny by default), channel allocations per workstation and an atomic live capacity gate.
 - Change feed, snapshot, cursors, reconciliation and a resync; new webhook events and optional envelope fields (`workstationId`, `agencyId`, `resource`, `correlationId`). Ordering is not globally guaranteed.
@@ -17,6 +17,9 @@ Bizenly deep integration. Built and tested against stubs; **not released, not ve
 - Admin panel: Integrations, Bizenly integration with 25 sections plus Operations; owner admin API `/admin/v1/bizenly/:appId`.
 - TypeScript and Dart SDK wrappers, a backend example and a Flutter example.
 - Documentation: `BIZENLY_UPGRADE_PLAN.md`, ADR-125 to ADR-140, tracker rows BZ-01 to BZ-27.
+- `GET dids/:id/usage` (usage and cost of one DID), eleven IVR application routes under `/v1/ivr` (archive, unarchive, validate, versions, prompts, prompt audio upload, synthesize and download, runs, callbacks), the event `billing.adjusted`, and a per-endpoint DTMF mode (`dtmfMode`: `rfc4733` default, `inband`, `info`, `auto`; WebRTC always `rfc4733`) on voice accounts, SIP endpoints and the owner SIP page.
+- Owner controls in the Bizenly panel: release workflow with retry, force and cancel, and a DID maintenance switch.
+- New collection `channel_allocation_history` (append-only periods of each channel allocation); new fields `did_numbers.owner_maintenance`, `external_workstations.suspended_by` and `external_workstations.mapping_disabled_tenant`.
 
 ### Changed
 - Mapping limit: up to 1000 agencies (5000 workstations in total).
@@ -24,10 +27,44 @@ Bizenly deep integration. Built and tested against stubs; **not released, not ve
 - Owner DID allocate and release go through the new lifecycle service (same contract).
 - A suspended workstation now really disables its voice accounts, devices and WhatsApp routing.
 
+### Review fixes
+A review round after the first implementation found and fixed these. Each has a targeted spec unless noted; none was run against a real Bizenly, Meta account, trunk or phone, and nothing is VERIFIED.
+
+Security:
+- An application can no longer undo a suspension or archive made by the owner (`403 suspended_by_owner`).
+- Idempotency keys are now bound to the token binding, so a differently bound token can never replay another binding's stored response (`422 idempotency_key_reused`). Unbound tokens keep the 0.8.5 request hash, so a retry that crosses the upgrade still replays.
+- Recording routes no longer allow unbound tokens when binding is required; voice-account tokens are refused on workstation-wide Bizenly reads; an application cannot pause or stop a mandatory recording; recording playback is limited per token and in time; the nginx `/v1/` log no longer writes the query string, so a recording token in `?t=` is not logged.
+- Lowering the token lifetime also shortens tokens that were already issued.
+- `sync/resync` needs `workstations:manage`.
+- Reserving or assigning a number that another application holds now answers 404 instead of a revealing 409.
+- A disabled application no longer starts the IVR or AI flow of its routed numbers.
+- The docs portal's Basic-auth limiter counts an IPv6 /64 as one source, the failure table is capped and passwords are checked asynchronously; the self-service webhook host policy is re-checked every minute for the life of an endpoint.
+- The Bizenly panel's Live Calls and WhatsApp SIP pages list only the application's own data (their control actions still use the owner-wide routes).
+
+Correctness:
+- The release button of the Bizenly panel runs the release workflow (live-call policy, cleanup, quarantine) instead of freeing the number at once; the workflow rechecks the allocation, so a stale job cannot touch the next holder; an owner release cancels an open job; failed jobs of a previous holder are cancelled.
+- A DID replacement that fails at the routing copy gives the unused new number back; a failure after the copy never takes the new number away (the operation fails with both numbers assigned). The replacement does not count against `maxDids`.
+- A tenant the owner disabled before the upgrade cannot be reactivated by the application (`403 suspended_by_owner`); the owner disabling a tenant takes over a suspension the application made; the owner enabling a tenant also brings an archived workstation back.
+- AI, translation and conference limits of a new channel allocation start as `null` (no limit of the workstation's own) instead of 0 or the application's whole total; `null` removes a limit, `0` means none.
+- The documentation portal checks one password at a time per source, so a parallel burst cannot pass the failure lockout.
+- Conference legs are enforced live; AI and translation session slots are taken before a call is answered or dialled and cannot be freed by a stop/start race; the monthly AI budget is enforced; a refused API call or an insert failure no longer leaks a channel; a merged call keeps its channel; allocation changes are serialised; omitted `aiSessions`, `translationSessions` and `conferenceLegs` keep their current value instead of becoming 0 (the panel form now leaves them blank).
+- Channel recurring usage follows the allocation history (`basis` is now `allocation_history`).
+- Per-DID concurrency counts outbound calls that present the number, including calls dialled from a SIP phone; DID health ignores the controller's own policy refusals and receives call outcomes; an owner maintenance flag is no longer overwritten by the health check.
+- The first mapping sync no longer leaves a 0.8 tenant permanently disabled, and the owner's tenant switch moves the workstation row too; migration 0018 tolerates a still-running 0.8.5 API; the reconciler closes assignment-history rows that have no allocation.
+- New events and fields: `sip.endpoint.registered` and `unregistered` (30-second presence job), `whatsapp.sip.activated`, `billing.adjusted`, and the extra fields of the WhatsApp account view (SIP host, transport, media encryption, calling status and eligibility, outbound, route, webhook verification time, last check, last error); the change feed now carries SIP endpoint rows from voice-account, workstation and DID changes.
+- The docs package, prompt and zip use the active API host; the prompt generator fails when it names an event or error code that does not exist.
+- A shutdown no longer waits for running scheduler jobs for more than 2 seconds.
+
+Public contract changes in the review round (the generated SDK files and reference must be regenerated): new route `bzGetDidUsage` and model `BzDidUsage`; eleven IVR routes; `bzSyncResync` scope; `BzWebhookAction.delivered` and `httpStatus`; new fields of `BzWhatsappSipAccount`; `dtmfMode` on `VoiceAccount`, `BzSipEndpoint` and the create inputs; `basis: allocation_history` in the usage report.
+
+Panel specs: the Playwright specs for the Bizenly pages were run on chromium locally on the final build together with the rest of the browser suite: 50 passed, 0 failed, 2 skipped (an earlier run found three panel defects, fixed before it).
+
 ### Known limits
-- Not emitted (no signal): `sip.endpoint.registered`, `sip.endpoint.unregistered`, `trunk.status.changed`, `whatsapp.sip.activated`.
+- Not emitted (no signal): `trunk.status.changed`.
 - No synchronous per-call routing callback; deadlines are the ring and fallback timers.
-- Browser tests of the new pages are written but have never been run; channel recurring charges are not billed historically.
+- No typed per-event payload schemas; no per-application documentation portal mode; no audio playback into human calls.
+- Channel recurring charges are reported from history but not billed by the rater; internal calls are not counted against channels.
+- The browser specs have not been run on the other four browsers; the full suite and the live checks of 0.9.0 are not part of this entry.
 
 ## [0.8.5] - 2026-12-14
 

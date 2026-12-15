@@ -196,4 +196,16 @@ describe('0018_bizenly_integration', () => {
     expect((await migrate(store)).applied).toEqual([ID]);
     expect(await dump(store, WATCHED)).toEqual(once);
   });
+
+  it('settles what an old release left behind while the backfills ran (assigned without allocation, open history without allocation)', async () => {
+    store = await createEmptyTestStore();
+    await migrate(store);
+    const now = new Date();
+    await store.db.collection('did_numbers').insertOne({ _id: '+911140008888', trunk_id: 't', enabled: true, created_at: now, updated_at: now, allocation_status: 'assigned', provider_status: 'active', version: 1 } as never);
+    await store.db.collection('did_assignment_history').insertOne({ _id: '7c1f3a52-7d2a-4d8e-9a43-0f6d3b1c2e55', did: '+911140008888', did_id: null, app_id: 'a', tenant_id: null, workstation_id: null, agency_id: null, started_at: now, started_by: { type: 'owner', id: 'o' }, ended_at: null, ended_by: null, end_reason: null, release_job_id: null, replaces: null, replaced_by: null, billing_reconciled_at: null, source: 'migration' } as never);
+    await store.db.collection('schema_migrations').deleteOne({ _id: ID as never });
+    expect((await migrate(store)).applied).toEqual([ID]);
+    expect(await store.db.collection('did_numbers').findOne({ _id: '+911140008888' as never })).toMatchObject({ allocation_status: 'available' });
+    expect(await store.db.collection('did_assignment_history').countDocuments({ did: '+911140008888', ended_at: null })).toBe(0);
+  });
 });

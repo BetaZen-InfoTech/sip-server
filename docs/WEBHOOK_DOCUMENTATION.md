@@ -81,9 +81,9 @@ The admin panel's Integration guides page has complete handlers for Express, Fla
 
 ## Events
 
-The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The status column is what release 0.6.0 emits.
+The list below is the full catalogue (`GET /admin/v1/applications/catalog`); the 0.9.0 rows (generated from the catalogue of events the in-panel documentation portal uses) cover the Bizenly integration events. The status column says in which release an event appeared and whether it is emitted at all.
 
-| Event | Status in 0.6.0 | Emitted when |
+| Event | Status | Emitted when |
 |---|---|---|
 | `call.incoming` | emitted | An inbound call is created (once per call) |
 | `call.created` | emitted | An outbound or internal call is created |
@@ -114,8 +114,42 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | emitted (Phase 10) | An AI agent or a translation session starts or ends (see below) |
 | `voicemail.ready` | emitted | A caller left a voicemail in an IVR flow (`voicemail`: `recordingId, durationSeconds, flowId, node`) |
 | `callback.requested` | emitted | A caller asked for a callback in an IVR flow (`callback`: `id, flowId, node, number, dueAt`). The number is the one the carrier presented and is not verified; the server dials nothing, the application places the call |
-| `trunk.status.changed` | not emitted | Declared, but the server does not observe trunk state transitions (live status is a pull on request), so nothing is faked |
-| `sip.endpoint.registered`, `sip.endpoint.unregistered` | not emitted | Declared; no registration signal is consumed by the server today |
+| `trunk.status.changed` | not emitted | Declared, but operator trunk identity and state are not exposed to applications; use the DID health fields and `did.degraded` / `did.restored`. Nothing is faked |
+| `sip.endpoint.registered`, `sip.endpoint.unregistered` | emitted (0.9.0) | An endpoint of a Bizenly application changed registration state in Asterisk (polled every 30 s, transitions only; the first observation after a controller restart is not announced). Data: endpointId, workstationId, extension, registered |
+| `billing.adjusted` | emitted (0.9.0) | The owner added a billing adjustment (credit or debit) on the PRICE side of this application. Adjustments of the cost side are internal and never sent. Re-rating of usage is reported by `usage.updated`. Data: entryId, period, currency, amountMicros (negative = credit) |
+| `whatsapp.call_permission.updated` | emitted (0.9.0) | A WhatsApp user changed call permission. Data: connection and user permission state |
+| `whatsapp.connection.updated` | emitted (0.9.0) | A WhatsApp calling connection changed state. Data: connection state |
+| `integration.connected` | emitted (0.9.0) | The integration HEALTH changed to connected (healthy), for example after an outage. It is not an activation event. Data: state, previous, reasons[], changedAt |
+| `integration.disconnected` | emitted (0.9.0) | The integration HEALTH changed to disconnected (down, for example a runtime outage). The integration stays active; do not disable sync permanently on it. Data: state, previous, reasons[], changedAt |
+| `integration.degraded` | emitted (0.9.0) | The integration HEALTH changed to degraded (webhook delivery, sync lag or runtime health). Data: state, previous, reasons[], changedAt |
+| `integration.resync.requested` | emitted (0.9.0) | A resync was requested (by you or the owner). Re-read a snapshot. Data: requestedBy, operationId |
+| `workstation.provisioned` | emitted (0.9.0) | A workstation was provisioned. Data: the workstation view |
+| `workstation.updated` | emitted (0.9.0) | A workstation changed. Data: the workstation view |
+| `workstation.suspended` | emitted (0.9.0) | A workstation was suspended. Data: the workstation view |
+| `workstation.reactivated` | emitted (0.9.0) | A workstation was reactivated. Data: the workstation view |
+| `workstation.archived` | emitted (0.9.0) | A workstation was archived. Data: the workstation view |
+| `workstation.decommissioned` | emitted (0.9.0) | A workstation was decommissioned. Data: the workstation view |
+| `did.available` | emitted (0.9.0) | A DID became available to the application. Data: DID view |
+| `did.reserved` | emitted (0.9.0) | A DID was reserved. Data: reservationId, expiresAt |
+| `did.assigned` | emitted (0.9.0) | A DID was assigned to a workstation. Data: workstationId, agencyId, tenantId |
+| `did.updated` | emitted (0.9.0) | DID fields changed. Data: didId, number, changed |
+| `did.invalid` | emitted (0.9.0) | A DID is invalid (provider status or hard configuration mismatch). Data: didId, failureClass, failureReason |
+| `did.replacement.completed` | emitted (0.9.0) | A replace operation finished. Data: old and new DID ids, operationId |
+| `did.release.requested` | emitted (0.9.0) | A release started. Data: didId, jobId |
+| `did.release.completed` | emitted (0.9.0) | A release finished (or a DID was transferred away). Data: didId, number, reason, quarantineUntil |
+| `did.release.failed` | emitted (0.9.0) | A release could not finish (for example live calls for too long). Data: didId, reason |
+| `did.quarantined` | emitted (0.9.0) | A released DID entered quarantine. Data: didId, quarantineUntil |
+| `channel.allocated` | emitted (0.9.0) | Channel allocation of a workstation changed. Data: channel allocation view |
+| `channel.released` | emitted (0.9.0) | Channel allocation was released. Data: workstationId, channels |
+| `channel.usage.updated` | emitted (0.9.0) | Channel use crossed a reporting threshold. Data: in-use counters |
+| `sip.endpoint.created` | emitted (0.9.0) | A SIP endpoint was created. Data: endpoint view (never the password) |
+| `sip.endpoint.revoked` | emitted (0.9.0) | An endpoint was revoked. Data: endpointId, workstationId, reason |
+| `whatsapp.sip.provisioned` | emitted (0.9.0) | WhatsApp calling was requested for a workstation. Data: accountId, workstationId, phoneNumberId, state |
+| `whatsapp.sip.activated` | emitted (0.9.0) | The WhatsApp calling connection of a workstation of a Bizenly application changed to active (the owner's activation in the panel). Sent on the transition only. Data: accountId, workstationId, phoneNumberId, state |
+| `whatsapp.sip.failed` | emitted (0.9.0) | WhatsApp calling verification failed. Data: accountId, workstationId, state, blockers |
+| `whatsapp.sip.disconnected` | emitted (0.9.0) | WhatsApp calling was disconnected from routing. Data: accountId, workstationId |
+| `billing.reconciled` | emitted (0.9.0) | The daily billing reconciliation ran. Data: day, period, status, counts |
+
 
 ### Optional envelope fields (0.9.0)
 
@@ -220,14 +254,16 @@ The envelope may carry four more top-level fields. They are appended **after** t
 | `channel.usage.updated` | usage of a workstation's channels changed | throttled |
 | `channel.limit.reached` | a call was refused for capacity (existing event; now also for the workstation allocation) | `limit` is `workstation_channels`, `did_concurrency` or `direction` for the new limits, at most once a minute per workstation and limit |
 | `sip.endpoint.created`, `sip.endpoint.revoked` | an endpoint was created or revoked through the integration | never contains a password |
-| `whatsapp.sip.provisioned`, `whatsapp.sip.failed`, `whatsapp.sip.disconnected` | WhatsApp calling was provisioned (new connection only), a verification turned the state to error, or it was disconnected | |
+| `sip.endpoint.registered`, `sip.endpoint.unregistered` | a phone of one of the application's endpoints registered or lost its registration in Asterisk | from a 30-second presence job: real transitions only, the first observation after a controller restart and an unreadable ARI publish nothing; a `sip_endpoint` change-feed row goes with it |
+| `whatsapp.sip.provisioned`, `whatsapp.sip.activated`, `whatsapp.sip.failed`, `whatsapp.sip.disconnected` | WhatsApp calling was provisioned (new connection only), became active (the owner activated it), a verification turned the state to error, or it was disconnected | every owner-side change of the connection also writes a `whatsapp_account` change-feed row |
+| `billing.adjusted` | the owner added a billing adjustment on the price side of the application | amount, period and entry id only; the reason and cost-side adjustments are never sent; re-rating is reported by `usage.updated` |
 | `usage.updated` | the period's usage changed | per application, digest-deduplicated, at most every 10 minutes |
 | `billing.reconciled` | a closed UTC day was reconciled (`ok` or `drift`), or a DID release closed its billing period | |
 | `call.rejected` | an unanswered call was rejected or refused by policy | sent in addition to `call.missed` or `call.failed` |
 | `ivr.execution.started`, `ivr.execution.completed` | an IVR flow starts or ends on a call | flow id, version, entry DID, outcome, duration |
 | `ai.session.started`, `ai.session.completed`, `ai.session.failed` | same moments as `ai.started` and `ai.completed` (which are still sent) | `failed` for provider or media failures |
 
-Events that are declared but **not emitted**, because the server has no signal to emit them from: `sip.endpoint.registered`, `sip.endpoint.unregistered`, `trunk.status.changed`, `whatsapp.sip.activated`. Nothing fakes them.
+Events that are declared but **not emitted**, because the server has no signal to emit them from: `trunk.status.changed` (trunk identity and state are not exposed to applications). Nothing fakes them. `sip.endpoint.registered` and `sip.endpoint.unregistered` come from a 30-second poll of Asterisk and are announced on real transitions only.
 
 ### Rules for the consumer
 

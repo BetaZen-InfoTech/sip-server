@@ -1,5 +1,6 @@
-import { DEFAULT_SCOPES } from '../../../apps/catalog';
-import { DOC_BASE_URL, table, type Gen } from './gen';
+import { DEFAULT_SCOPES, WEBHOOK_EVENTS } from '../../../apps/catalog';
+import { ERROR_CODES } from '../../../public-api/contract';
+import { table, type Gen } from './gen';
 
 export const PACKAGE_FILE_NAMES = [
   'BIZENLY_MASTER_INTEGRATION.md',
@@ -24,6 +25,32 @@ export const PACKAGE_FILE_NAMES = [
 
 /** BIZENLY_CLAUDE_IMPLEMENTATION_PROMPT.md: every endpoint it names is read from the live registry (Gen throws on an unknown one). */
 export function buildPrompt(g: Gen): string {
+  return checkPromptLiterals(buildPromptText(g));
+}
+
+/** Backticked tokens in the prompt that are not event names or error codes (config keys, file names, fields). */
+const NOT_EVENTS = new Set(['resource.version', 'openapi.json', 'openapi.yaml']);
+
+/**
+ * Every event name and error code the prompt mentions is checked against the live registries (WEBHOOK_EVENTS, ERROR_CODES),
+ * like Gen.route does for operationIds: renaming one without updating the prompt throws instead of drifting silently.
+ */
+export function checkPromptLiterals(text: string): string {
+  const events = new Set<string>(WEBHOOK_EVENTS);
+  const codes = new Set<string>(ERROR_CODES);
+  for (const m of text.matchAll(/`([a-z][a-z_]*(?:\.[a-z_.]+)?)`/g)) {
+    const t = m[1]!;
+    if (t.includes('.')) {
+      if (NOT_EVENTS.has(t) || t.startsWith('features.')) continue;
+      if (!events.has(t)) throw new Error(`docs: prompt names unknown webhook event ${t}`);
+    } else if (t.includes('_') && !codes.has(t)) {
+      throw new Error(`docs: prompt names unknown error code ${t}`);
+    }
+  }
+  return text;
+}
+
+function buildPromptText(g: Gen): string {
   const nsOps = g.idsByTag('Bizenly integration');
   const defaultScopes = DEFAULT_SCOPES.bizenly.map((s) => `\`${s}\``).join(', ');
   return `# Bizenly implementation prompt for Claude Code
@@ -34,7 +61,7 @@ You are a Claude Code session working inside the **Bizenly repository**. Your ta
 | --- | --- |
 | Controller API version | \`${g.version.api}\` |
 | Integration version | \`${g.version.integration}\` (header \`X-Bizenly-Integration-Version\`; supported: ${g.version.supported.map((v) => `\`${v}\``).join(', ')}) |
-| API base URL | \`${DOC_BASE_URL}\` (the real value comes from the global admin App Settings) |
+| API base URL | \`${g.baseUrl}\` (the real value comes from the global admin App Settings) |
 | Integration namespace | \`/v1/integrations/bizenly/*\` (${nsOps.length} routes) |
 | Default Bizenly scopes | ${defaultScopes} |
 

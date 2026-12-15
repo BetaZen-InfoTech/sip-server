@@ -1,5 +1,5 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.8.5
+// API version 0.9.0
 
 export interface AddedParticipant {
   ok: true;
@@ -224,9 +224,12 @@ export interface BzChannelAllocation {
   maxCallDurationSec: number | null;
   dailyMinutes: number | null;
   monthlyMinutes: number | null;
-  aiSessions: number;
-  translationSessions: number;
-  conferenceLegs: number;
+  /** null: the workstation sets no limit of its own. 0: none allowed. */
+  aiSessions: number | null;
+  /** null: the workstation sets no limit of its own. 0: none allowed. */
+  translationSessions: number | null;
+  /** null: the workstation sets no limit of its own. 0: none allowed. */
+  conferenceLegs: number | null;
   aiBudgetMinor: number | null;
   inUse: number;
   inUseInbound: number;
@@ -353,6 +356,30 @@ export interface BzDidReservation {
 
 export interface BzDidResult {
   did: BzDid;
+}
+
+/** Call counts, talk time and accrued rental of one DID in a day range (calls are limited to this application and, for a workstation-bound token, to its workstations). */
+export interface BzDidUsage {
+  didId: string;
+  number: string;
+  from: string;
+  to: string;
+  activeCalls: number;
+  calls: {
+    inbound: number;
+    outbound: number;
+    answered: number;
+    talkSeconds: number;
+  };
+  rentalDays: number;
+  monthlyCost: {
+    amountMinor: number;
+    currency: string;
+  } | null;
+  accruedRental: {
+    amountMinor: number;
+    currency: string;
+  } | null;
 }
 
 /** What the owner allows this application to manage by itself (all limits are set by the owner). */
@@ -523,6 +550,8 @@ export interface BzSipEndpoint {
     extension: string;
   };
   webrtc: boolean;
+  /** DTMF transport of the endpoint. WebRTC endpoints are always rfc4733. */
+  dtmfMode: "rfc4733" | "inband" | "info" | "auto";
   incomingMode: "sip" | "claim";
   outbound: {
     callerIdDidId: string | null;
@@ -595,7 +624,7 @@ export interface BzUsageReport {
       channels: {
         allocated: number;
         channelDays: number;
-        basis: "current_allocation";
+        basis: "allocation_history";
       };
       calls: {
         inbound: {
@@ -664,7 +693,7 @@ export interface BzUsageReport {
     channels: {
       allocated: number;
       channelDays: number;
-      basis: "current_allocation";
+      basis: "allocation_history";
     };
     calls: {
       inbound: {
@@ -742,6 +771,10 @@ export interface BzWebhookAction {
   ok: true;
   queued: number;
   eventId: string | null;
+  /** webhooks/:id/test only: true when the synchronous test delivery got a 2xx answer. ok:true only means the test was attempted. */
+  delivered?: boolean;
+  /** webhooks/:id/test only: HTTP status of the test delivery, null when none was received. */
+  httpStatus?: number | null;
 }
 
 /** The signing secret is returned once and is never stored in the idempotency cache. */
@@ -778,6 +811,35 @@ export interface BzWhatsappSipAccount {
   /** False while the workstation is suspended or the connection is disconnected from routing. */
   routingActive: boolean;
   version: number;
+  /** SIP hostname Meta sends calls to (the controller sip-meta host), null until configured. */
+  sipHost: string | null;
+  transport: "tls";
+  mediaEncryption: {
+    protocol: "srtp";
+    keyExchange: "SDES" | "DTLS";
+  };
+  /** Calling status at Meta as of the last check; null = not checked yet. */
+  callingStatus: "ENABLED" | "DISABLED" | null;
+  /** Meta can_receive_call_sip as of the last check. */
+  callingEligibility: "AVAILABLE" | "LIMITED" | "BLOCKED" | null;
+  /** Outgoing WhatsApp calling is enabled for this connection. */
+  outboundEnabled: boolean;
+  /** Where incoming WhatsApp calls are routed. */
+  route: {
+    kind: "none" | "voice_account" | "ivr" | "ai_agent";
+    voiceAccountId: string | null;
+    flowId: string | null;
+    agentId: string | null;
+  };
+  /** When a signed Meta webhook was last verified for this connection. */
+  webhookVerifiedAt: string | null;
+  /** When the connection was last checked against Meta. */
+  lastCheckedAt: string | null;
+  lastError: {
+    code: string;
+    message: string;
+    at: string;
+  } | null;
 }
 
 /** A Bizenly workstation and its lifecycle. Fields Bizenly owns change only by PATCH with expectedVersion. */
@@ -1083,6 +1145,19 @@ export interface IceServer {
   credential?: string;
 }
 
+/** A call-back request stored by a callback node of the application's flow. */
+export interface IvrCallback {
+  id: string;
+  sessionId: string;
+  flowId: string;
+  node: string;
+  number: string;
+  did: string | null;
+  state: "pending" | "done" | "cancelled";
+  dueAt: string;
+  createdAt: string;
+}
+
 /** An IVR flow owned by the application. Calls use the published version. */
 export interface IvrFlow {
   id: string;
@@ -1131,6 +1206,39 @@ export interface IvrIssue {
   nodeId: string | null;
   path: string;
   message: string;
+}
+
+/** A spoken prompt of one of the application's IVR flows (text and/or audio). The audio hash and provider settings are not exposed. */
+export interface IvrPrompt {
+  id: string;
+  ownerKind: "ivr_flow" | "ai_agent";
+  ownerId: string;
+  key: string;
+  lang: string;
+  text: string | null;
+  source: "upload" | "tts" | null;
+  hasAudio: boolean;
+  durationMs: number | null;
+  updatedAt: string;
+}
+
+/** One execution of a flow (the call's session id). */
+export interface IvrRun {
+  sessionId: string;
+  flowId: string;
+  flowName: string;
+  version: number;
+  startedAt: string;
+  endedAt: string | null;
+  outcome: string | null;
+  lang: string;
+  steps: number;
+  path: {
+    node: string;
+    type: string;
+    at: string;
+  }[];
+  error: string | null;
 }
 
 export interface IvrVersion {
@@ -1404,6 +1512,8 @@ export interface VoiceAccount {
   };
   /** The endpoint speaks WebRTC (DTLS-SRTP, ICE) over WSS. */
   webrtc: boolean;
+  /** DTMF transport of the SIP endpoint. WebRTC accounts are always rfc4733. */
+  dtmfMode: "rfc4733" | "inband" | "info" | "auto";
   /** `sip` rings the account's SIP contacts; `claim` offers incoming calls to devices (see answerCall). */
   incomingMode: "sip" | "claim";
   /** Bizenly agency of the tenant, copied when the account was created. */
@@ -1517,6 +1627,8 @@ export type AnswerCallRequest = {
 
 export type AnswerCallResponse = MediaSession;
 
+export type ArchiveIvrFlowResponse = IvrFlow;
+
 export type BillingSummaryQuery = {
   period?: string;
   currency?: "INR" | "USD" | "EUR" | "GBP" | "AED" | "SGD";
@@ -1534,9 +1646,9 @@ export type BzAllocateChannelsRequest = {
   maxCallDurationSec?: number | null;
   dailyMinutes?: number | null;
   monthlyMinutes?: number | null;
-  aiSessions?: number;
-  translationSessions?: number;
-  conferenceLegs?: number;
+  aiSessions?: number | null;
+  translationSessions?: number | null;
+  conferenceLegs?: number | null;
   aiBudgetMinor?: number | null;
   expectedVersion?: number;
   workstationId: string;
@@ -1590,6 +1702,7 @@ export type BzCreateSipEndpointRequest = {
   codecs?: ("alaw" | "ulaw" | "g722" | "opus")[];
   maxContacts?: number;
   webrtc?: boolean;
+  dtmfMode?: "rfc4733" | "inband" | "info" | "auto";
   incomingMode?: "sip" | "claim";
 };
 
@@ -1648,6 +1761,13 @@ export type BzGetDidHistoryResponse = {
 export type BzGetDidReplacementCandidatesResponse = {
   items: BzDid[];
 };
+
+export type BzGetDidUsageQuery = {
+  from?: string;
+  to?: string;
+};
+
+export type BzGetDidUsageResponse = BzDidUsage;
 
 export type BzGetEntitlementsResponse = BzEntitlements;
 
@@ -1916,9 +2036,9 @@ export type BzSetWorkstationChannelsRequest = {
   maxCallDurationSec?: number | null;
   dailyMinutes?: number | null;
   monthlyMinutes?: number | null;
-  aiSessions?: number;
-  translationSessions?: number;
-  conferenceLegs?: number;
+  aiSessions?: number | null;
+  translationSessions?: number | null;
+  conferenceLegs?: number | null;
   aiBudgetMinor?: number | null;
   expectedVersion?: number;
 };
@@ -2057,6 +2177,7 @@ export type CreateVoiceAccountRequest = {
   codecs?: ("alaw" | "ulaw" | "g722" | "opus")[];
   maxContacts?: number;
   webrtc?: boolean;
+  dtmfMode?: "rfc4733" | "inband" | "info" | "auto";
   incomingMode?: "sip" | "claim";
 };
 
@@ -2129,6 +2250,10 @@ export type GetCallTranscriptResponse = AiTranscript;
 export type GetDeviceResponse = Device;
 
 export type GetIvrFlowResponse = IvrFlowDetail;
+
+export type GetIvrPromptAudioResponse = string;
+
+export type GetIvrRunResponse = IvrRun;
 
 export type GetMetaConnectionResponse = MetaConnection;
 
@@ -2231,6 +2356,16 @@ export type ListDidsResponse = {
   nextCursor: string | null;
 };
 
+export type ListIvrCallbacksQuery = {
+  flowId?: string;
+  state?: "pending" | "done" | "cancelled";
+  limit?: number;
+};
+
+export type ListIvrCallbacksResponse = {
+  items: IvrCallback[];
+};
+
 export type ListIvrFlowsQuery = {
   cursor?: string;
   limit?: number;
@@ -2240,6 +2375,26 @@ export type ListIvrFlowsQuery = {
 
 export type ListIvrFlowsResponse = {
   items: IvrFlow[];
+  nextCursor: string | null;
+};
+
+export type ListIvrFlowVersionsResponse = {
+  items: IvrVersion[];
+};
+
+export type ListIvrPromptsResponse = {
+  items: IvrPrompt[];
+};
+
+export type ListIvrRunsQuery = {
+  flowId?: string;
+  outcome?: string;
+  cursor?: string;
+  limit?: number;
+};
+
+export type ListIvrRunsResponse = {
+  items: IvrRun[];
   nextCursor: string | null;
 };
 
@@ -2595,6 +2750,14 @@ export type StopCallTranslationResponse = {
   ok: true;
 };
 
+export type SynthesizeIvrPromptRequest = {
+  providerId: string;
+  voice?: string;
+  model?: string;
+};
+
+export type SynthesizeIvrPromptResponse = IvrPrompt;
+
 export type TokenRequest = {
   grant_type: "client_credentials";
   client_id?: string;
@@ -2630,6 +2793,8 @@ export type TransferCallRequest = {
 };
 
 export type TransferCallResponse = CallControlOk;
+
+export type UnarchiveIvrFlowResponse = IvrFlow;
 
 export type UnmuteCallRequest = {
   /** Leg id as returned by `listCallParticipants`. */
@@ -2685,10 +2850,13 @@ export type UpdateVoiceAccountRequest = {
   displayName?: string;
   externalRef?: string | null;
   webrtc?: boolean;
+  dtmfMode?: "rfc4733" | "inband" | "info" | "auto";
   incomingMode?: "sip" | "claim";
 };
 
 export type UpdateVoiceAccountResponse = VoiceAccount;
+
+export type UploadIvrPromptAudioResponse = IvrPrompt;
 
 export type UsageQuery = {
   from?: string;
@@ -2702,6 +2870,14 @@ export type UsageResponse = {
   totals: UsageTotals;
 };
 
+export type ValidateIvrFlowRequest = {
+  graph?: unknown;
+};
+
+export type ValidateIvrFlowResponse = {
+  issues: IvrIssue[];
+};
+
 export type WaapiStatusResponse = WaapiStatus;
 
 /** Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key. */
@@ -2710,6 +2886,7 @@ export const OPERATIONS = {
   addCallParticipant: { method: "post", path: "/v1/calls/{id}/participants", scope: "calls:control", idempotent: true, status: 200 },
   addOptOut: { method: "post", path: "/v1/compliance/opt-outs", scope: "compliance:write", idempotent: false, status: 201 },
   answerCall: { method: "post", path: "/v1/calls/{id}/answer", scope: "calls:control", idempotent: false, status: 200 },
+  archiveIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/archive", scope: "ivr:manage", idempotent: true, status: 200 },
   billingSummary: { method: "get", path: "/v1/billing/summary", scope: "billing:read", idempotent: false, status: 200 },
   bzAllocateChannels: { method: "post", path: "/v1/integrations/bizenly/channels/allocate", scope: "channels:manage", idempotent: true, status: 200 },
   bzArchiveWorkstation: { method: "post", path: "/v1/integrations/bizenly/workstations/{id}/archive", scope: "workstations:manage", idempotent: true, status: 200 },
@@ -2727,6 +2904,7 @@ export const OPERATIONS = {
   bzGetDid: { method: "get", path: "/v1/integrations/bizenly/dids/{id}", scope: "numbers:read", idempotent: false, status: 200 },
   bzGetDidHistory: { method: "get", path: "/v1/integrations/bizenly/dids/{id}/history", scope: "numbers:read", idempotent: false, status: 200 },
   bzGetDidReplacementCandidates: { method: "get", path: "/v1/integrations/bizenly/dids/{id}/replacement-candidates", scope: "numbers:read", idempotent: false, status: 200 },
+  bzGetDidUsage: { method: "get", path: "/v1/integrations/bizenly/dids/{id}/usage", scope: "usage:read", idempotent: false, status: 200 },
   bzGetEntitlements: { method: "get", path: "/v1/integrations/bizenly/entitlements", scope: "integration:read", idempotent: false, status: 200 },
   bzGetHealth: { method: "get", path: "/v1/integrations/bizenly/health", scope: "integration:read", idempotent: false, status: 200 },
   bzGetOperation: { method: "get", path: "/v1/integrations/bizenly/operations/{id}", scope: "integration:read", idempotent: false, status: 200 },
@@ -2759,7 +2937,7 @@ export const OPERATIONS = {
   bzSetWorkstationChannels: { method: "patch", path: "/v1/integrations/bizenly/workstations/{id}/channels", scope: "channels:manage", idempotent: false, status: 200 },
   bzSuspendWorkstation: { method: "post", path: "/v1/integrations/bizenly/workstations/{id}/suspend", scope: "workstations:manage", idempotent: true, status: 200 },
   bzSyncChanges: { method: "get", path: "/v1/integrations/bizenly/sync/changes", scope: "integration:read", idempotent: false, status: 200 },
-  bzSyncResync: { method: "post", path: "/v1/integrations/bizenly/sync/resync", scope: "integration:read", idempotent: true, status: 202 },
+  bzSyncResync: { method: "post", path: "/v1/integrations/bizenly/sync/resync", scope: "workstations:manage", idempotent: true, status: 202 },
   bzSyncSnapshot: { method: "get", path: "/v1/integrations/bizenly/sync/snapshot", scope: "integration:read", idempotent: false, status: 200 },
   bzSyncStatus: { method: "get", path: "/v1/integrations/bizenly/sync/status", scope: "integration:read", idempotent: false, status: 200 },
   bzTestWebhook: { method: "post", path: "/v1/integrations/bizenly/webhooks/{id}/test", scope: "webhooks:manage", idempotent: true, status: 202 },
@@ -2793,6 +2971,8 @@ export const OPERATIONS = {
   getCallTranscript: { method: "get", path: "/v1/calls/{id}/transcript", scope: "transcripts:read", idempotent: false, status: 200 },
   getDevice: { method: "get", path: "/v1/devices/{id}", scope: "devices:write", idempotent: false, status: 200 },
   getIvrFlow: { method: "get", path: "/v1/ivr/flows/{id}", scope: "ivr:manage", idempotent: false, status: 200 },
+  getIvrPromptAudio: { method: "get", path: "/v1/ivr/prompts/{id}/audio", scope: "ivr:manage", idempotent: false, status: 200 },
+  getIvrRun: { method: "get", path: "/v1/ivr/runs/{sessionId}", scope: "ivr:manage", idempotent: false, status: 200 },
   getMetaConnection: { method: "get", path: "/v1/integrations/meta/connections/{id}", scope: "meta:provision", idempotent: false, status: 200 },
   getOptOut: { method: "get", path: "/v1/compliance/opt-outs/{number}", scope: "compliance:write", idempotent: false, status: 200 },
   getRecording: { method: "get", path: "/v1/recordings/{id}", scope: "recordings:read", idempotent: false, status: 200 },
@@ -2811,7 +2991,11 @@ export const OPERATIONS = {
   listDevices: { method: "get", path: "/v1/devices", scope: "devices:write", idempotent: false, status: 200 },
   listDidRoutes: { method: "get", path: "/v1/did-routes", scope: "numbers:read", idempotent: false, status: 200 },
   listDids: { method: "get", path: "/v1/dids", scope: "numbers:read", idempotent: false, status: 200 },
+  listIvrCallbacks: { method: "get", path: "/v1/ivr/callbacks", scope: "ivr:manage", idempotent: false, status: 200 },
   listIvrFlows: { method: "get", path: "/v1/ivr/flows", scope: "ivr:manage", idempotent: false, status: 200 },
+  listIvrFlowVersions: { method: "get", path: "/v1/ivr/flows/{id}/versions", scope: "ivr:manage", idempotent: false, status: 200 },
+  listIvrPrompts: { method: "get", path: "/v1/ivr/flows/{id}/prompts", scope: "ivr:manage", idempotent: false, status: 200 },
+  listIvrRuns: { method: "get", path: "/v1/ivr/runs", scope: "ivr:manage", idempotent: false, status: 200 },
   listMetaConnections: { method: "get", path: "/v1/integrations/meta/connections", scope: "meta:provision", idempotent: false, status: 200 },
   listRecordings: { method: "get", path: "/v1/recordings", scope: "recordings:read", idempotent: false, status: 200 },
   listStatements: { method: "get", path: "/v1/billing/statements", scope: "billing:read", idempotent: false, status: 200 },
@@ -2852,13 +3036,17 @@ export const OPERATIONS = {
   stopCallAi: { method: "post", path: "/v1/calls/{id}/ai/stop", scope: "ai:control", idempotent: true, status: 200 },
   stopCallRecording: { method: "post", path: "/v1/calls/{id}/recording/stop", scope: "calls:control", idempotent: true, status: 200 },
   stopCallTranslation: { method: "post", path: "/v1/calls/{id}/translation/stop", scope: "ai:control", idempotent: true, status: 200 },
+  synthesizeIvrPrompt: { method: "post", path: "/v1/ivr/prompts/{id}/synthesize", scope: "ivr:manage", idempotent: false, status: 200 },
   token: { method: "post", path: "/v1/auth/token", scope: null, idempotent: false, status: 200 },
   transferCall: { method: "post", path: "/v1/calls/{id}/transfer", scope: "calls:control", idempotent: true, status: 200 },
+  unarchiveIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/unarchive", scope: "ivr:manage", idempotent: true, status: 200 },
   unmuteCall: { method: "post", path: "/v1/calls/{id}/unmute", scope: "calls:control", idempotent: true, status: 200 },
   updateAiAgentDraft: { method: "patch", path: "/v1/ai/agents/{id}/draft", scope: "ai:manage", idempotent: false, status: 200 },
   updateDeviceToken: { method: "post", path: "/v1/devices/{id}/token", scope: "devices:write", idempotent: true, status: 200 },
   updateIvrFlowDraft: { method: "patch", path: "/v1/ivr/flows/{id}/draft", scope: "ivr:manage", idempotent: false, status: 200 },
   updateVoiceAccount: { method: "patch", path: "/v1/voice-accounts/{id}", scope: "sip:endpoints", idempotent: false, status: 200 },
+  uploadIvrPromptAudio: { method: "post", path: "/v1/ivr/prompts/{id}/audio", scope: "ivr:manage", idempotent: false, status: 200 },
   usage: { method: "get", path: "/v1/usage", scope: "usage:read", idempotent: false, status: 200 },
+  validateIvrFlow: { method: "post", path: "/v1/ivr/flows/{id}/validate", scope: "ivr:manage", idempotent: false, status: 200 },
   waapiStatus: { method: "get", path: "/v1/waapi/status", scope: "tenants:read", idempotent: false, status: 200 },
 } as const;

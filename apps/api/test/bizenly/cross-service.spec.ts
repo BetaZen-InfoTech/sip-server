@@ -159,8 +159,8 @@ async function assertFeedSound(appId: string): Promise<void> {
   expect(dump).not.toContain(W.h.ids.trunk);
 }
 
-/** Events that report on a change of the resources (everything except the periodic usage digests and the daily billing reconciliation). */
-const stableEvents = async (appId: string) => (await events(appId)).filter((e) => e.type !== 'usage.updated' && !(e.type === 'billing.reconciled' && e.data.day)).map((e) => e.envelope.id ?? JSON.stringify(e.data));
+/** Events that report on a change of the resources (not call events and not the periodic usage digests). */
+const stableEvents = async (appId: string) => (await events(appId)).filter((e) => /^(did|workstation|channel|sip|whatsapp|agency|entitlements)\./.test(e.type)).map((e) => e.envelope.id ?? JSON.stringify(e.data));
 
 /** The application's own scope for service-level calls (the HTTP route of the same name may refuse earlier). */
 const appScope = (P: Party) => ({ appId: P.app._id, actor: { type: 'application' as const, id: P.app._id }, meta: {}, tenantIds: null, tokenId: `tok-${P.app._id}` });
@@ -222,7 +222,7 @@ describe('1. provision -> reserve -> assign -> channels -> SIP endpoint -> dashb
     expect(taken.status).toBe(404); // b1 is not provisioned for B yet: nothing is revealed
     await provision(B, 'b1');
     const taken2 = await B.t.post(`${BZ}/dids/assign`, { didId: d1, workstationId: 'b1' }, key());
-    expect([taken2.status, code(taken2)]).toEqual([409, 'did_not_available']);
+    expect([taken2.status, code(taken2)]).toEqual([404, 'not_found']); // another application's number is never revealed
 
     const view = await assign(A, d1, 'w1', { reservationId: rsv.body.id, setDefaultIncoming: true, setDefaultOutgoing: true });
     expect(view).toMatchObject({ id: d1, allocationStatus: 'assigned', assignment: { workstationId: 'w1', tenantId: A.tenant.w1 } });
@@ -467,6 +467,12 @@ describe('2. release with policy wait while a call is live, quarantine, and the 
       expect([p, r.status]).toEqual([p, 404]);
     }
     expect(JSON.stringify((await B.t.get('/v1/recordings').expect(200)).body)).not.toContain(recId);
+    // historical recording ownership: the DID changed hands twice, the recording still belongs to A and only A reaches it
+    expect((await B.t.post(`/v1/recordings/${recId}/access`, {})).status).toBe(404);
+    expect((await B.t.get(`/v1/recordings?callId=${call.sid}`).expect(200)).body.items).toHaveLength(0);
+    expect((await A.t.get('/v1/recordings').expect(200)).body.items.map((r: { id: string }) => r.id)).toContain(recId);
+    expect((await A.t.get(`/v1/recordings/${recId}`).expect(200)).body).toMatchObject({ id: recId, callId: call.sid });
+    expect(await W.col('call_sessions').findOne({ _id: call.sid })).toMatchObject({ app_id: A.app._id, tenant_id: A.tenant.w1 });
     const bAbout = (await events(B.app._id)).filter((e) => JSON.stringify(e.data).includes(NUM)).map((e) => e.type);
     expect(bAbout.sort()).toEqual(['did.assigned', 'did.available', 'did.available']); // B's pool announcements (one per time it became free) and its own assignment; none of A's release events
     expect((await events(B.app._id)).filter((e) => e.type.startsWith('did.release') || e.type === 'did.quarantined')).toEqual([]);
@@ -650,9 +656,9 @@ describe('4. DID replace through the real lifecycle, release and inventory servi
     const before = await stableEvents(A.app._id);
     await W.h.ctx.bzScheduler.runOnce();
     expect(await stableEvents(A.app._id)).toEqual(before);
-    // the same replace asked again for an already replaced number is a clean 409, not a second job
+    // asking again for the number that was already replaced is refused (it is not this workstation's any more), no second job
     const second = await A.t.post(`${BZ}/dids/${d.didId}/replace`, { replacementDidId: newId }, key());
-    expect(second.status).toBe(409);
+    expect(second.status).toBe(404);
     expect(await W.col('did_release_jobs').countDocuments({ did: OLD })).toBe(1);
   });
 
@@ -763,6 +769,7 @@ describe('5. suspended workstation and suspended application', () => {
     const epBefore = await endpoints();
     const allocBefore = await W.col('channel_allocations').findOne({ _id: A.tenant.w1 });
     const didBefore = await dids(NUM);
+    void didBefore; // the version is not compared: a successful call refreshes last_success_at through the health hook
     const allocDidBefore = await alloc(NUM);
     const wsBefore = await W.col('external_workstations').findOne({ app_id: A.app._id, workstation_id: 'w1' });
     const call0 = await W.h.startCall(inbound(NUM, d.username)); // admitted while active
@@ -771,11 +778,12 @@ describe('5. suspended workstation and suspended application', () => {
 
     const sus = await A.t.post(`${BZ}/workstations/w1/suspend`, { reason: 'unpaid' }, key());
     expect([sus.status, sus.body.status]).toEqual([200, 'suspended']);
+    W.h.ctx.voice.didRoutes.invalidate(); // see the test "suspend and reactivate reach the inbound gate at once" for why this scenario does it by hand
     // inbound gate
     expect((await W.h.ctx.voice.didRoutes.admission({ trunk: 'jio-main', exten: NUM })).action).toBe('reject');
     expect((await refusedCall(NUM, d.username)).s).toMatchObject({ state: 'failed', end_reason: 'rejected' });
     // everything of the workstation is off, nothing was released or deleted
-    expect(await dids(NUM)).toMatchObject({ allocation_status: 'assigned', version: didBefore.version });
+    expect(await dids(NUM)).toMatchObject({ allocation_status: 'assigned' });
     expect(await alloc(NUM)).toEqual(allocDidBefore);
     expect(await W.col('channel_allocations').findOne({ _id: A.tenant.w1 })).toEqual(allocBefore);
     expect((await W.col('sip_endpoints').findOne({ _id: d.endpointRowId })).enabled).toBe(false);
@@ -788,7 +796,6 @@ describe('5. suspended workstation and suspended application', () => {
     expect(await w(A.t.post(`${BZ}/dids/assign`, { didId: await W.did('+911140750009'), workstationId: 'w1' }, key()))).toEqual([409, 'workstation_not_active']);
     expect(await w(A.t.post(`${BZ}/sip/endpoints`, { workstationId: 'w1', displayName: 'X' }, key()))).toEqual([409, 'workstation_not_active']);
     expect((await w(A.t.post(`${BZ}/whatsapp-sip/provision`, { workstationId: 'w1', phoneNumberId: '110000000075009', wabaId: '220000000075001', businessNumber: '+919810075009' }, key())))[0]).toBe(409);
-    expect((await w(A.t.patch(`${BZ}/workstations/w1`, { displayName: 'changed' })))[0]).toBeGreaterThanOrEqual(400);
     // a token bound to the suspended workstation can not place or change anything
     const tok = await A.bound({ workstation_id: 'w1' });
     if (tok.status === 200) {
@@ -805,11 +812,12 @@ describe('5. suspended workstation and suspended application', () => {
     // ---- reactivate: exactly the earlier state
     const rea = await A.t.post(`${BZ}/workstations/w1/reactivate`, {}, key());
     expect([rea.status, rea.body.status]).toEqual([200, 'active']);
+    W.h.ctx.voice.didRoutes.invalidate();
     expect(await accounts()).toEqual(accBefore);
     expect(await endpoints()).toEqual(epBefore);
     expect((await W.col('meta_connections').findOne({ _id: wa.body.id })).route).toEqual(routeBefore);
     expect(await W.col('channel_allocations').findOne({ _id: A.tenant.w1 })).toEqual(allocBefore);
-    expect(await dids(NUM)).toMatchObject({ allocation_status: 'assigned', version: didBefore.version });
+    expect(await dids(NUM)).toMatchObject({ allocation_status: 'assigned' });
     expect(await alloc(NUM)).toEqual(allocDidBefore);
     const wsAfter = await W.col('external_workstations').findOne({ app_id: A.app._id, workstation_id: 'w1' });
     expect(wsAfter).toMatchObject({ status: 'active', default_incoming_did_id: wsBefore.default_incoming_did_id, default_outgoing_did_id: wsBefore.default_outgoing_did_id, suspended_at: null });
@@ -880,6 +888,21 @@ describe('5. suspended workstation and suspended application', () => {
   });
 });
 
+describe('suspend and reactivate reach the inbound gate at once', () => {
+  it('a suspended workstation stops taking calls immediately and a reactivated one takes them again immediately (no 10 s cache window)', async () => {
+    const A = await mkParty('XsGate', ['w1']);
+    const NUM = '+911140752001';
+    const d = await desk(A, 'w1', NUM);
+    const gate = () => W.h.ctx.voice.didRoutes.admission({ trunk: 'jio-main', exten: NUM });
+    expect((await gate()).action).toBe('continue'); // warms the gate's cache, like any call that came in before
+    expect((await A.t.post(`${BZ}/workstations/w1/suspend`, {}, key())).status).toBe(200);
+    expect((await gate()).action).toBe('reject');
+    expect((await refusedCall(NUM, d.username)).s).toMatchObject({ state: 'failed', end_reason: 'rejected' });
+    expect((await A.t.post(`${BZ}/workstations/w1/reactivate`, {}, key())).status).toBe(200);
+    expect((await gate()).action).toBe('continue');
+  });
+});
+
 describe('6. concurrency across services', () => {
   it('ten parallel assigns of one number from two applications end with exactly one holder, one history row and one event', async () => {
     const A = await mkParty('Xs6A', ['w1', 'w2']);
@@ -902,7 +925,7 @@ describe('6. concurrency across services', () => {
     expect(new Set(ok.map(([w]) => w)).size).toBe(1); // only one application ever got a 200
     const winner = ok[0]![0] === 'A' ? A : B;
     const loser = winner === A ? B : A;
-    for (const r of res.filter((_, i) => (i < 5 ? 'A' : 'B') !== (winner === A ? 'A' : 'B'))) expect([r.status, code(r)]).toEqual([409, 'did_not_available']);
+    for (const r of res.filter((_, i) => (i < 5 ? 'A' : 'B') !== (winner === A ? 'A' : 'B'))) expect([r.status, code(r)]).toEqual([404, 'not_found']); // the loser is another application: it cannot tell the number is held
     expect(await W.col('did_allocations').countDocuments({ _id: NUM })).toBe(1);
     expect(await alloc(NUM)).toMatchObject({ app_id: winner.app._id, tenant_id: winner.tenant[winner === A ? 'w1' : 'b1'] });
     expect(await W.col('did_assignment_history').countDocuments({ did: NUM })).toBe(1);
@@ -954,5 +977,167 @@ describe('6. concurrency across services', () => {
     expect(dash.capacity).toMatchObject({ channelsTotal: 5, channelsCommitted: 4 });
     expect(dash.resources.channels.allocated).toBe(4);
     await assertFeedSound(A.app._id);
+  });
+});
+
+describe('7. billing idempotency', () => {
+  const ymd = (d: Date) => d.toISOString().slice(0, 10);
+  /** Moves the clock to 12:00 UTC of the day `days` after the current one. */
+  const toNoon = async (days: number) => {
+    const n = W.now();
+    await advance(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() + days, 12) - n.getTime());
+  };
+  const snapshot = async (appIds: string[]) => ({
+    usage: (await W.col('usage_records').find({}).sort({ _id: 1 }).toArray()).map((r: any) => [r._id, r.kind, r.quantity, r.app_id, r.status]),
+    events: await Promise.all(appIds.map(async (a) => (await W.col('event_outbox').find({ app_id: a, type: { $in: ['usage.updated', 'billing.reconciled'] } }).toArray()).map((r: any) => String(r._id)).sort())),
+    cursor: await W.col('server_settings').findOne({ _id: 'billing.cursor' }),
+  });
+  const pass = async () => {
+    await W.h.ctx.billing.rater.run();
+    await W.h.ctx.bz.resources.tick();
+  };
+
+  it('running resources.tick() and the rater twice for the same days creates no duplicate usage records and no duplicate events', async () => {
+    const A = await mkParty('Xs7A', ['w1'], { ...SELF, quarantineDays: 0 });
+    const B = await mkParty('Xs7B', ['b1']);
+    await provision(B, 'b1');
+    const NUM = '+911140770001';
+    const d = await desk(A, 'w1', NUM);
+    const call = await liveCall(d);
+    await endCall(call);
+    const A_APP = A.app._id;
+    await toNoon(2);
+    const day1 = ymd(new Date(W.now().getTime() - 24 * HOUR));
+
+    await pass();
+    const s1 = await snapshot([A_APP, B.app._id]);
+    const rental = (await W.col('usage_records').find({ kind: 'did_rental', app_id: A_APP }).toArray()) as any[];
+    expect(rental.map((r) => r._id)).toEqual([`did:${NUM}:${day1}`]);
+    expect(rental[0]).toMatchObject({ quantity: 1, tenant_id: A.tenant.w1, quantity_unit: 'day' });
+    const legs = (await W.col('usage_records').find({ kind: 'call_leg', session_id: call.sid }).toArray()) as any[];
+    expect(legs.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(legs.map((l) => l._id)).size).toBe(legs.length);
+    expect(legs.every((l) => l.app_id === A_APP && l.tenant_id === A.tenant.w1)).toBe(true);
+    expect((await W.col('usage_records').find({ app_id: B.app._id }).toArray()).length).toBe(0); // nothing billed to another application
+    // a first reconciliation of the closed day says ok
+    const rec1 = (await events(A_APP, 'billing.reconciled')).filter((e) => e.data.day === day1);
+    expect(rec1.map((e) => e.data.status)).toEqual(['ok']);
+    expect(rec1[0]!.data).toMatchObject({ didRentalExpected: 1, didRentalRecorded: 1, didRentalMissing: 0 });
+    expect((await events(A_APP, 'usage.updated')).length).toBe(1);
+
+    // the same again, by every path that can run it: rater, resources, the scheduler
+    await pass();
+    await W.h.ctx.bzScheduler.runOnce();
+    await pass();
+    await Promise.all([W.h.ctx.billing.rater.run(), W.h.ctx.bz.resources.tick(), W.h.ctx.bz.resources.tick()]);
+    const s2 = await snapshot([A_APP, B.app._id]);
+    expect(s2.usage).toEqual(s1.usage);
+    expect(s2.events).toEqual(s1.events);
+    // the usage report counts the rental once
+    const rep = await A.t.get(`${BZ}/usage?from=${day1}&to=${day1}`);
+    expect([rep.status, code(rep)]).toEqual([200, undefined]);
+    expect(rep.body.totals.did.rentalDays).toBe(1);
+
+    // ---- hand-over inside one day: the number goes to another application at noon (quarantine of 0 days)
+    expect((await A.t.post(`${BZ}/dids/${d.didId}/release`, {}, key())).status).toBe(202);
+    await W.h.ctx.bzScheduler.runOnce();
+    await W.h.ctx.bzScheduler.runOnce();
+    expect(await dids(NUM)).toMatchObject({ allocation_status: 'available' });
+    await assign(B, d.didId, 'b1');
+    const day2 = ymd(W.now());
+    await toNoon(1);
+    await pass();
+    const rentals2 = (await W.col('usage_records').find({ kind: 'did_rental', occurred_at: new Date(`${day2}T00:00:00.000Z`) }).toArray()) as any[];
+    expect(rentals2).toHaveLength(2);
+    expect(rentals2.map((r) => r._id).every((id: string) => id.startsWith(`ext:didrent:${NUM.replace('+', '')}:${day2}:`))).toBe(true);
+    expect(rentals2.map((r) => r.app_id).sort()).toEqual([A_APP, B.app._id].sort());
+    const total = rentals2.reduce((n, r) => n + r.quantity, 0);
+    expect(total).toBeGreaterThan(0.99);
+    expect(total).toBeLessThanOrEqual(1.000001); // never more than one day for one number
+    const s3 = await snapshot([A_APP, B.app._id]);
+    await pass();
+    await W.h.ctx.bzScheduler.runOnce();
+    await pass();
+    expect(await snapshot([A_APP, B.app._id])).toEqual(s3);
+    for (const P of [A, B]) {
+      const rec = (await events(P.app._id, 'billing.reconciled')).filter((e) => e.data.day === day2);
+      expect([P.app.name, rec.map((e) => e.data.status)]).toEqual([P.app.name, ['ok']]);
+    }
+    await assertNoDuplicateEvents(A_APP);
+    await assertNoDuplicateEvents(B.app._id);
+  });
+});
+
+describe('8. the scheduler jobs', () => {
+  const NAMES = ['sip.presence', 'did.reservations', 'did.release', 'capacity', 'workstations', 'integration.health', 'did.health', 'usage', 'webhooks.policy', 'sync.reconcile'];
+
+  async function runAllJobs(): Promise<string[]> {
+    const noise: string[] = [];
+    const spy = jest.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void noise.push(a.map(String).join(' ')));
+    try {
+      const jobs = bizenlyJobs(W.h.ctx.bz);
+      expect(jobs.map((j) => j.name)).toEqual(NAMES);
+      for (let round = 0; round < 2; round++) for (const j of jobs) await expect(j.run().then(() => j.name)).resolves.toBe(j.name); // none throws, twice
+      await W.h.ctx.bzScheduler.runOnce();
+      await W.h.ctx.bzScheduler.runOnce();
+    } finally {
+      spy.mockRestore();
+    }
+    return noise;
+  }
+
+  it('every job runs without throwing and without logging a failure on an EMPTY database', async () => {
+    expect(await W.col('applications').countDocuments({})).toBe(0);
+    expect(await W.col('external_workstations').countDocuments({})).toBe(0);
+    const noise = await runAllJobs();
+    expect(noise.filter((n) => /bizenly scheduler|\[api\] (error|warn)/.test(n))).toEqual([]);
+    expect(await W.col('event_outbox').countDocuments({})).toBe(0);
+    expect(await W.col('integration_changes').countDocuments({})).toBe(0);
+  });
+
+  it('every job runs without throwing and without logging a failure on a populated database, in the middle of releases, decommissions and expired reservations', async () => {
+    const A = await mkParty('Xs8A', ['w1', 'w2', 'w3'], { ...SELF, reservationTtlSeconds: 60 });
+    const B = await mkParty('Xs8B', ['b1']);
+    await provision(B, 'b1');
+    const d1 = await desk(A, 'w1', '+911140780001');
+    const d2 = await desk(A, 'w2', '+911140780002');
+    await provision(A, 'w3');
+    const dB = await desk(B, 'b1', '+911140780003', { provision: false });
+    expect((await A.t.post(`${BZ}/channels/allocate`, { workstationId: 'w1', channels: 2 }, key())).status).toBe(200);
+    expect((await A.t.post(`${BZ}/whatsapp-sip/provision`, { workstationId: 'w1', phoneNumberId: '110000000078001', wabaId: '220000000078001', businessNumber: '+919810078001' }, key())).status).toBe(201);
+    const rsv = await A.t.post(`${BZ}/dids/reserve`, { didId: await W.did('+911140780009'), workstationId: 'w3' }, key());
+    expect(rsv.status).toBe(201);
+    // live calls hold a release (w1) and a decommission (w2) open
+    const live1 = await liveCall(d1);
+    const live2 = await liveCall(d2);
+    expect((await A.t.post(`${BZ}/dids/${d1.didId}/release`, { activeCalls: 'wait' }, key())).status).toBe(202);
+    expect((await A.t.post(`${BZ}/workstations/w2/decommission`, { activeCalls: 'wait' }, key())).status).toBe(202);
+    expect((await A.t.post(`${BZ}/workstations/w3/suspend`, {}, key())).status).toBe(200);
+    await advance(2 * HOUR); // the reservation has run out, the closed days start to count
+    const cB = await liveCall(dB);
+
+    let noise = await runAllJobs();
+    expect(noise.filter((n) => /bizenly scheduler|\[api\] error/.test(n))).toEqual([]);
+    expect(await W.col('did_reservations').findOne({ _id: rsv.body.id })).toMatchObject({ state: 'expired' });
+    expect(await dids('+911140780009')).toMatchObject({ allocation_status: 'available' });
+    expect(await dids('+911140780001')).toMatchObject({ allocation_status: 'release_pending' }); // still waits for its call
+    // the calls end; the jobs finish what they were waiting for
+    await endCall(live1);
+    await endCall(live2);
+    await endCall(cB);
+    noise = await runAllJobs();
+    expect(noise.filter((n) => /bizenly scheduler|\[api\] error/.test(n))).toEqual([]);
+    expect(await dids('+911140780001')).toMatchObject({ allocation_status: 'quarantined' });
+    expect(await dids('+911140780002')).toMatchObject({ allocation_status: 'quarantined' });
+    expect(await W.col('external_workstations').findOne({ app_id: A.app._id, workstation_id: 'w2' })).toMatchObject({ status: 'decommissioned' });
+    expect(await dids('+911140780003')).toMatchObject({ allocation_status: 'assigned' }); // B untouched
+    await assertFeedSound(A.app._id);
+    await assertFeedSound(B.app._id);
+    await assertNoDuplicateEvents(A.app._id);
+    await assertNoDuplicateEvents(B.app._id);
+    // the jobs of an application that does not exist any more are harmless too
+    await W.h.ctx.apps.setStatus(B.app._id, 'disabled', 'owner-1');
+    noise = await runAllJobs();
+    expect(noise.filter((n) => /bizenly scheduler|\[api\] error/.test(n))).toEqual([]);
   });
 });

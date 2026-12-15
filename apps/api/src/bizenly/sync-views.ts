@@ -50,6 +50,7 @@ export function sipEndpointView(va: VoiceAccountDoc, ep: EndpointDoc | null, cal
     registered: null,
     sip: { username: ep?.username ?? '', extension: ep?.extension ?? '' },
     webrtc: !!ep?.webrtc,
+    dtmfMode: ep?.webrtc ? 'rfc4733' : (ep?.dtmf_mode ?? 'rfc4733'),
     incomingMode: va.incoming_mode ?? 'sip',
     outbound,
     createdAt: va.created_at.toISOString(),
@@ -71,5 +72,20 @@ export function whatsappAccountView(c: MetaConnectionDoc, workstationId: string 
     callingDirection: c.calling_direction,
     routingActive: c.state !== 'disabled' && c.state !== 'error' && workstationActive,
     version: c.version,
+    sipHost: c.sip.hostname ?? null,
+    transport: 'tls',
+    mediaEncryption: { protocol: 'srtp', keyExchange: c.sip.srtp },
+    callingStatus: c.capabilities?.calling_status ?? null,
+    callingEligibility: c.capabilities?.can_receive_call_sip ?? null,
+    outboundEnabled: c.outbound_enabled,
+    route: {
+      kind: c.route.kind,
+      voiceAccountId: c.route.kind === 'voice_account' ? c.route.voice_account_id : null,
+      flowId: c.route.kind === 'ivr' ? c.route.flow_id : null,
+      agentId: c.route.kind === 'ai_agent' ? c.route.agent_id : null,
+    },
+    webhookVerifiedAt: c.evidence.webhook_verified_at ? c.evidence.webhook_verified_at.toISOString() : null,
+    lastCheckedAt: c.capabilities?.checked_at ? c.capabilities.checked_at.toISOString() : null,
+    lastError: c.last_error ? { code: c.last_error.code, message: c.last_error.message, at: c.last_error.at.toISOString() } : null,
   };
 }

@@ -387,6 +387,34 @@ export function DidAttributeEditor({ appId, did, onSaved }: { appId: string; did
   );
 }
 
+/** Owner maintenance: while on, the number is not offered for reservation or assignment (it keeps its holder and its calls). */
+function MaintenanceToggle({ appId, did, onChanged }: { appId: string; did: BzOwnerDid; onChanged: () => void }) {
+  const act = useAction();
+  const withStepUp = useStepUp();
+  const [reason, setReason] = useState('');
+  const on = did.ownerMaintenance === true;
+  return (
+    <div className="mt-3 rounded border border-slate-200 p-3 text-sm" data-testid="did-maintenance">
+      <div className="flex flex-wrap items-center gap-2">
+        <strong>Maintenance</strong>
+        <Badge tone={on ? 'amber' : 'gray'}>{on ? 'on' : 'off'}</Badge>
+        <input className="input w-56" placeholder="Reason (optional)" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Maintenance reason" data-testid="did-maintenance-reason" />
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={act.busy}
+          onClick={() => void act.run(() => withStepUp(() => bzDids.setMaintenance(appId, did.id ?? did.number, { on: !on, ...(reason.trim() ? { reason: reason.trim() } : {}) }))).then((r) => r && onChanged())}
+          data-testid="did-maintenance-toggle"
+        >
+          {on ? 'End maintenance' : 'Start maintenance'}
+        </button>
+      </div>
+      <p className="mt-1 text-xs text-slate-500">Use it while you move the number to another connection. It stays out of the available pool; existing calls are not touched. Needs fresh two-factor confirmation and is audited.</p>
+      <ErrorNote error={act.error} />
+    </div>
+  );
+}
+
 /** Detail of one DID: facts, health checks, release jobs, quarantine and history; optionally the owner editor. */
 export function DidDetailPanel({ appId, didRef, editable, onClose, onChanged }: { appId: string; didRef: string; editable?: boolean; onClose: () => void; onChanged?: () => void }) {
   const res = useResource(() => bzDids.detail(appId, didRef), [appId, didRef]);
@@ -444,6 +472,8 @@ export function DidDetailPanel({ appId, didRef, editable, onClose, onChanged }: 
               <dd className="font-mono text-xs">{d.did.version}</dd>
             </div>
           </dl>
+
+          {editable && <MaintenanceToggle appId={appId} did={d.did} onChanged={() => { void res.reload(true); onChanged?.(); }} />}
 
           {editable && (
             <DidAttributeEditor

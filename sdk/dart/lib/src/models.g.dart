@@ -1,5 +1,5 @@
 // GENERATED FILE. Do not edit by hand; run scripts/gen-sdk.sh (it regenerates this from /v1/openapi.json).
-// API version 0.8.5
+// API version 0.9.0
 // ignore_for_file: unnecessary_cast, unnecessary_null_comparison
 
 /// Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key.
@@ -8,6 +8,7 @@ const Map<String, Map<String, Object?>> operations = {
   "addCallParticipant": {'method': "post", 'path': "/v1/calls/{id}/participants", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "addOptOut": {'method': "post", 'path': "/v1/compliance/opt-outs", 'scope': "compliance:write", 'idempotent': false, 'status': 201},
   "answerCall": {'method': "post", 'path': "/v1/calls/{id}/answer", 'scope': "calls:control", 'idempotent': false, 'status': 200},
+  "archiveIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/archive", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "billingSummary": {'method': "get", 'path': "/v1/billing/summary", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "bzAllocateChannels": {'method': "post", 'path': "/v1/integrations/bizenly/channels/allocate", 'scope': "channels:manage", 'idempotent': true, 'status': 200},
   "bzArchiveWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations/{id}/archive", 'scope': "workstations:manage", 'idempotent': true, 'status': 200},
@@ -25,6 +26,7 @@ const Map<String, Map<String, Object?>> operations = {
   "bzGetDid": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "bzGetDidHistory": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}/history", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "bzGetDidReplacementCandidates": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}/replacement-candidates", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzGetDidUsage": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
   "bzGetEntitlements": {'method': "get", 'path': "/v1/integrations/bizenly/entitlements", 'scope': "integration:read", 'idempotent': false, 'status': 200},
   "bzGetHealth": {'method': "get", 'path': "/v1/integrations/bizenly/health", 'scope': "integration:read", 'idempotent': false, 'status': 200},
   "bzGetOperation": {'method': "get", 'path': "/v1/integrations/bizenly/operations/{id}", 'scope': "integration:read", 'idempotent': false, 'status': 200},
@@ -57,7 +59,7 @@ const Map<String, Map<String, Object?>> operations = {
   "bzSetWorkstationChannels": {'method': "patch", 'path': "/v1/integrations/bizenly/workstations/{id}/channels", 'scope': "channels:manage", 'idempotent': false, 'status': 200},
   "bzSuspendWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations/{id}/suspend", 'scope': "workstations:manage", 'idempotent': true, 'status': 200},
   "bzSyncChanges": {'method': "get", 'path': "/v1/integrations/bizenly/sync/changes", 'scope': "integration:read", 'idempotent': false, 'status': 200},
-  "bzSyncResync": {'method': "post", 'path': "/v1/integrations/bizenly/sync/resync", 'scope': "integration:read", 'idempotent': true, 'status': 202},
+  "bzSyncResync": {'method': "post", 'path': "/v1/integrations/bizenly/sync/resync", 'scope': "workstations:manage", 'idempotent': true, 'status': 202},
   "bzSyncSnapshot": {'method': "get", 'path': "/v1/integrations/bizenly/sync/snapshot", 'scope': "integration:read", 'idempotent': false, 'status': 200},
   "bzSyncStatus": {'method': "get", 'path': "/v1/integrations/bizenly/sync/status", 'scope': "integration:read", 'idempotent': false, 'status': 200},
   "bzTestWebhook": {'method': "post", 'path': "/v1/integrations/bizenly/webhooks/{id}/test", 'scope': "webhooks:manage", 'idempotent': true, 'status': 202},
@@ -91,6 +93,8 @@ const Map<String, Map<String, Object?>> operations = {
   "getCallTranscript": {'method': "get", 'path': "/v1/calls/{id}/transcript", 'scope': "transcripts:read", 'idempotent': false, 'status': 200},
   "getDevice": {'method': "get", 'path': "/v1/devices/{id}", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "getIvrFlow": {'method': "get", 'path': "/v1/ivr/flows/{id}", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "getIvrPromptAudio": {'method': "get", 'path': "/v1/ivr/prompts/{id}/audio", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "getIvrRun": {'method': "get", 'path': "/v1/ivr/runs/{sessionId}", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "getMetaConnection": {'method': "get", 'path': "/v1/integrations/meta/connections/{id}", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
   "getOptOut": {'method': "get", 'path': "/v1/compliance/opt-outs/{number}", 'scope': "compliance:write", 'idempotent': false, 'status': 200},
   "getRecording": {'method': "get", 'path': "/v1/recordings/{id}", 'scope': "recordings:read", 'idempotent': false, 'status': 200},
@@ -109,7 +113,11 @@ const Map<String, Map<String, Object?>> operations = {
   "listDevices": {'method': "get", 'path': "/v1/devices", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "listDidRoutes": {'method': "get", 'path': "/v1/did-routes", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "listDids": {'method': "get", 'path': "/v1/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "listIvrCallbacks": {'method': "get", 'path': "/v1/ivr/callbacks", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "listIvrFlows": {'method': "get", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "listIvrFlowVersions": {'method': "get", 'path': "/v1/ivr/flows/{id}/versions", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "listIvrPrompts": {'method': "get", 'path': "/v1/ivr/flows/{id}/prompts", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
+  "listIvrRuns": {'method': "get", 'path': "/v1/ivr/runs", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "listMetaConnections": {'method': "get", 'path': "/v1/integrations/meta/connections", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
   "listRecordings": {'method': "get", 'path': "/v1/recordings", 'scope': "recordings:read", 'idempotent': false, 'status': 200},
   "listStatements": {'method': "get", 'path': "/v1/billing/statements", 'scope': "billing:read", 'idempotent': false, 'status': 200},
@@ -150,14 +158,18 @@ const Map<String, Map<String, Object?>> operations = {
   "stopCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
   "stopCallRecording": {'method': "post", 'path': "/v1/calls/{id}/recording/stop", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "stopCallTranslation": {'method': "post", 'path': "/v1/calls/{id}/translation/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
+  "synthesizeIvrPrompt": {'method': "post", 'path': "/v1/ivr/prompts/{id}/synthesize", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "token": {'method': "post", 'path': "/v1/auth/token", 'scope': null, 'idempotent': false, 'status': 200},
   "transferCall": {'method': "post", 'path': "/v1/calls/{id}/transfer", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "unarchiveIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/unarchive", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "unmuteCall": {'method': "post", 'path': "/v1/calls/{id}/unmute", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "updateAiAgentDraft": {'method': "patch", 'path': "/v1/ai/agents/{id}/draft", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "updateDeviceToken": {'method': "post", 'path': "/v1/devices/{id}/token", 'scope': "devices:write", 'idempotent': true, 'status': 200},
   "updateIvrFlowDraft": {'method': "patch", 'path': "/v1/ivr/flows/{id}/draft", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "updateVoiceAccount": {'method': "patch", 'path': "/v1/voice-accounts/{id}", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
+  "uploadIvrPromptAudio": {'method': "post", 'path': "/v1/ivr/prompts/{id}/audio", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "usage": {'method': "get", 'path': "/v1/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "validateIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/validate", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "waapiStatus": {'method': "get", 'path': "/v1/waapi/status", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
 };
 
@@ -1283,9 +1295,9 @@ class BzChannelAllocation {
   final int? maxCallDurationSec;
   final int? dailyMinutes;
   final int? monthlyMinutes;
-  final int aiSessions;
-  final int translationSessions;
-  final int conferenceLegs;
+  final int? aiSessions;
+  final int? translationSessions;
+  final int? conferenceLegs;
   final int? aiBudgetMinor;
   final int inUse;
   final int inUseInbound;
@@ -1308,9 +1320,9 @@ class BzChannelAllocation {
     this.maxCallDurationSec,
     this.dailyMinutes,
     this.monthlyMinutes,
-    required this.aiSessions,
-    required this.translationSessions,
-    required this.conferenceLegs,
+    this.aiSessions,
+    this.translationSessions,
+    this.conferenceLegs,
     this.aiBudgetMinor,
     required this.inUse,
     required this.inUseInbound,
@@ -1334,9 +1346,9 @@ class BzChannelAllocation {
         maxCallDurationSec: json["maxCallDurationSec"] == null ? null : (json["maxCallDurationSec"] as num).toInt(),
         dailyMinutes: json["dailyMinutes"] == null ? null : (json["dailyMinutes"] as num).toInt(),
         monthlyMinutes: json["monthlyMinutes"] == null ? null : (json["monthlyMinutes"] as num).toInt(),
-        aiSessions: (json["aiSessions"] as num).toInt(),
-        translationSessions: (json["translationSessions"] as num).toInt(),
-        conferenceLegs: (json["conferenceLegs"] as num).toInt(),
+        aiSessions: json["aiSessions"] == null ? null : (json["aiSessions"] as num).toInt(),
+        translationSessions: json["translationSessions"] == null ? null : (json["translationSessions"] as num).toInt(),
+        conferenceLegs: json["conferenceLegs"] == null ? null : (json["conferenceLegs"] as num).toInt(),
         aiBudgetMinor: json["aiBudgetMinor"] == null ? null : (json["aiBudgetMinor"] as num).toInt(),
         inUse: (json["inUse"] as num).toInt(),
         inUseInbound: (json["inUseInbound"] as num).toInt(),
@@ -1360,9 +1372,9 @@ class BzChannelAllocation {
         if (maxCallDurationSec != null) "maxCallDurationSec": maxCallDurationSec!,
         if (dailyMinutes != null) "dailyMinutes": dailyMinutes!,
         if (monthlyMinutes != null) "monthlyMinutes": monthlyMinutes!,
-        "aiSessions": aiSessions,
-        "translationSessions": translationSessions,
-        "conferenceLegs": conferenceLegs,
+        if (aiSessions != null) "aiSessions": aiSessions!,
+        if (translationSessions != null) "translationSessions": translationSessions!,
+        if (conferenceLegs != null) "conferenceLegs": conferenceLegs!,
         if (aiBudgetMinor != null) "aiBudgetMinor": aiBudgetMinor!,
         "inUse": inUse,
         "inUseInbound": inUseInbound,
@@ -1463,6 +1475,7 @@ class BzCreateSipEndpointRequest {
   final List<String>? codecs;
   final int? maxContacts;
   final bool? webrtc;
+  final String? dtmfMode;
   final String? incomingMode;
 
   const BzCreateSipEndpointRequest({
@@ -1474,6 +1487,7 @@ class BzCreateSipEndpointRequest {
     this.codecs,
     this.maxContacts,
     this.webrtc,
+    this.dtmfMode,
     this.incomingMode,
   });
 
@@ -1486,6 +1500,7 @@ class BzCreateSipEndpointRequest {
         codecs: json["codecs"] == null ? null : (json["codecs"] as List<dynamic>).map((e) => e as String).toList(),
         maxContacts: json["maxContacts"] == null ? null : (json["maxContacts"] as num).toInt(),
         webrtc: json["webrtc"] == null ? null : json["webrtc"] as bool,
+        dtmfMode: json["dtmfMode"] == null ? null : json["dtmfMode"] as String,
         incomingMode: json["incomingMode"] == null ? null : json["incomingMode"] as String,
       );
 
@@ -1498,6 +1513,7 @@ class BzCreateSipEndpointRequest {
         if (codecs != null) "codecs": codecs!.map((e) => e).toList(),
         if (maxContacts != null) "maxContacts": maxContacts!,
         if (webrtc != null) "webrtc": webrtc!,
+        if (dtmfMode != null) "dtmfMode": dtmfMode!,
         if (incomingMode != null) "incomingMode": incomingMode!,
       };
 }
@@ -2018,6 +2034,123 @@ class BzDidResult {
 
   Map<String, dynamic> toJson() => {
         "did": did.toJson(),
+      };
+}
+
+/// Call counts, talk time and accrued rental of one DID in a day range (calls are limited to this application and, for a workstation-bound token, to its workstations).
+class BzDidUsage {
+  final String didId;
+  final String number;
+  final String from;
+  final String to;
+  final int activeCalls;
+  final BzDidUsageCalls calls;
+  final int rentalDays;
+  final BzDidUsageMonthlyCost? monthlyCost;
+  final BzDidUsageAccruedRental? accruedRental;
+
+  const BzDidUsage({
+    required this.didId,
+    required this.number,
+    required this.from,
+    required this.to,
+    required this.activeCalls,
+    required this.calls,
+    required this.rentalDays,
+    this.monthlyCost,
+    this.accruedRental,
+  });
+
+  factory BzDidUsage.fromJson(Map<String, dynamic> json) => BzDidUsage(
+        didId: json["didId"] as String,
+        number: json["number"] as String,
+        from: json["from"] as String,
+        to: json["to"] as String,
+        activeCalls: (json["activeCalls"] as num).toInt(),
+        calls: BzDidUsageCalls.fromJson(json["calls"] as Map<String, dynamic>),
+        rentalDays: (json["rentalDays"] as num).toInt(),
+        monthlyCost: json["monthlyCost"] == null ? null : BzDidUsageMonthlyCost.fromJson(json["monthlyCost"] as Map<String, dynamic>),
+        accruedRental: json["accruedRental"] == null ? null : BzDidUsageAccruedRental.fromJson(json["accruedRental"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "didId": didId,
+        "number": number,
+        "from": from,
+        "to": to,
+        "activeCalls": activeCalls,
+        "calls": calls.toJson(),
+        "rentalDays": rentalDays,
+        if (monthlyCost != null) "monthlyCost": monthlyCost!.toJson(),
+        if (accruedRental != null) "accruedRental": accruedRental!.toJson(),
+      };
+}
+
+class BzDidUsageAccruedRental {
+  final int amountMinor;
+  final String currency;
+
+  const BzDidUsageAccruedRental({
+    required this.amountMinor,
+    required this.currency,
+  });
+
+  factory BzDidUsageAccruedRental.fromJson(Map<String, dynamic> json) => BzDidUsageAccruedRental(
+        amountMinor: (json["amountMinor"] as num).toInt(),
+        currency: json["currency"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "amountMinor": amountMinor,
+        "currency": currency,
+      };
+}
+
+class BzDidUsageCalls {
+  final int inbound;
+  final int outbound;
+  final int answered;
+  final int talkSeconds;
+
+  const BzDidUsageCalls({
+    required this.inbound,
+    required this.outbound,
+    required this.answered,
+    required this.talkSeconds,
+  });
+
+  factory BzDidUsageCalls.fromJson(Map<String, dynamic> json) => BzDidUsageCalls(
+        inbound: (json["inbound"] as num).toInt(),
+        outbound: (json["outbound"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "inbound": inbound,
+        "outbound": outbound,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+      };
+}
+
+class BzDidUsageMonthlyCost {
+  final int amountMinor;
+  final String currency;
+
+  const BzDidUsageMonthlyCost({
+    required this.amountMinor,
+    required this.currency,
+  });
+
+  factory BzDidUsageMonthlyCost.fromJson(Map<String, dynamic> json) => BzDidUsageMonthlyCost(
+        amountMinor: (json["amountMinor"] as num).toInt(),
+        currency: json["currency"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "amountMinor": amountMinor,
+        "currency": currency,
       };
 }
 
@@ -3243,6 +3376,7 @@ class BzSipEndpoint {
   final bool? registered;
   final BzSipEndpointSip sip;
   final bool webrtc;
+  final String dtmfMode;
   final String incomingMode;
   final BzSipEndpointOutbound? outbound;
   final String createdAt;
@@ -3260,6 +3394,7 @@ class BzSipEndpoint {
     this.registered,
     required this.sip,
     required this.webrtc,
+    required this.dtmfMode,
     required this.incomingMode,
     this.outbound,
     required this.createdAt,
@@ -3278,6 +3413,7 @@ class BzSipEndpoint {
         registered: json["registered"] == null ? null : json["registered"] as bool,
         sip: BzSipEndpointSip.fromJson(json["sip"] as Map<String, dynamic>),
         webrtc: json["webrtc"] as bool,
+        dtmfMode: json["dtmfMode"] as String,
         incomingMode: json["incomingMode"] as String,
         outbound: json["outbound"] == null ? null : BzSipEndpointOutbound.fromJson(json["outbound"] as Map<String, dynamic>),
         createdAt: json["createdAt"] as String,
@@ -3296,6 +3432,7 @@ class BzSipEndpoint {
         if (registered != null) "registered": registered!,
         "sip": sip.toJson(),
         "webrtc": webrtc,
+        "dtmfMode": dtmfMode,
         "incomingMode": incomingMode,
         if (outbound != null) "outbound": outbound!.toJson(),
         "createdAt": createdAt,
@@ -4501,23 +4638,31 @@ class BzWebhookAction {
   final bool ok;
   final int queued;
   final String? eventId;
+  final bool? delivered;
+  final int? httpStatus;
 
   const BzWebhookAction({
     required this.ok,
     required this.queued,
     this.eventId,
+    this.delivered,
+    this.httpStatus,
   });
 
   factory BzWebhookAction.fromJson(Map<String, dynamic> json) => BzWebhookAction(
         ok: json["ok"] as bool,
         queued: (json["queued"] as num).toInt(),
         eventId: json["eventId"] == null ? null : json["eventId"] as String,
+        delivered: json["delivered"] == null ? null : json["delivered"] as bool,
+        httpStatus: json["httpStatus"] == null ? null : (json["httpStatus"] as num).toInt(),
       );
 
   Map<String, dynamic> toJson() => {
         "ok": ok,
         "queued": queued,
         if (eventId != null) "eventId": eventId!,
+        if (delivered != null) "delivered": delivered!,
+        if (httpStatus != null) "httpStatus": httpStatus!,
       };
 }
 
@@ -4607,6 +4752,16 @@ class BzWhatsappSipAccount {
   final String callingDirection;
   final bool routingActive;
   final int version;
+  final String? sipHost;
+  final String transport;
+  final BzWhatsappSipAccountMediaEncryption mediaEncryption;
+  final String? callingStatus;
+  final String? callingEligibility;
+  final bool outboundEnabled;
+  final BzWhatsappSipAccountRoute route;
+  final String? webhookVerifiedAt;
+  final String? lastCheckedAt;
+  final BzWhatsappSipAccountLastError? lastError;
 
   const BzWhatsappSipAccount({
     required this.id,
@@ -4620,6 +4775,16 @@ class BzWhatsappSipAccount {
     required this.callingDirection,
     required this.routingActive,
     required this.version,
+    this.sipHost,
+    required this.transport,
+    required this.mediaEncryption,
+    this.callingStatus,
+    this.callingEligibility,
+    required this.outboundEnabled,
+    required this.route,
+    this.webhookVerifiedAt,
+    this.lastCheckedAt,
+    this.lastError,
   });
 
   factory BzWhatsappSipAccount.fromJson(Map<String, dynamic> json) => BzWhatsappSipAccount(
@@ -4634,6 +4799,16 @@ class BzWhatsappSipAccount {
         callingDirection: json["callingDirection"] as String,
         routingActive: json["routingActive"] as bool,
         version: (json["version"] as num).toInt(),
+        sipHost: json["sipHost"] == null ? null : json["sipHost"] as String,
+        transport: json["transport"] as String,
+        mediaEncryption: BzWhatsappSipAccountMediaEncryption.fromJson(json["mediaEncryption"] as Map<String, dynamic>),
+        callingStatus: json["callingStatus"] == null ? null : json["callingStatus"] as String,
+        callingEligibility: json["callingEligibility"] == null ? null : json["callingEligibility"] as String,
+        outboundEnabled: json["outboundEnabled"] as bool,
+        route: BzWhatsappSipAccountRoute.fromJson(json["route"] as Map<String, dynamic>),
+        webhookVerifiedAt: json["webhookVerifiedAt"] == null ? null : json["webhookVerifiedAt"] as String,
+        lastCheckedAt: json["lastCheckedAt"] == null ? null : json["lastCheckedAt"] as String,
+        lastError: json["lastError"] == null ? null : BzWhatsappSipAccountLastError.fromJson(json["lastError"] as Map<String, dynamic>),
       );
 
   Map<String, dynamic> toJson() => {
@@ -4648,6 +4823,89 @@ class BzWhatsappSipAccount {
         "callingDirection": callingDirection,
         "routingActive": routingActive,
         "version": version,
+        if (sipHost != null) "sipHost": sipHost!,
+        "transport": transport,
+        "mediaEncryption": mediaEncryption.toJson(),
+        if (callingStatus != null) "callingStatus": callingStatus!,
+        if (callingEligibility != null) "callingEligibility": callingEligibility!,
+        "outboundEnabled": outboundEnabled,
+        "route": route.toJson(),
+        if (webhookVerifiedAt != null) "webhookVerifiedAt": webhookVerifiedAt!,
+        if (lastCheckedAt != null) "lastCheckedAt": lastCheckedAt!,
+        if (lastError != null) "lastError": lastError!.toJson(),
+      };
+}
+
+class BzWhatsappSipAccountLastError {
+  final String code;
+  final String message;
+  final String at;
+
+  const BzWhatsappSipAccountLastError({
+    required this.code,
+    required this.message,
+    required this.at,
+  });
+
+  factory BzWhatsappSipAccountLastError.fromJson(Map<String, dynamic> json) => BzWhatsappSipAccountLastError(
+        code: json["code"] as String,
+        message: json["message"] as String,
+        at: json["at"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "code": code,
+        "message": message,
+        "at": at,
+      };
+}
+
+class BzWhatsappSipAccountMediaEncryption {
+  final String protocol;
+  final String keyExchange;
+
+  const BzWhatsappSipAccountMediaEncryption({
+    required this.protocol,
+    required this.keyExchange,
+  });
+
+  factory BzWhatsappSipAccountMediaEncryption.fromJson(Map<String, dynamic> json) => BzWhatsappSipAccountMediaEncryption(
+        protocol: json["protocol"] as String,
+        keyExchange: json["keyExchange"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "protocol": protocol,
+        "keyExchange": keyExchange,
+      };
+}
+
+/// Where incoming WhatsApp calls are routed.
+class BzWhatsappSipAccountRoute {
+  final String kind;
+  final String? voiceAccountId;
+  final String? flowId;
+  final String? agentId;
+
+  const BzWhatsappSipAccountRoute({
+    required this.kind,
+    this.voiceAccountId,
+    this.flowId,
+    this.agentId,
+  });
+
+  factory BzWhatsappSipAccountRoute.fromJson(Map<String, dynamic> json) => BzWhatsappSipAccountRoute(
+        kind: json["kind"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        flowId: json["flowId"] == null ? null : json["flowId"] as String,
+        agentId: json["agentId"] == null ? null : json["agentId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "kind": kind,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        if (flowId != null) "flowId": flowId!,
+        if (agentId != null) "agentId": agentId!,
       };
 }
 
@@ -5794,6 +6052,7 @@ class CreateVoiceAccountRequest {
   final List<String>? codecs;
   final int? maxContacts;
   final bool? webrtc;
+  final String? dtmfMode;
   final String? incomingMode;
 
   const CreateVoiceAccountRequest({
@@ -5805,6 +6064,7 @@ class CreateVoiceAccountRequest {
     this.codecs,
     this.maxContacts,
     this.webrtc,
+    this.dtmfMode,
     this.incomingMode,
   });
 
@@ -5817,6 +6077,7 @@ class CreateVoiceAccountRequest {
         codecs: json["codecs"] == null ? null : (json["codecs"] as List<dynamic>).map((e) => e as String).toList(),
         maxContacts: json["maxContacts"] == null ? null : (json["maxContacts"] as num).toInt(),
         webrtc: json["webrtc"] == null ? null : json["webrtc"] as bool,
+        dtmfMode: json["dtmfMode"] == null ? null : json["dtmfMode"] as String,
         incomingMode: json["incomingMode"] == null ? null : json["incomingMode"] as String,
       );
 
@@ -5829,6 +6090,7 @@ class CreateVoiceAccountRequest {
         if (codecs != null) "codecs": codecs!.map((e) => e).toList(),
         if (maxContacts != null) "maxContacts": maxContacts!,
         if (webrtc != null) "webrtc": webrtc!,
+        if (dtmfMode != null) "dtmfMode": dtmfMode!,
         if (incomingMode != null) "incomingMode": incomingMode!,
       };
 }
@@ -6230,6 +6492,55 @@ class IceServer {
       };
 }
 
+/// A call-back request stored by a callback node of the application's flow.
+class IvrCallback {
+  final String id;
+  final String sessionId;
+  final String flowId;
+  final String node;
+  final String number;
+  final String? did;
+  final String state;
+  final String dueAt;
+  final String createdAt;
+
+  const IvrCallback({
+    required this.id,
+    required this.sessionId,
+    required this.flowId,
+    required this.node,
+    required this.number,
+    this.did,
+    required this.state,
+    required this.dueAt,
+    required this.createdAt,
+  });
+
+  factory IvrCallback.fromJson(Map<String, dynamic> json) => IvrCallback(
+        id: json["id"] as String,
+        sessionId: json["sessionId"] as String,
+        flowId: json["flowId"] as String,
+        node: json["node"] as String,
+        number: json["number"] as String,
+        did: json["did"] == null ? null : json["did"] as String,
+        state: json["state"] as String,
+        dueAt: json["dueAt"] as String,
+        createdAt: json["createdAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "sessionId": sessionId,
+        "flowId": flowId,
+        "node": node,
+        "number": number,
+        if (did != null) "did": did!,
+        "state": state,
+        "dueAt": dueAt,
+        "createdAt": createdAt,
+      };
+}
+
 /// An IVR flow owned by the application. Calls use the published version.
 class IvrFlow {
   final String id;
@@ -6427,6 +6738,140 @@ class IvrIssue {
       };
 }
 
+/// A spoken prompt of one of the application's IVR flows (text and/or audio). The audio hash and provider settings are not exposed.
+class IvrPrompt {
+  final String id;
+  final String ownerKind;
+  final String ownerId;
+  final String key;
+  final String lang;
+  final String? text;
+  final String? source;
+  final bool hasAudio;
+  final int? durationMs;
+  final String updatedAt;
+
+  const IvrPrompt({
+    required this.id,
+    required this.ownerKind,
+    required this.ownerId,
+    required this.key,
+    required this.lang,
+    this.text,
+    this.source,
+    required this.hasAudio,
+    this.durationMs,
+    required this.updatedAt,
+  });
+
+  factory IvrPrompt.fromJson(Map<String, dynamic> json) => IvrPrompt(
+        id: json["id"] as String,
+        ownerKind: json["ownerKind"] as String,
+        ownerId: json["ownerId"] as String,
+        key: json["key"] as String,
+        lang: json["lang"] as String,
+        text: json["text"] == null ? null : json["text"] as String,
+        source: json["source"] == null ? null : json["source"] as String,
+        hasAudio: json["hasAudio"] as bool,
+        durationMs: json["durationMs"] == null ? null : (json["durationMs"] as num).toInt(),
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "ownerKind": ownerKind,
+        "ownerId": ownerId,
+        "key": key,
+        "lang": lang,
+        if (text != null) "text": text!,
+        if (source != null) "source": source!,
+        "hasAudio": hasAudio,
+        if (durationMs != null) "durationMs": durationMs!,
+        "updatedAt": updatedAt,
+      };
+}
+
+/// One execution of a flow (the call's session id).
+class IvrRun {
+  final String sessionId;
+  final String flowId;
+  final String flowName;
+  final int version;
+  final String startedAt;
+  final String? endedAt;
+  final String? outcome;
+  final String lang;
+  final int steps;
+  final List<IvrRunPathItem> path;
+  final String? error;
+
+  const IvrRun({
+    required this.sessionId,
+    required this.flowId,
+    required this.flowName,
+    required this.version,
+    required this.startedAt,
+    this.endedAt,
+    this.outcome,
+    required this.lang,
+    required this.steps,
+    required this.path,
+    this.error,
+  });
+
+  factory IvrRun.fromJson(Map<String, dynamic> json) => IvrRun(
+        sessionId: json["sessionId"] as String,
+        flowId: json["flowId"] as String,
+        flowName: json["flowName"] as String,
+        version: (json["version"] as num).toInt(),
+        startedAt: json["startedAt"] as String,
+        endedAt: json["endedAt"] == null ? null : json["endedAt"] as String,
+        outcome: json["outcome"] == null ? null : json["outcome"] as String,
+        lang: json["lang"] as String,
+        steps: (json["steps"] as num).toInt(),
+        path: (json["path"] as List<dynamic>).map((e) => IvrRunPathItem.fromJson(e as Map<String, dynamic>)).toList(),
+        error: json["error"] == null ? null : json["error"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessionId": sessionId,
+        "flowId": flowId,
+        "flowName": flowName,
+        "version": version,
+        "startedAt": startedAt,
+        if (endedAt != null) "endedAt": endedAt!,
+        if (outcome != null) "outcome": outcome!,
+        "lang": lang,
+        "steps": steps,
+        "path": path.map((e) => e.toJson()).toList(),
+        if (error != null) "error": error!,
+      };
+}
+
+class IvrRunPathItem {
+  final String node;
+  final String type_;
+  final String at;
+
+  const IvrRunPathItem({
+    required this.node,
+    required this.type_,
+    required this.at,
+  });
+
+  factory IvrRunPathItem.fromJson(Map<String, dynamic> json) => IvrRunPathItem(
+        node: json["node"] as String,
+        type_: json["type"] as String,
+        at: json["at"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "node": node,
+        "type": type_,
+        "at": at,
+      };
+}
+
 class IvrVersion {
   final int version;
   final String createdAt;
@@ -6595,6 +7040,38 @@ class ListDidsResponse {
       };
 }
 
+class ListIvrCallbacksResponse {
+  final List<IvrCallback> items;
+
+  const ListIvrCallbacksResponse({
+    required this.items,
+  });
+
+  factory ListIvrCallbacksResponse.fromJson(Map<String, dynamic> json) => ListIvrCallbacksResponse(
+        items: (json["items"] as List<dynamic>).map((e) => IvrCallback.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+class ListIvrFlowVersionsResponse {
+  final List<IvrVersion> items;
+
+  const ListIvrFlowVersionsResponse({
+    required this.items,
+  });
+
+  factory ListIvrFlowVersionsResponse.fromJson(Map<String, dynamic> json) => ListIvrFlowVersionsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => IvrVersion.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
 class ListIvrFlowsResponse {
   final List<IvrFlow> items;
   final String? nextCursor;
@@ -6606,6 +7083,42 @@ class ListIvrFlowsResponse {
 
   factory ListIvrFlowsResponse.fromJson(Map<String, dynamic> json) => ListIvrFlowsResponse(
         items: (json["items"] as List<dynamic>).map((e) => IvrFlow.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class ListIvrPromptsResponse {
+  final List<IvrPrompt> items;
+
+  const ListIvrPromptsResponse({
+    required this.items,
+  });
+
+  factory ListIvrPromptsResponse.fromJson(Map<String, dynamic> json) => ListIvrPromptsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => IvrPrompt.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+class ListIvrRunsResponse {
+  final List<IvrRun> items;
+  final String? nextCursor;
+
+  const ListIvrRunsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory ListIvrRunsResponse.fromJson(Map<String, dynamic> json) => ListIvrRunsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => IvrRun.fromJson(e as Map<String, dynamic>)).toList(),
         nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
       );
 
@@ -8179,6 +8692,30 @@ class StopCallTranslationResponse {
       };
 }
 
+class SynthesizeIvrPromptRequest {
+  final String providerId;
+  final String? voice;
+  final String? model;
+
+  const SynthesizeIvrPromptRequest({
+    required this.providerId,
+    this.voice,
+    this.model,
+  });
+
+  factory SynthesizeIvrPromptRequest.fromJson(Map<String, dynamic> json) => SynthesizeIvrPromptRequest(
+        providerId: json["providerId"] as String,
+        voice: json["voice"] == null ? null : json["voice"] as String,
+        model: json["model"] == null ? null : json["model"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "providerId": providerId,
+        if (voice != null) "voice": voice!,
+        if (model != null) "model": model!,
+      };
+}
+
 /// A business unit of the application. `usable` is false when it is disabled or its externalRef left the application mapping.
 class Tenant {
   final String id;
@@ -8496,12 +9033,14 @@ class UpdateVoiceAccountRequest {
   final String? displayName;
   final String? externalRef;
   final bool? webrtc;
+  final String? dtmfMode;
   final String? incomingMode;
 
   const UpdateVoiceAccountRequest({
     this.displayName,
     this.externalRef,
     this.webrtc,
+    this.dtmfMode,
     this.incomingMode,
   });
 
@@ -8509,6 +9048,7 @@ class UpdateVoiceAccountRequest {
         displayName: json["displayName"] == null ? null : json["displayName"] as String,
         externalRef: json["externalRef"] == null ? null : json["externalRef"] as String,
         webrtc: json["webrtc"] == null ? null : json["webrtc"] as bool,
+        dtmfMode: json["dtmfMode"] == null ? null : json["dtmfMode"] as String,
         incomingMode: json["incomingMode"] == null ? null : json["incomingMode"] as String,
       );
 
@@ -8516,6 +9056,7 @@ class UpdateVoiceAccountRequest {
         if (displayName != null) "displayName": displayName!,
         if (externalRef != null) "externalRef": externalRef!,
         if (webrtc != null) "webrtc": webrtc!,
+        if (dtmfMode != null) "dtmfMode": dtmfMode!,
         if (incomingMode != null) "incomingMode": incomingMode!,
       };
 }
@@ -8822,6 +9363,38 @@ class UsageTotals {
       };
 }
 
+class ValidateIvrFlowRequest {
+  final dynamic graph;
+
+  const ValidateIvrFlowRequest({
+    this.graph,
+  });
+
+  factory ValidateIvrFlowRequest.fromJson(Map<String, dynamic> json) => ValidateIvrFlowRequest(
+        graph: json["graph"],
+      );
+
+  Map<String, dynamic> toJson() => {
+        "graph": graph,
+      };
+}
+
+class ValidateIvrFlowResponse {
+  final List<IvrIssue> issues;
+
+  const ValidateIvrFlowResponse({
+    required this.issues,
+  });
+
+  factory ValidateIvrFlowResponse.fromJson(Map<String, dynamic> json) => ValidateIvrFlowResponse(
+        issues: (json["issues"] as List<dynamic>).map((e) => IvrIssue.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "issues": issues.map((e) => e.toJson()).toList(),
+      };
+}
+
 /// A SIP account for one agent. It works once `state` is `active` (the owner applied the SIP configuration).
 class VoiceAccount {
   final String id;
@@ -8833,6 +9406,7 @@ class VoiceAccount {
   final bool enabled;
   final VoiceAccountSip sip;
   final bool webrtc;
+  final String dtmfMode;
   final String incomingMode;
   final String? agencyId;
   final String? workstationId;
@@ -8850,6 +9424,7 @@ class VoiceAccount {
     required this.enabled,
     required this.sip,
     required this.webrtc,
+    required this.dtmfMode,
     required this.incomingMode,
     this.agencyId,
     this.workstationId,
@@ -8868,6 +9443,7 @@ class VoiceAccount {
         enabled: json["enabled"] as bool,
         sip: VoiceAccountSip.fromJson(json["sip"] as Map<String, dynamic>),
         webrtc: json["webrtc"] as bool,
+        dtmfMode: json["dtmfMode"] as String,
         incomingMode: json["incomingMode"] as String,
         agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
         workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
@@ -8886,6 +9462,7 @@ class VoiceAccount {
         "enabled": enabled,
         "sip": sip.toJson(),
         "webrtc": webrtc,
+        "dtmfMode": dtmfMode,
         "incomingMode": incomingMode,
         if (agencyId != null) "agencyId": agencyId!,
         if (workstationId != null) "workstationId": workstationId!,

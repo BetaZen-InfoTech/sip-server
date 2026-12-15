@@ -7,6 +7,7 @@ import type { AdmitResult, BzScope } from '../../src/bizenly/ports';
 import type { CallSessionDoc } from '../../src/telephony/call-model';
 import { makeV1Harness, type V1Harness } from '../support/app-harness';
 import { until } from '../support/call-harness';
+import { formatNumber, type NumberFormat } from '../../src/telephony/sip-model';
 
 /** 0.9.0 channels and capacity (design D7, D9 caller ID): allocations, the live gate, the reconciler and the call paths. */
 
@@ -129,6 +130,9 @@ describe('channel allocations', () => {
     expect((await capacity().get(scope, 'ws-1')).allocation).toBeNull();
     await capacity().release(ownerScope(w.app._id, 'owner-1', {}), { workstationId: 'ws-1' } as never);
     expect((await ent(w.app._id))!.channels_committed).toBe(1);
+    // the allocation history keeps every held period: 4 channels, then 2, then closed by the release
+    const hist = await h.db.col<{ channels: number; ended_at: Date | null }>('channel_allocation_history').find({ app_id: w.app._id, tenant_id: w.tenant['ws-1'] } as never).sort({ started_at: 1 }).toArray();
+    expect(hist.map((x) => [x.channels, x.ended_at !== null])).toEqual([[4, true], [2, true]]);
     const feed = await h.db.col<{ resource_type: string; resource_id: string; op: string; version: number }>('integration_changes').find({ app_id: w.app._id, resource_type: 'channel_allocation' }).sort({ seq: 1 }).toArray();
     expect(feed.map((c) => [c.resource_id === w.tenant['ws-1'] ? 'ws-1' : 'ws-2', c.op, c.version])).toEqual([
       ['ws-1', 'upsert', 1],
@@ -218,8 +222,8 @@ describe('capacity gate', () => {
     await put(w, 'ws-1', { channels: 2, aiSessions: 1, translationSessions: 0 });
     const [a1, a2] = [randomUUID(), randomUUID()];
     const ai = (id: string, kind: 'ai' | 'translation' = 'ai') => gate().admitAi({ id, kind, appId: w.app._id, tenantId: w.tenant['ws-1']! });
-    expect(await ai(a1)).toEqual({ ok: true, reserved: true });
-    expect(await ai(a1)).toEqual({ ok: true, reserved: true }); // idempotent
+    expect(await ai(a1)).toMatchObject({ ok: true, reserved: true });
+    expect(await ai(a1)).toMatchObject({ ok: true, reserved: true }); // idempotent
     expect(refusedWith(await ai(a2))).toBe('ai_sessions');
     expect(refusedWith(await ai(a2, 'translation'))).toBe('translation_sessions');
     expect(await alloc(w.tenant['ws-1']!)).toMatchObject({ ai_in_use: 1, translation_in_use: 0, in_use: 0 });
@@ -247,6 +251,127 @@ describe('capacity gate', () => {
     );
     const g2 = new CapacityGateImpl({ ...h.ctx.bz.deps, now: () => new Date(t) }); // fresh minute cache
     expect(refusedWith(await admit(w, 'ws-2', {}, g2))).toBe('minutes');
+  });
+
+  it('a late release of an earlier AI session never frees the slot a newer session of the same call holds', async () => {
+    const w = await world();
+    await put(w, 'ws-1', { channels: 2, aiSessions: 1 });
+    const call = randomUUID();
+    const ai = (id = call) => gate().admitAi({ id, kind: 'ai', appId: w.app._id, tenantId: w.tenant['ws-1']! });
+    const tok = (r: AdmitResult) => (r.ok ? r.token : undefined);
+    const first = await ai();
+    expect(tok(first)).toEqual(expect.any(String));
+    // stop + start again on the same call: the new admission comes while the old row still exists, the old release after it
+    const second = await ai();
+    expect(tok(second)).toEqual(expect.any(String));
+    expect(tok(second)).not.toBe(tok(first));
+    await gate().releaseAi(call, 'ai', tok(first));
+    expect(await resv().findOne({ _id: `ai:${call}` })).toMatchObject({ token: tok(second) });
+    expect(await alloc(w.tenant['ws-1']!)).toMatchObject({ ai_in_use: 1 });
+    expect(refusedWith(await ai(randomUUID()))).toBe('ai_sessions');
+    // the same race with both running at once ends with the new holder owning the one slot
+    const [, third] = await Promise.all([gate().releaseAi(call, 'ai', tok(second)), ai()]);
+    await gate().releaseAi(call, 'ai', tok(second));
+    expect(await resv().findOne({ _id: `ai:${call}` })).toMatchObject({ token: tok(third) });
+    expect(await alloc(w.tenant['ws-1']!)).toMatchObject({ ai_in_use: 1 });
+    // the end of the call gives back its channel and every slot held for it
+    expect((await admit(w, 'ws-1', { sessionId: call })).ok).toBe(true);
+    await gate().release(call);
+    expect(await resv().countDocuments({ tenant_id: w.tenant['ws-1'] })).toBe(0);
+    expect(await alloc(w.tenant['ws-1']!)).toMatchObject({ ai_in_use: 0, in_use: 0 });
+  });
+
+  it('shared channels and burst need a shared remainder (otherwise every call would be refused)', async () => {
+    const w = await world(['ws-1', 'ws-2'], { channelsTotal: 0 });
+    await expect(put(w, 'ws-1', { mode: 'shared', channels: 10 })).rejects.toMatchObject({ status: 409, code: 'capacity_exceeded' });
+    expect(await alloc(w.tenant['ws-1']!)).toBeNull();
+    // an allocation without any channel (a deliberate block) needs no remainder
+    expect((await put(w, 'ws-1', { mode: 'shared', channels: 0 })).allocation).toMatchObject({ mode: 'shared', channels: 0, burst: 0 });
+    await h.ctx.bz.entitlements.put(w.app._id, { channelsTotal: 3 } as never, OWNER, {});
+    await put(w, 'ws-2', { channels: 3 });
+    await expect(put(w, 'ws-1', { channels: 0, burst: 2 })).rejects.toMatchObject({ status: 409, code: 'capacity_exceeded' });
+    await expect(put(w, 'ws-1', { mode: 'shared', channels: 2 })).rejects.toMatchObject({ status: 409, code: 'capacity_exceeded' });
+    // the workstation's own change counts: ws-2 going down to 2 dedicated leaves a remainder of 1 for its burst
+    expect((await put(w, 'ws-2', { channels: 2, burst: 1 })).allocation).toMatchObject({ channels: 2, burst: 1 });
+    expect((await admit(w, 'ws-2')).ok).toBe(true);
+    expect((await admit(w, 'ws-2')).ok).toBe(true);
+    expect((await admit(w, 'ws-2')).ok).toBe(true);
+    expect(refusedWith(await admit(w, 'ws-2'))).toBe('workstation_channels');
+  });
+
+  it('a refusal event is published after the admission chain: admissions of other workstations do not wait for it', async () => {
+    const w = await world();
+    await put(w, 'ws-1', { channels: 0 });
+    await put(w, 'ws-2', { channels: 2 });
+    let open!: () => void;
+    const held = new Promise<void>((r) => (open = r));
+    const real = h.ctx.bz.deps.bus;
+    const bus = Object.create(real) as typeof real;
+    bus.publish = async (x) => {
+      await held; // a slow event write (outbox transaction)
+      return real.publish(x);
+    };
+    const g = new CapacityGateImpl({ ...h.ctx.bz.deps, bus });
+    const refused = g.admit({ sessionId: randomUUID(), appId: w.app._id, tenantId: w.tenant['ws-1']!, did: null, direction: 'inbound' });
+    const other = await Promise.race([g.admit({ sessionId: randomUUID(), appId: w.app._id, tenantId: w.tenant['ws-2']!, did: null, direction: 'inbound' }), new Promise((r) => setTimeout(() => r('still waiting'), 3000))]);
+    expect(other).toMatchObject({ ok: true, reserved: true });
+    open();
+    expect(refusedWith(await refused)).toBe('workstation_channels');
+    expect((await outbox(w.app._id, 'channel.limit.reached')).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('creating an allocation while calls on a limited DID come and go seeds exact counters', async () => {
+    for (let round = 0; round < 3; round++) {
+      const w = await world();
+      const did = `+9111400093${String(10 + round)}`;
+      await h.ctx.sip.createDid({ number: did, trunkId: h.ids.trunk }, 'owner-1');
+      await h.db.col('did_numbers').updateOne({ _id: did as never }, { $set: { max_concurrent: 50 } });
+      const early = Array.from({ length: 6 }, () => randomUUID());
+      for (const sid of early) expect((await admit(w, 'ws-1', { sessionId: sid, did, direction: 'inbound' })).ok).toBe(true);
+      await Promise.all([
+        put(w, 'ws-1', { channels: 10 }),
+        ...Array.from({ length: 4 }, () => admit(w, 'ws-1', { did, direction: 'outbound' })),
+        ...early.slice(0, 3).map((sid) => gate().release(sid)),
+      ]);
+      const a = (await alloc(w.tenant['ws-1']!))!;
+      const rows = await resv().find({ tenant_id: w.tenant['ws-1'], kind: 'call' }).toArray();
+      expect([a.in_use, a.in_use_inbound, a.in_use_outbound]).toEqual([rows.length, rows.filter((r) => r.direction === 'inbound').length, rows.filter((r) => r.direction === 'outbound').length]);
+    }
+  });
+
+  it('reconciliation (sync) repairs every counter field from one snapshot of the reservations', async () => {
+    const w = await world();
+    await put(w, 'ws-1', { channels: 5, aiSessions: 1 });
+    expect((await admit(w, 'ws-1', { direction: 'inbound' })).ok).toBe(true);
+    expect((await admit(w, 'ws-1', { direction: 'outbound' })).ok).toBe(true);
+    await allocs().updateOne({ _id: w.tenant['ws-1']! }, { $set: { in_use: 2, in_use_inbound: 0, in_use_outbound: 2, ai_in_use: 1 } });
+    const rep = await h.ctx.bz.sync.reconcile(w.app._id, OWNER, {});
+    expect(rep.repaired).toMatchObject({ channel_in_use: 1 });
+    expect(await alloc(w.tenant['ws-1']!)).toMatchObject({ in_use: 2, in_use_inbound: 1, in_use_outbound: 1, ai_in_use: 0, translation_in_use: 0 });
+  });
+
+  it('a call merged into a call that was itself merged keeps its channel while the last call of the chain is live', async () => {
+    const w = await world();
+    await put(w, 'ws-1', { channels: 5 });
+    const [b, a, c] = [randomUUID(), randomUUID(), randomUUID()];
+    expect((await admit(w, 'ws-1', { sessionId: b })).ok).toBe(true);
+    const base = { direction: 'outbound', app_id: w.app._id, tenant_id: w.tenant['ws-1'], created_at: new Date(), legs: [] };
+    await h.db.col('call_sessions').insertMany(
+      [
+        { _id: b, a_channel_id: `ch-${b}`, state: 'completed', merged_into: a, ...base },
+        { _id: a, a_channel_id: `ch-${a}`, state: 'completed', merged_into: c, ...base },
+        { _id: c, a_channel_id: `ch-${c}`, state: 'active', merged_into: null, ...base },
+      ] as never,
+      { bypassDocumentValidation: true },
+    );
+    const later = new CapacityGateImpl({ ...h.ctx.bz.deps, now: () => new Date(Date.now() + 100_000) });
+    await later.tick();
+    expect(await resv().findOne({ _id: b })).not.toBeNull();
+    expect((await alloc(w.tenant['ws-1']!))!.in_use).toBe(1);
+    await h.db.col('call_sessions').updateOne({ _id: c as never }, { $set: { state: 'completed' } }, { bypassDocumentValidation: true });
+    await later.tick();
+    expect(await resv().findOne({ _id: b })).toBeNull();
+    expect((await alloc(w.tenant['ws-1']!))!.in_use).toBe(0);
   });
 
   it('the reconciler frees leaked reservations, keeps live ones and repairs counter drift', async () => {
@@ -290,7 +415,7 @@ describe('live call paths', () => {
     await h.db.col('did_allocations').insertOne({ _id: did, app_id: w.app._id, tenant_id: w.tenant['ws-1'], note: '', allocated_at: new Date(), allocated_by: 'owner-1' } as never, { bypassDocumentValidation: true });
     await h.db.col('did_numbers').updateOne({ _id: did as never }, { $set: { route_endpoint_id: va.endpointId } });
     await h.db.col('sip_endpoints').updateOne({ _id: va.endpointId as never }, { $set: { outbound_trunk_id: h.ids.trunk, outbound_did: did, allowed_prefixes: ['+91'] } });
-    await put(w, 'ws-1', { channels: 1 });
+    await put(w, 'ws-1', { channels: 1, aiSessions: 0 });
   });
 
   const inbound = (i: number) => h.stub.inbound({ context: 'bz-in-jio-main', exten: did, args: ['ep', va.username], caller: `+91900000${String(1000 + i)}`, name: `PJSIP/jio-main-000000${10 + i}`, id: `a-cap-${randomUUID().slice(0, 8)}` });
@@ -352,6 +477,96 @@ describe('live call paths', () => {
     await h.db.col('call_requests').updateMany({ app_id: w.app._id, state: 'originating' } as never, { $set: { expires_at: new Date(Date.now() - 1000) } });
     await h.ctx.callRequests.sweepOnce();
     await idle();
+  });
+
+  const callerIdOf = async (): Promise<string> => {
+    const t = (await h.db.col<{ number_format: NumberFormat }>('sip_trunks').findOne({ _id: h.ids.trunk as never }))!;
+    return formatNumber(did, t.number_format)!;
+  };
+  const sipOutbound = (dest: string, caller: string, id?: string) =>
+    h.stub.inbound({ context: 'bz-out-jio-main', exten: 's', args: ['out', 'jio-main', dest], caller, name: `PJSIP/${va.username}-0000${randomUUID().slice(0, 4)}`, ...(id ? { id } : {}) });
+  const cleanRequests = async () => {
+    await h.db.col('call_requests').updateMany({ app_id: w.app._id, state: 'originating' } as never, { $set: { expires_at: new Date(Date.now() - 1000) } });
+    await h.ctx.callRequests.sweepOnce();
+  };
+
+  it('an API call that the runtime refuses when its trunk leg starts gives the channel back at once (not after the reaper)', async () => {
+    const r = await h.ctx.callRequests.originate(w.app, { voiceAccountId: va.id, destination: '+919800000041' });
+    expect((await alloc(w.tenant['ws-1']!))!.in_use).toBe(1);
+    // the voice account answers; the runtime refuses the trunk leg (here: the caller ID is not the voice account's DID)
+    sipOutbound('+919800000041', '+919999999999', `bz-o-${r.callId}`);
+    await until(async () => ((await h.session(r.callId))?.state === 'failed' ? true : null));
+    await idle();
+    // the workstation can call again right away
+    const again = await h.ctx.callRequests.originate(w.app, { voiceAccountId: va.id, destination: '+919800000042' });
+    expect(again.status).toBe('originating');
+    await cleanRequests();
+    await idle();
+  });
+
+  it('a SIP phone call presenting a DID as caller ID counts against that DID, like an API call does', async () => {
+    await put(w, 'ws-1', { channels: 3 });
+    await h.db.col('did_numbers').updateOne({ _id: did as never }, { $set: { max_concurrent: 1 } });
+    try {
+      const a1 = sipOutbound('+919800000051', await callerIdOf());
+      const s1 = await sessionOf(a1);
+      expect(s1).toMatchObject({ direction: 'outbound', tenant_id: w.tenant['ws-1'] });
+      expect(s1.state).not.toBe('failed');
+      expect(await resv().findOne({ _id: s1._id })).toMatchObject({ kind: 'call', direction: 'outbound', did });
+      // the DID carries one call: an API call presenting it is refused
+      await expect(h.ctx.callRequests.originate(w.app, { voiceAccountId: va.id, destination: '+919800000052' })).rejects.toMatchObject({ status: 429, code: 'concurrency_limit', extra: { quota: 'did_concurrency' } });
+      h.stub.hangup(a1);
+      await until(async () => ((await h.session(s1._id))?.ended_at ? true : null));
+      await idle();
+    } finally {
+      await h.db.col('did_numbers').updateOne({ _id: did as never }, { $unset: { max_concurrent: '' } });
+      await cleanRequests();
+      await put(w, 'ws-1', { channels: 1 });
+    }
+  });
+
+  it('a replayed start of a live call (API restart) does not leave a phantom reservation', async () => {
+    await put(w, 'ws-1', { channels: 2 });
+    try {
+      const a1 = inbound(5);
+      const s1 = await sessionOf(a1);
+      expect((await alloc(w.tenant['ws-1']!))!.in_use).toBe(1);
+      await h.ctx.calls.idle();
+      // after a restart the runtime no longer knows the channel: the replay gets a new id, is admitted, and its insert
+      // hits the existing session (unique channel id)
+      const chan = (h.ctx.calls as unknown as { chan: Map<string, string> }).chan;
+      chan.delete(a1);
+      h.stub.replayStart(a1);
+      await h.ctx.calls.idle();
+      await until(async () => ((await resv().countDocuments({ tenant_id: w.tenant['ws-1'] })) === 1 ? true : null));
+      expect((await alloc(w.tenant['ws-1']!))!.in_use).toBe(1);
+      expect(await resv().findOne({ _id: s1._id })).not.toBeNull();
+      chan.set(a1, s1._id);
+      h.stub.hangup(a1);
+      await until(async () => ((await h.session(s1._id))?.ended_at ? true : null));
+      await idle();
+    } finally {
+      await put(w, 'ws-1', { channels: 1 });
+    }
+  });
+
+  it('an inbound call routed to an AI agent over the workstation AI limit is refused busy before it is answered', async () => {
+    const voice = (h.ctx.calls as unknown as { voice: { route: (q: unknown) => Promise<unknown> } }).voice;
+    const route = voice.route;
+    voice.route = async () => ({ kind: 'ai_agent', agentId: randomUUID() });
+    try {
+      const a = h.stub.inbound({ context: 'bz-in-jio-main', exten: did, args: ['did', did], caller: '+919000002001', name: 'PJSIP/jio-main-00000099', id: `a-cap-ai-${randomUUID().slice(0, 8)}` });
+      const s = await sessionOf(a);
+      expect(s).toMatchObject({ state: 'failed', end_reason: 'busy', hangup_cause: 17, tenant_id: w.tenant['ws-1'] }); // aiSessions is 0
+      expect(h.stub.requestsMatching('POST', new RegExp(`/channels/${a}/answer`))).toHaveLength(0);
+      await h.ctx.calls.idle();
+      await idle();
+      expect(await resv().findOne({ _id: `ai:${s._id}` })).toBeNull();
+      const ev = (await outbox(w.app._id, 'channel.limit.reached')).map((e) => JSON.parse(e.body).data.limit);
+      expect(ev).toContain('ai_sessions');
+    } finally {
+      voice.route = route;
+    }
   });
 
   it('D9: a caller ID whose DID is release-pending is refused on the API outbound path', async () => {

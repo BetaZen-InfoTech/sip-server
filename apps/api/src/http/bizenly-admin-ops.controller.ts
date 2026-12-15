@@ -168,7 +168,7 @@ export class BizenlyAdminOpsController {
   @Get('package/files/:name')
   async packageFile(@Param('appId') appId: string, @Param('name') name: string, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
     const { app, ownerId, meta } = await this.open(appId, req);
-    const f = this.h.packageFile(name);
+    const f = await this.h.packageFile(name);
     await this.h.audit(ownerId, meta, 'bizenly.package.downloaded', app._id, { file: f.name });
     res.setHeader('Content-Type', f.contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${f.name.replace(/[^A-Za-z0-9._-]/g, '_')}"`);
@@ -178,7 +178,7 @@ export class BizenlyAdminOpsController {
   @Get('package.zip')
   async packageZip(@Param('appId') appId: string, @Req() req: AppRequest) {
     const { app, ownerId, meta } = await this.open(appId, req);
-    const zip = this.ctx.bz.docs.zip();
+    const zip = this.ctx.bz.docs.zip(await this.h.docsBaseUrl());
     await this.h.audit(ownerId, meta, 'bizenly.package.downloaded', app._id, { file: PACKAGE_ZIP_NAME, bytes: zip.length });
     return new StreamableFile(zip, { type: 'application/zip', disposition: `attachment; filename="${PACKAGE_ZIP_NAME}"`, length: zip.length });
   }
@@ -186,7 +186,7 @@ export class BizenlyAdminOpsController {
   @Get('prompt')
   async prompt(@Param('appId') appId: string, @Req() req: AppRequest) {
     const { app, ownerId, meta } = await this.open(appId, req);
-    const markdown = this.ctx.bz.docs.prompt();
+    const markdown = this.ctx.bz.docs.prompt(await this.h.docsBaseUrl());
     await this.h.audit(ownerId, meta, 'bizenly.prompt.generated', app._id, { bytes: Buffer.byteLength(markdown, 'utf8') });
     return { filename: PROMPT_FILE_NAME, markdown };
   }

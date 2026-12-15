@@ -91,7 +91,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const col = this.ctx.store.col<IdempotencyDoc>('idempotency_keys');
     const id = sha256(`${appId}:${key}`);
     const path = req.path;
-    const requestHash = sha256(`${req.method} ${path} ${canonicalJson(req.body ?? {})}`);
+    // The token's binding is part of the request: a differently bound token must never replay another binding's stored response.
+    // An unbound token keeps the 0.8.5 hash, so a retry that crosses the upgrade restart still replays its stored response.
+    const binding = req.application?.binding ?? null;
+    const requestHash = sha256(`${req.method} ${path} ${canonicalJson(req.body ?? {})}${binding ? ` ${canonicalJson(binding)}` : ''}`);
     const createdAt = this.ctx.now();
     try {
       await col.insertOne({ _id: id, app_id: appId, method: req.method, path, request_hash: requestHash, state: 'in_progress', created_at: createdAt });

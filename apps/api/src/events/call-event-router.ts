@@ -36,6 +36,13 @@ export class CallEventRouter implements CallEventSink {
     private readonly usage: UsageRecorder,
   ) {}
 
+  private didOutcome: ((o: { number: string; ok: boolean; cause: string | null; at: Date }) => Promise<void> | void) | null = null;
+
+  /** 0.9.0 DID health: told about every finished call on a number, so a recovery shows at once instead of at the next health tick. */
+  useDidOutcomes(fn: (o: { number: string; ok: boolean; cause: string | null; at: Date }) => Promise<void> | void): void {
+    this.didOutcome = fn;
+  }
+
   /** Pure mapping (exported through the class for tests). */
   map(session: CallSessionDoc, event: CallEventDoc): Mapped[] {
     const sid = session._id;
@@ -209,6 +216,14 @@ export class CallEventRouter implements CallEventSink {
   }
 
   afterCommit(session: CallSessionDoc): void {
+    if (this.didOutcome && session.did && session.answered_at && session.ended_at) {
+      // After the commit, fire and forget: a failure never reaches the call. Only a successful call acts (recovery).
+      const fn = this.didOutcome;
+      const out = { number: session.did, ok: true, cause: session.hangup_cause === null ? null : String(session.hangup_cause), at: session.answered_at };
+      void Promise.resolve()
+        .then(() => fn(out))
+        .catch(() => undefined);
+    }
     if (session.app_id) this.bus.nudge(session.app_id);
   }
 

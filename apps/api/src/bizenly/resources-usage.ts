@@ -9,7 +9,7 @@ import { ApiError } from '../http/http-support';
  *   - `call_sessions` for call counts, answered counts, talk seconds, WhatsApp and conference calls;
  *   - `ai_sessions` / `translation_sessions` for AI and translation sessions and their metered usage;
  *   - `recordings` (joined to the owning call session) for recording storage;
- *   - `channel_allocations` for the channel recurring basis (current allocation; history of allocation changes is not billed here).
+ *   - `channel_allocation_history` (append-only periods written with every allocation change) for the channel recurring basis.
  * Each source row is counted once (the sources are keyed by unique ids), so replaying or re-reading a day can never double count.
  * Prices never appear: Bizenly applies its own pricing.
  */
@@ -41,7 +41,7 @@ export interface DirectionUsage {
 }
 export interface UsageBlock {
   did: { rentalDays: number; distinctDids: number };
-  channels: { allocated: number; channelDays: number; basis: 'current_allocation' };
+  channels: { allocated: number; channelDays: number; basis: 'allocation_history' };
   calls: { inbound: DirectionUsage; outbound: DirectionUsage; internal: DirectionUsage };
   operators: { operator: string; inboundBillableSeconds: number; outboundBillableSeconds: number; legs: number }[];
   whatsappCalling: { calls: number; talkSeconds: number };
@@ -117,7 +117,7 @@ export function emptyDirection(): DirectionUsage {
 export function emptyBlock(): UsageBlock {
   return {
     did: { rentalDays: 0, distinctDids: 0 },
-    channels: { allocated: 0, channelDays: 0, basis: 'current_allocation' },
+    channels: { allocated: 0, channelDays: 0, basis: 'allocation_history' },
     calls: { inbound: emptyDirection(), outbound: emptyDirection(), internal: emptyDirection() },
     operators: [],
     whatsappCalling: { calls: 0, talkSeconds: 0 },
@@ -157,7 +157,7 @@ export function addBlocks(a: UsageBlock, b: UsageBlock): UsageBlock {
     o.billableMinutes = Math.round((o.billableSeconds / 60) * 100) / 100;
   }
   out.did = { rentalDays: a.did.rentalDays + b.did.rentalDays, distinctDids: a.did.distinctDids + b.did.distinctDids };
-  out.channels = { allocated: a.channels.allocated + b.channels.allocated, channelDays: a.channels.channelDays + b.channels.channelDays, basis: 'current_allocation' };
+  out.channels = { allocated: a.channels.allocated + b.channels.allocated, channelDays: a.channels.channelDays + b.channels.channelDays, basis: 'allocation_history' };
   const ops = new Map<string, { inboundBillableSeconds: number; outboundBillableSeconds: number; legs: number }>();
   for (const o of [...a.operators, ...b.operators]) {
     const c = ops.get(o.operator) ?? { inboundBillableSeconds: 0, outboundBillableSeconds: 0, legs: 0 };
@@ -374,16 +374,37 @@ export async function buildUsageReport(
       if (c) c.block.recording.storedBytes += num(r.bytes);
     }
 
-    // ---- channels: current allocation, held for every day of the range (basis is stated in the view)
-    const days = Math.round((range.endExcl.getTime() - range.start.getTime()) / DAY);
+    // ---- channels: recurring basis from the append-only allocation history (one period per channel count, closed on change/release).
+    // A period covers the UTC days [start day, end day); the state at the end of a day is the one charged, so a change never counts twice.
+    type Period = { tenantId: string; channels: number; from: number; to: number };
+    const dayOf = (d: Date) => Math.floor(d.getTime() / DAY) * DAY;
+    const periods: Period[] = [];
+    const hist = await src.store
+      .col<{ tenant_id: string; channels: number; started_at: Date; ended_at: Date | null }>('channel_allocation_history')
+      .find({ app_id: appId, tenant_id: { $in: tenantIds }, started_at: { $lt: range.endExcl }, $or: [{ ended_at: null }, { ended_at: { $gte: range.start } }] } as never, { projection: { tenant_id: 1, channels: 1, started_at: 1, ended_at: 1 }, limit: AGG_LIMIT })
+      .toArray();
+    cap(hist);
+    for (const h of hist) {
+      const from = Math.max(dayOf(h.started_at), range.start.getTime());
+      const to = Math.min(h.ended_at ? dayOf(h.ended_at) : Infinity, range.endExcl.getTime());
+      if (to > from) periods.push({ tenantId: h.tenant_id, channels: num(h.channels), from, to });
+    }
+    // Allocations made before the history existed have no period: they are held for the whole range (their start is unknown).
+    const withHistory = new Set((await src.store.col<{ tenant_id: string }>('channel_allocation_history').distinct('tenant_id', { app_id: appId, tenant_id: { $in: tenantIds } } as never)) as string[]);
     const allocs = await src.store.col<{ _id: string; channels: number }>('channel_allocations').find({ app_id: appId, _id: { $in: tenantIds } } as never, { projection: { channels: 1 }, limit: AGG_LIMIT }).toArray();
-    for (const a of allocs) {
-      const buckets = opts.bucket !== 'none' ? bucketsOf(range, opts.bucket) : [{ key: null as string | null, days }];
-      for (const bk of buckets) {
-        const c = cellFor(a._id, bk.key);
+    for (const a of allocs) if (!withHistory.has(a._id)) periods.push({ tenantId: a._id, channels: num(a.channels), from: range.start.getTime(), to: range.endExcl.getTime() });
+    for (const p of periods) {
+      const perBucket = new Map<string | null, number>();
+      if (opts.bucket === 'none') perBucket.set(null, Math.round((p.to - p.from) / DAY));
+      else for (let t = p.from; t < p.to; t += DAY) {
+        const k = new Date(t).toISOString().slice(0, opts.bucket === 'day' ? 10 : 7);
+        perBucket.set(k, (perBucket.get(k) ?? 0) + 1);
+      }
+      for (const [key, d] of perBucket) {
+        const c = cellFor(p.tenantId, key);
         if (!c) continue;
-        c.block.channels.allocated += num(a.channels);
-        c.block.channels.channelDays += num(a.channels) * bk.days;
+        c.block.channels.allocated = Math.max(c.block.channels.allocated, p.channels);
+        c.block.channels.channelDays += p.channels * d;
       }
     }
   }

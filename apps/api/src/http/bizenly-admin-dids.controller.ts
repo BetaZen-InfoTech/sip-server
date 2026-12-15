@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
+import { z } from 'zod';
 import type { AppContext } from '../app-context';
 import {
   AssignOwnerDidInput,
@@ -31,6 +32,9 @@ registerAdminSchema('PATCH', '/bizenly/:appId/dids/:ref', { body: OwnerDidUpdate
 registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/release', { body: OwnerReleaseInput, summary: 'Release a DID through the release workflow (step-up)' });
 registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/transfer', { body: TransferDidInput, summary: 'Move a DID to another workstation of the application (step-up)' });
 registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/replace', { body: ReplaceDidInput, summary: 'Replace an invalid DID: asynchronous (step-up)' });
+const MaintenanceInput = z.object({ on: z.boolean(), reason: z.string().trim().max(200).optional() }).strict();
+registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/maintenance', { body: MaintenanceInput, summary: 'Put a DID into or out of owner maintenance: it is not offered for reservation or assignment meanwhile (step-up)' });
+registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/release/:action', { summary: 'Retry, force (terminate live calls) or cancel the open or failed release of a DID (step-up); action is retry, force or cancel' });
 registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/force-available', { body: ForceAvailableInput, summary: 'Return a quarantined or released DID to the pool now (step-up)' });
 registerAdminSchema('POST', '/bizenly/:appId/dids/:ref/retire', { body: RetireInput, summary: 'Retire a DID permanently: provider status becomes disconnected (step-up)' });
 
@@ -174,9 +178,53 @@ export class BizenlyAdminDidsController {
     const doc = await this.h.didForApp(app._id, ref);
     const alloc = await this.ctx.store.col<{ _id: string; app_id: string }>('did_allocations').findOne({ _id: doc._id } as never);
     if (!alloc || alloc.app_id !== app._id) throw new ApiError(409, 'did_not_assigned', 'the DID is not assigned to this application');
-    const job = await this.ctx.bz.didLifecycle.ownerRelease(app._id, doc._id, { ...(input.activeCalls ? { activeCalls: input.activeCalls } : {}), ...(input.reason ? { reason: input.reason } : {}) }, this.h.actor(ownerId), meta);
+    // The D8 workflow (live-call policy, cleanup, history, billing, quarantine). The immediate didLifecycle.ownerRelease is
+    // only for the legacy TenancyService contract.
+    const entitlements = await this.ctx.bz.entitlements.get(app._id);
+    const started = await this.ctx.bz.didRelease.start({
+      appId: app._id,
+      number: doc._id,
+      reason: 'owner_released',
+      activeCalls: input.activeCalls ?? entitlements.release_active_calls,
+      actor: this.h.actor(ownerId),
+      meta,
+    });
+    await this.ctx.bz.didRelease.advance(started._id).catch(() => undefined); // the sweeper retries a step that failed now
+    const job = (await this.ctx.bz.didRelease.get(started._id)) ?? started;
     const operation = job.operation_id ? await this.ctx.bz.operations.get(app._id, job.operation_id) : null;
     return { job: this.h.jobView(job), operation: operation ? this.ctx.bz.operations.view(operation) : null };
+  }
+
+  /** Owner control of a stuck release: retry a failed one, force it (terminate live calls) or cancel it (the number returns to assigned). */
+  @Post('dids/:ref/release/:action')
+  @HttpCode(200)
+  @RequireStepUp()
+  async releaseControl(@Param('appId') appId: string, @Param('ref') ref: string, @Param('action') action: string, @Req() req: AppRequest) {
+    if (action !== 'retry' && action !== 'force' && action !== 'cancel') throw new ApiError(404, 'not_found', 'unknown release action');
+    const { app, ownerId, meta } = await this.open(appId, req);
+    const doc = await this.h.didForApp(app._id, ref);
+    const job = await this.ctx.store
+      .col<{ _id: string; did: string; app_id: string; state: string; created_at: Date }>('did_release_jobs')
+      .findOne({ did: doc._id, app_id: app._id, state: { $in: ['requested', 'waiting_calls', 'cleaning', 'failed'] } } as never, { sort: { created_at: -1 } });
+    if (!job) throw new ApiError(404, 'not_found', 'this number has no open or failed release');
+    const actor = this.h.actor(ownerId);
+    const rel = this.ctx.bz.didRelease;
+    const out = action === 'retry' ? await rel.retry(job._id, actor, meta) : action === 'force' ? await rel.force(job._id, actor, meta) : await rel.cancel(job._id, actor, meta);
+    const fresh = (await rel.get(out._id)) ?? out;
+    const operation = fresh.operation_id ? await this.ctx.bz.operations.get(app._id, fresh.operation_id) : null;
+    return { job: this.h.jobView(fresh), operation: operation ? this.ctx.bz.operations.view(operation) : null };
+  }
+
+  @Post('dids/:ref/maintenance')
+  @HttpCode(200)
+  @RequireStepUp()
+  async maintenance(@Param('appId') appId: string, @Param('ref') ref: string, @Body() body: unknown, @Req() req: AppRequest) {
+    const { app, ownerId, meta } = await this.open(appId, req);
+    const input = parseBody(MaintenanceInput, body);
+    const doc = await this.h.didForApp(app._id, ref);
+    await this.ctx.bz.didInventory.ownerSetMaintenance(doc._id, input.on, input.reason ?? null, this.h.actor(ownerId), meta);
+    const [row] = await this.h.didRows(app._id, [await this.h.didByRef(doc._id)]);
+    return { did: row! };
   }
 
   @Post('dids/:ref/transfer')

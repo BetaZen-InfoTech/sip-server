@@ -230,8 +230,8 @@ describe('reconciliation (D12, spec 33)', () => {
 
     const rep = await bz().sync.reconcile(A._id, { type: 'owner', id: 'owner-1' }, {});
     expect(rep.result).toBe('drift');
-    expect(rep.repaired).toMatchObject({ did_allocation_status: 1, channels_committed: 1, channel_in_use: 1, tenant_status: 1 });
-    expect(rep.reported.map((r) => r.code)).toContain('assignment_history_open_without_allocation');
+    expect(rep.repaired).toMatchObject({ did_allocation_status: 1, channels_committed: 1, channel_in_use: 1, tenant_status: 1, assignment_history_closed: 1 });
+    expect(await col('did_assignment_history').countDocuments({ did: '+911140000999', ended_at: null })).toBe(0);
 
     expect(await col('did_numbers').findOne({ _id: '+911140000401' })).toMatchObject({ allocation_status: 'assigned' });
     expect((await col('app_entitlements').findOne({ _id: A._id })).channels_committed).toBe(2);
@@ -251,7 +251,7 @@ describe('reconciliation (D12, spec 33)', () => {
     // nothing left to repair: the second run only reports what needs a human
     const again = await bz().sync.reconcile(A._id, { type: 'owner', id: 'owner-1' }, {});
     expect(again.repaired).toEqual({});
-    expect(again.reported.map((r) => r.code)).toEqual(['assignment_history_open_without_allocation']);
+    expect(again.reported.map((r) => r.code)).toEqual([]);
   });
 
   it('does not repair an over-committed entitlement, it reports it', async () => {

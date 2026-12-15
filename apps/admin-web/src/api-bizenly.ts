@@ -366,9 +366,10 @@ export interface BzChannelAllocation {
   maxCallDurationSec: number | null;
   dailyMinutes: number | null;
   monthlyMinutes: number | null;
-  aiSessions: number;
-  translationSessions: number;
-  conferenceLegs: number;
+  /** null: the workstation sets no limit of its own; 0: none allowed. */
+  aiSessions: number | null;
+  translationSessions: number | null;
+  conferenceLegs: number | null;
   aiBudgetMinor: number | null;
   inUse: number;
   inUseInbound: number;
@@ -393,9 +394,9 @@ export interface BzChannelAllocationInput {
   maxCallDurationSec?: number | null;
   dailyMinutes?: number | null;
   monthlyMinutes?: number | null;
-  aiSessions?: number;
-  translationSessions?: number;
-  conferenceLegs?: number;
+  aiSessions?: number | null;
+  translationSessions?: number | null;
+  conferenceLegs?: number | null;
   aiBudgetMinor?: number | null;
   expectedVersion?: number;
 }
@@ -547,6 +548,7 @@ export interface BzOwnerDid {
   allocationStatus: BzAllocationStatus;
   operationalStatus: BzOperationalStatus;
   operationalStatusAt: BzIso | null;
+  ownerMaintenance: boolean;
   health: BzDidHealth;
   country: string | null;
   region: string | null;
@@ -730,5 +732,7 @@ export const bzDids = {
     bizenlyApi.post<{ operation: BzOperation }>(appId, `/dids/${enc(ref)}/replace`, body),
   released: (appId: string, query: string) => bizenlyApi.get<BzOffsetPage<BzReleasedDid>>(appId, `/dids/released${query}`),
   forceAvailable: (appId: string, ref: string, body: { confirm: true; reason?: string }) => bizenlyApi.post<{ did: BzOwnerDid }>(appId, `/dids/${enc(ref)}/force-available`, body),
+  releaseControl: (appId: string, ref: string, action: 'retry' | 'force' | 'cancel') => bizenlyApi.post<{ job: BzReleaseJob; operation: BzOperation | null }>(appId, `/dids/${enc(ref)}/release/${action}`),
+  setMaintenance: (appId: string, ref: string, body: { on: boolean; reason?: string }) => bizenlyApi.post<{ did: BzOwnerDid }>(appId, `/dids/${enc(ref)}/maintenance`, body),
   retire: (appId: string, ref: string, body: { confirm: true; reason?: string }) => bizenlyApi.post<{ did: BzOwnerDid }>(appId, `/dids/${enc(ref)}/retire`, body),
 };

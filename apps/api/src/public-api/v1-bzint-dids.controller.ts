@@ -2,7 +2,7 @@ import { Body, Controller, Get, Inject, Param, Post, Query, Req, UseGuards, UseI
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
 import { APP_CONTEXT } from '../http/tokens';
-import { AssignDidInput, BulkAssignDidsInput, DidFiltersQuery, ListAgenciesQuery, ReleaseDidInput, ReplaceDidInput, ReserveDidInput, TransferDidInput, VerifyDidInput } from '../bizenly/model';
+import { AssignDidInput, BulkAssignDidsInput, DidFiltersQuery, ListAgenciesQuery, UsageRangeQuery, ReleaseDidInput, ReplaceDidInput, ReserveDidInput, TransferDidInput, VerifyDidInput } from '../bizenly/model';
 import { AppTokenGuard, Route, type PublicRequest } from './guard';
 import { IdempotencyInterceptor } from './idempotency';
 import { guarded, parseWith, uuidParam } from './views';
@@ -66,9 +66,17 @@ export class V1BzIntDidsController {
   @Route('bzGetDidHistory')
   async history(@Req() req: PublicRequest, @Param('id') id: string, @Query() query: unknown) {
     const scope = this.bz.access.scope(req);
-    await this.bz.access.didInScope(scope, id);
+    // No didInScope pre-check: DidInventory.history() resolves the DID itself and also serves a DID this application released.
     const q = parseWith(ListAgenciesQuery, query);
     return guarded(() => this.bz.didInventory.history(scope, id, q));
+  }
+
+  @Get('integrations/bizenly/dids/:id/usage')
+  @Route('bzGetDidUsage')
+  async usage(@Req() req: PublicRequest, @Param('id') id: string, @Query() query: unknown) {
+    const scope = this.bz.access.scope(req);
+    await this.bz.access.didInScope(scope, id);
+    return guarded(() => this.bz.didInventory.usage(scope, id, parseWith(UsageRangeQuery, query)));
   }
 
   @Get('integrations/bizenly/dids/:id/replacement-candidates')

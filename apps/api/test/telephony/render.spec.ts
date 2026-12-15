@@ -228,6 +228,44 @@ describe('Asterisk renderer: call runtime mode', () => {
   });
 });
 
+describe('Asterisk renderer: per-endpoint DTMF mode', () => {
+  const withMode = (user: string, over: object) => {
+    const base = input({ callRuntime: 'controlled' });
+    return { ...base, endpoints: base.endpoints.map((e) => (e.username === user ? { ...e, ...over } : e)) };
+  };
+  const dtmfOf = (pjsip: string, user: string) => {
+    const lines = pjsip.split('\n');
+    const i = lines.indexOf(`[${user}]`);
+    return lines.slice(i, lines.indexOf('', i)).filter((l) => l.startsWith('dtmf_mode'));
+  };
+
+  it('an absent mode is byte-identical to an explicit rfc4733', () => {
+    const plain = renderAsterisk(input({ callRuntime: 'controlled' }));
+    expect(renderAsterisk(withMode('alice', { dtmfMode: 'rfc4733' })).pjsip).toBe(plain.pjsip);
+    expect(dtmfOf(plain.pjsip, 'alice')).toEqual(['dtmf_mode = rfc4733']);
+  });
+
+  it.each(['inband', 'info', 'auto'] as const)('renders %s for that endpoint only', (mode) => {
+    const r = renderAsterisk(withMode('alice', { dtmfMode: mode }));
+    expect(dtmfOf(r.pjsip, 'alice')).toEqual([`dtmf_mode = ${mode}`]);
+    expect(dtmfOf(r.pjsip, 'bob')).toEqual(['dtmf_mode = rfc4733']);
+  });
+
+  it('a WebRTC endpoint always renders rfc4733', () => {
+    const r = renderAsterisk(withMode('bob', { webrtc: true, dtmfMode: 'inband' }));
+    expect(dtmfOf(r.pjsip, 'bob')).toEqual(['dtmf_mode = rfc4733']);
+  });
+
+  it('the endpoint input accepts the four modes, defaults to absent and refuses webrtc with another mode', () => {
+    const base = { username: 'dtmf1', extension: '1301', displayName: 'D' };
+    expect(EndpointInput.parse(base).dtmfMode).toBeUndefined();
+    for (const m of ['rfc4733', 'inband', 'info', 'auto']) expect(EndpointInput.parse({ ...base, dtmfMode: m }).dtmfMode).toBe(m);
+    expect(() => EndpointInput.parse({ ...base, dtmfMode: 'bogus' })).toThrow();
+    expect(() => EndpointInput.parse({ ...base, webrtc: true, dtmfMode: 'info' })).toThrow(/rfc4733/);
+    expect(EndpointInput.parse({ ...base, webrtc: true, dtmfMode: 'rfc4733' }).webrtc).toBe(true);
+  });
+});
+
 describe('Asterisk renderer: WebRTC (Phase 9)', () => {
   const webrtcInput = (over: Partial<RenderInput> = {}) => {
     const base = input({ callRuntime: 'controlled' });

@@ -421,7 +421,7 @@ function EditForm({ ws, appId, onSaved, onCancel }: { ws: BzWorkstation; appId: 
       bzRes.patchWorkstation(appId, ws.workstationId, {
         expectedVersion: ws.version,
         displayName: displayName.trim() || null,
-        agencyName: agencyName.trim() || null,
+        ...(ws.agencyId ? { agencyName: agencyName.trim() || null } : {}),
         externalTenantId: externalTenantId.trim() || null,
         subscriptionId: subscriptionId.trim() || null,
         services: sv.value,
@@ -446,9 +446,11 @@ function EditForm({ ws, appId, onSaved, onCancel }: { ws: BzWorkstation; appId: 
         <Field label="Display name">
           <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={130} />
         </Field>
-        <Field label="Agency name">
-          <input className="input" value={agencyName} onChange={(e) => setAgencyName(e.target.value)} maxLength={130} />
-        </Field>
+        {ws.agencyId && (
+          <Field label="Agency name">
+            <input className="input" value={agencyName} onChange={(e) => setAgencyName(e.target.value)} maxLength={130} />
+          </Field>
+        )}
         <Field label="External tenant id">
           <input className="input" value={externalTenantId} onChange={(e) => setExternal(e.target.value)} />
         </Field>

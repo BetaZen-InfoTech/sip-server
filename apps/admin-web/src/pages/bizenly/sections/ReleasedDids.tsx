@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { bzDids, type BzReleasedDid } from '../../../api-bizenly';
+import { bzDids, type BzOperation, type BzReleasedDid } from '../../../api-bizenly';
+import { OperationProgress } from '../OperationProgress';
 import { useStepUp } from '../../../StepUp';
 import { DataTable, type Column } from '../../../table';
-import { Badge, formatTime } from '../../../ui';
+import { Badge, ErrorNote, formatTime } from '../../../ui';
 import { useAction } from '../../applications/hooks';
 import { ConfirmPanel } from '../../ops-common';
 import { SectionHeader } from '../common';
@@ -31,6 +32,15 @@ export default function ReleasedDids({ appId }: SectionProps) {
   const withStepUp = useStepUp();
   const [reason, setReason] = useState('');
 
+  const [op, setOp] = useState<BzOperation | null>(null);
+  const control = async (d: BzReleasedDid, action: 'retry' | 'force' | 'cancel') => {
+    const r = await act.run(() => withStepUp(() => bzDids.releaseControl(appId, d.id ?? d.number, action)));
+    if (r) {
+      setOp(r.operation);
+      setNotice(`${d.number}: release ${action === 'cancel' ? 'cancelled' : action === 'force' ? 'forced' : 'retried'}.`);
+      void list.reload(true);
+    }
+  };
   const canForce = (d: BzReleasedDid) => ['quarantined', 'released', 'retired'].includes(d.allocationStatus);
   const canRetire = (d: BzReleasedDid) => ['available', 'quarantined', 'released'].includes(d.allocationStatus);
 
@@ -125,6 +135,23 @@ export default function ReleasedDids({ appId }: SectionProps) {
           <button type="button" className="btn btn-secondary px-2 py-1 text-xs" disabled={!canForce(d)} title={canForce(d) ? undefined : 'Only quarantined, released or retired numbers can be forced available.'} onClick={() => { setReason(''); setPending({ kind: 'force', did: d }); }} data-testid={`released-force-${d.number}`}>
             Force available
           </button>
+          {d.releaseJob && ['requested', 'waiting_calls', 'cleaning', 'failed'].includes(d.releaseJob.state) && (
+            <>
+              {d.releaseJob.state === 'failed' && (
+                <button type="button" className="btn btn-secondary px-2 py-1 text-xs" disabled={act.busy} title="Run the failed release again" onClick={() => void control(d, 'retry')} data-testid={`released-retry-${d.number}`}>
+                  Retry release
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary px-2 py-1 text-xs" disabled={act.busy} title="Hang up the live calls on the number and finish the release now" onClick={() => void control(d, 'force')} data-testid={`released-terminate-${d.number}`}>
+                Force release
+              </button>
+              {!d.releaseJob.stepsDone.includes('cleaned') && (
+                <button type="button" className="btn btn-secondary px-2 py-1 text-xs" disabled={act.busy} title="Stop the release: the number returns to assigned" onClick={() => void control(d, 'cancel')} data-testid={`released-cancel-${d.number}`}>
+                  Cancel release
+                </button>
+              )}
+            </>
+          )}
           <button type="button" className="btn btn-danger px-2 py-1 text-xs" disabled={!canRetire(d)} title={canRetire(d) ? undefined : 'Assigned or release-pending numbers cannot be retired.'} onClick={() => { setReason(''); setPending({ kind: 'retire', did: d }); }} data-testid={`released-retire-${d.number}`}>
             Retire
           </button>
@@ -202,6 +229,9 @@ export default function ReleasedDids({ appId }: SectionProps) {
           </label>
         </ConfirmPanel>
       )}
+
+      {!pending && <ErrorNote error={act.error} />}
+      {op && <OperationProgress appId={appId} operation={op} />}
 
       {selected && <DidDetailPanel appId={appId} didRef={selected} onClose={() => setSelected(null)} />}
 

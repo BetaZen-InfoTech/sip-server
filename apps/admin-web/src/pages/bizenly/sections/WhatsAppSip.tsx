@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useState } from 'react';
-import { metaApi } from '../../../api-meta';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { bizenlyApi } from '../../../api-bizenly';
+import { metaApi, type MetaConnectionView, type MetaOverviewView } from '../../../api-meta';
 import { Badge, Loading, LoadFailed } from '../../../ui';
 import { useResource } from '../../applications/hooks';
 import { ConnectionDetail } from '../../whatsapp/ConnectionDetail';
@@ -7,13 +8,37 @@ import { ConnectionList } from '../../whatsapp/ConnectionList';
 import { SectionHeader } from '../common';
 import type { SectionProps } from '../types';
 
+interface ScopedWhatsApp {
+  id: string;
+  workstationId: string | null;
+  workstationName: string | null;
+  workstationStatus: string | null;
+}
+
 /** The application's official WhatsApp Business Calling (Meta) connections: state, verification, blockers and the connection actions. */
 export default function WhatsAppSip({ appId, app }: SectionProps) {
-  const overview = useResource(() => metaApi.overview(), [appId]);
+  // The list comes from the application-scoped route; the full connection views are then fetched one by one by id.
+  const scoped = useResource(async () => {
+    const r = await bizenlyApi.get<{ items: ScopedWhatsApp[] }>(appId, '/whatsapp-sip');
+    const full = await Promise.all(r.items.map((i) => metaApi.get(i.id)));
+    return { meta: r.items, full: full.filter((c) => c.appId === appId) };
+  }, [appId]);
   const [selected, setSelected] = useState<string | null>(null);
-  const refresh = useCallback(() => void overview.reload(true), [overview]);
+  const [server, setServer] = useState<MetaOverviewView | null>(null);
+  const loadServer = useCallback(() => {
+    // Server-wide facts only (TLS, IP ranges, runtime mode); the other applications' connections are dropped at once.
+    void metaApi.overview(true).then((o) => setServer({ ...o, connections: [] })).catch(() => setServer(null));
+  }, []);
+  useEffect(() => {
+    if (selected) loadServer();
+  }, [selected, loadServer]);
+  const refresh = useCallback(() => {
+    void scoped.reload(true);
+    if (selected) loadServer();
+  }, [scoped, selected, loadServer]);
 
-  const items = useMemo(() => (overview.data?.connections ?? []).filter((c) => c.appId === appId), [overview.data, appId]);
+  const items: MetaConnectionView[] = useMemo(() => scoped.data?.full ?? [], [scoped.data]);
+  const mapping = useMemo(() => new Map((scoped.data?.meta ?? []).map((m) => [m.id, m])), [scoped.data]);
   const current = items.find((c) => c.id === selected) ?? null;
   const openWizard = () => {
     window.location.hash = '#/whatsapp';
@@ -48,10 +73,10 @@ export default function WhatsAppSip({ appId, app }: SectionProps) {
             </a>
           }
         />
-        {overview.loading && !overview.data ? (
+        {scoped.loading && !scoped.data ? (
           <Loading />
-        ) : overview.error && !overview.data ? (
-          <LoadFailed error={overview.error} onRetry={() => void overview.reload()} />
+        ) : scoped.error && !scoped.data ? (
+          <LoadFailed error={scoped.error} onRetry={() => void scoped.reload()} />
         ) : (
           <>
             {items.length > 0 && (
@@ -63,6 +88,18 @@ export default function WhatsAppSip({ appId, app }: SectionProps) {
               </p>
             )}
             <ConnectionList items={items} selectedId={selected} onSelect={setSelected} onNew={openWizard} />
+            {items.length > 0 && (
+              <ul className="mt-3 space-y-1 text-xs text-slate-600" data-testid="meta-workstation-map">
+                {items.map((c) => {
+                  const m = mapping.get(c.id);
+                  return (
+                    <li key={c.id}>
+                      {c.businessNumber}: {m?.workstationId ? `workstation ${m.workstationName ?? m.workstationId} (${m.workstationStatus ?? 'unknown'})` : 'not mapped to a workstation'}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </>
         )}
       </section>
@@ -70,7 +107,7 @@ export default function WhatsAppSip({ appId, app }: SectionProps) {
         <ConnectionDetail
           key={current.id}
           initial={current}
-          overview={overview.data}
+          overview={server}
           onChanged={refresh}
           onDeleted={() => {
             setSelected(null);

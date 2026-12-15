@@ -4,7 +4,7 @@ import type { SectionProps } from '../types';
 /**
  * Registry of the Bizenly integration sections (spec section 30).
  *
- * - `ALL_SECTIONS` is the canonical list of the 25 sections, in spec order. The shell draws the sub-navigation from it.
+ * - `ALL_SECTIONS` is the canonical list of the 25 spec sections in spec order, plus one intentional addition: `operations` (the status page of an asynchronous operation, linked from workstation and DID screens, so those links have a target). The shell draws the sub-navigation from it.
  * - `SECTIONS` registers only the sections that really exist. A section listed in `ALL_SECTIONS` but missing here is shown
  *   in the sub-navigation as "not available yet" and is never faked.
  *

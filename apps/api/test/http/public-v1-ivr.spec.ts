@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { makeV1Harness, type TestApp, type V1Harness } from '../support/app-harness';
-import { publishedFlow, VOICE_ACTOR } from '../support/voice-fixtures';
+import { publishedFlow, VOICE_ACTOR, wav } from '../support/voice-fixtures';
 import { buildOpenApi } from '../../src/public-api/openapi';
 import { OWNER } from '../support/call-harness';
 
@@ -115,6 +115,67 @@ describe('/v1 IVR and DID routes', () => {
     expect((await h.db.col('did_routes').findOne({ _id: '+911140000001' as never }))?.target).toMatchObject({ flow_id: f.id });
     void OWNER;
     void VOICE_ACTOR;
+  });
+
+  it('archive, unarchive, validate, versions and prompts of an own flow; foreign ids are 404', async () => {
+    const provider = await fakeTts();
+    const f = (await create().expect(200)).body;
+    const v = await app.post(`/v1/ivr/flows/${f.id}/validate`, {}).expect(200);
+    expect(Array.isArray(v.body.issues)).toBe(true);
+    const bad = await app.post(`/v1/ivr/flows/${f.id}/validate`, { graph: { entry: 'nowhere', nodes: {} } }).expect(200);
+    expect(bad.body.issues.length).toBeGreaterThan(0);
+    await app.post(`/v1/ivr/flows/${f.id}/publish`, { draftRev: 1, ttsProviderId: provider }).expect(200);
+    const versions = await app.get(`/v1/ivr/flows/${f.id}/versions`).expect(200);
+    expect(versions.body.items).toHaveLength(1);
+    expect(versions.body.items[0]).toMatchObject({ version: 1, published: true });
+    const prompts = await app.get(`/v1/ivr/flows/${f.id}/prompts`).expect(200);
+    expect(prompts.body.items[0]).toMatchObject({ key: 'welcome', lang: 'en', hasAudio: true });
+    expect(JSON.stringify(prompts.body)).not.toMatch(/sha256|providerId/);
+    const pid = prompts.body.items[0].id as string;
+    const wavBytes = await app.get(`/v1/ivr/prompts/${pid}/audio`).expect(200);
+    expect(wavBytes.headers['content-type']).toContain('audio/wav');
+    // upload raw wav replaces the audio
+    const up = await app.post(`/v1/ivr/prompts/${pid}/audio`).set('Content-Type', 'audio/wav').send(wav({ seconds: 1 })).expect(200);
+    expect(up.body).toMatchObject({ id: pid, source: 'upload', hasAudio: true });
+    await app.post(`/v1/ivr/prompts/${pid}/audio`).set('Content-Type', 'application/json').send({}).expect(415);
+    const syn = await app.post(`/v1/ivr/prompts/${pid}/synthesize`, { providerId: provider }).expect(200);
+    expect(syn.body).toMatchObject({ id: pid, source: 'tts' });
+    // another application sees none of it
+    await other.get(`/v1/ivr/flows/${f.id}/versions`).expect(404);
+    await other.get(`/v1/ivr/flows/${f.id}/prompts`).expect(404);
+    await other.get(`/v1/ivr/prompts/${pid}/audio`).expect(404);
+    await other.post(`/v1/ivr/prompts/${pid}/audio`).set('Content-Type', 'audio/wav').send(wav({ seconds: 1 })).expect(404);
+    await other.post(`/v1/ivr/prompts/${pid}/synthesize`, { providerId: provider }).expect(404);
+    await other.post(`/v1/ivr/flows/${f.id}/archive`, {}).expect(404);
+    await other.post(`/v1/ivr/flows/${f.id}/validate`, {}).expect(404);
+    // deactivate and reactivate
+    const arch = await app.post(`/v1/ivr/flows/${f.id}/archive`, {}).expect(200);
+    expect(arch.body.archived).toBe(true);
+    expect((await app.get('/v1/ivr/flows').expect(200)).body.items).toHaveLength(0);
+    expect((await app.get('/v1/ivr/flows?archived=true').expect(200)).body.items).toHaveLength(1);
+    const un = await app.post(`/v1/ivr/flows/${f.id}/unarchive`, {}).expect(200);
+    expect(un.body.archived).toBe(false);
+  });
+
+  it('runs and call-backs: only those of the application own flows', async () => {
+    const mine = (await create().expect(200)).body;
+    const theirs = (await create(other, 'Their line').expect(200)).body;
+    const at = new Date();
+    const run = (sessionId: string, flowId: string) => ({ _id: sessionId, flow_id: flowId, version: 1, started_at: at, ended_at: at, outcome: 'hangup', lang: 'en', steps: 1, path: [{ node: 'welcome', type: 'play', at }], error: null });
+    const s1 = '11111111-1111-4111-8111-1111111111aa';
+    const s2 = '22222222-2222-4222-8222-2222222222bb';
+    await h.db.col('ivr_runs').insertMany([run(s1, mine.id), run(s2, theirs.id)] as never);
+    const list = await app.get('/v1/ivr/runs').expect(200);
+    expect(list.body.items.map((r: { sessionId: string }) => r.sessionId)).toEqual([s1]);
+    expect((await app.get(`/v1/ivr/runs/${s1}`).expect(200)).body).toMatchObject({ flowId: mine.id, outcome: 'hangup' });
+    await app.get(`/v1/ivr/runs/${s2}`).expect(404);
+    await app.get(`/v1/ivr/runs?flowId=${theirs.id}`).expect(404);
+    const cb = (id: string, flowId: string, appId: string) => ({ _id: id, session_id: id, flow_id: flowId, node: 'cb', app_id: appId, tenant_id: null, number: '+919800000001', did: null, language: null, state: 'pending', due_at: at, created_at: at });
+    await h.db.col('ivr_callbacks').insertMany([cb('33333333-3333-4333-8333-3333333333cc', mine.id, app.app._id), cb('44444444-4444-4444-8444-4444444444dd', theirs.id, other.app._id)] as never);
+    const cbs = await app.get('/v1/ivr/callbacks').expect(200);
+    expect(cbs.body.items.map((c: { id: string }) => c.id)).toEqual(['33333333-3333-4333-8333-3333333333cc']);
+    expect(cbs.body.items[0]).not.toHaveProperty('appId');
+    await app.get(`/v1/ivr/callbacks?flowId=${theirs.id}`).expect(404);
   });
 
   it('the OpenAPI document contains the new routes, scopes and error codes', () => {

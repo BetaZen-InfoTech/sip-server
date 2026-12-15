@@ -43,7 +43,14 @@ export async function activeCallCounts(d: BizenlyDeps, numbers: readonly string[
 }
 
 export async function countLiveCalls(d: BizenlyDeps, number: string, tx?: Tx): Promise<number> {
-  return d.store.col('call_sessions').countDocuments({ did: number, state: { $nin: [...FINAL_STATES] } } as never, tx ? { session: tx } : {});
+  // Inbound on the number, or outbound presenting it as caller ID (same rule as the D8 release).
+  return d.store.col('call_sessions').countDocuments({ state: { $nin: [...FINAL_STATES] }, $or: [{ did: number }, { direction: 'outbound', from: number }] } as never, tx ? { session: tx } : {});
+}
+
+/** Spec 9: a number whose live calls reached its concurrency limit shows `busy`; stored health statuses (maintenance, degraded, ...) win. */
+function busyOf(doc: BzDidDoc, active: number): NonNullable<BzDidDoc['operational_status']> {
+  const stored = doc.operational_status ?? 'unknown';
+  return stored === 'ready' && doc.max_concurrent && active >= doc.max_concurrent ? 'busy' : stored;
 }
 
 /** The app-facing DID views of `docs` as seen by application `appId` (assignment/reservation only for its own rows). */
@@ -90,7 +97,7 @@ export async function buildDidViews(d: BizenlyDeps, docs: readonly BzDidDoc[], a
       capabilities: { inbound: cap.inbound, outbound: cap.outbound, callerId: cap.caller_id },
       providerStatus: doc.provider_status ?? 'unknown',
       allocationStatus: doc.allocation_status ?? 'available',
-      operationalStatus: doc.operational_status ?? 'unknown',
+      operationalStatus: busyOf(doc, live.get(doc._id) ?? 0),
       health: { state: h.state, failureClass: h.failure_class ?? null, failureReason: h.failure_reason ?? null, since: iso(h.since) },
       sharing: doc.sharing ?? 'dedicated',
       maxConcurrent: doc.max_concurrent ?? null,

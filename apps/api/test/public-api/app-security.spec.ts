@@ -76,6 +76,17 @@ describe('application security (IP allow-list, token lifetime, rotation, API log
     expect(bad.body.error).toBe('invalid_client');
   });
 
+  it('lowering the token lifetime also shortens tokens that are already issued', async () => {
+    const { a, cred } = await withClient('Ttl cap');
+    await h.ctx.apps.updateSecurity(a.app._id, { tokenTtlSeconds: 86400 }, 'owner-1');
+    const tok = (await h.ctx.apps.issueToken(cred.clientId, cred.clientSecret, null)).accessToken;
+    await h.ctx.apps.authenticate(tok);
+    await h.ctx.apps.updateSecurity(a.app._id, { tokenTtlSeconds: 300 }, 'owner-1');
+    const row = await h.db.col<{ expires_at: Date }>('app_access_tokens').findOne({ app_id: a.app._id as never });
+    expect(row!.expires_at.getTime() - Date.now()).toBeLessThanOrEqual(300_000 + 5000);
+    await h.ctx.apps.authenticate(tok); // still valid for now
+  });
+
   it('every bearer request is checked against the list; an empty list removes the restriction', async () => {
     const a = await h.mkApp('Allow requests');
     await h.ctx.apps.updateSecurity(a.app._id, { allowedCidrs: ['203.0.113.0/24'] }, 'owner-1');

@@ -63,6 +63,23 @@ describe('SIP endpoints: scopes, kind, validation', () => {
 });
 
 describe('SIP endpoints: create, list, rotate, revoke', () => {
+  it('dtmfMode: defaults to rfc4733, is stored and shown, and is refused for WebRTC', async () => {
+    const def = await endpoint(A, 'w1', 'Dtmf default');
+    expect((def.endpoint as any).dtmfMode).toBe('rfc4733');
+    const inband = await endpoint(A, 'w1', 'Dtmf inband', { dtmfMode: 'inband' });
+    schemaOf('bzCreateSipEndpoint').parse(inband);
+    expect((inband.endpoint as any).dtmfMode).toBe('inband');
+    const stored = await col('sip_endpoints').findOne({ username: inband.endpoint.sip.username });
+    expect(stored.dtmf_mode).toBe('inband');
+    const list = await A.t.get(`${BZ}/sip/endpoints`).expect(200);
+    expect(list.body.items.find((i: any) => i.id === inband.endpoint.id).dtmfMode).toBe('inband');
+    expect((await endpoint(A, 'w1', 'Dtmf web ok', { webrtc: true, dtmfMode: 'rfc4733' })).endpoint).toMatchObject({ dtmfMode: 'rfc4733', webrtc: true });
+    const bad = await A.t.post(`${BZ}/sip/endpoints`, { workstationId: 'w1', displayName: 'Dtmf web', webrtc: true, dtmfMode: 'info' }, 'idem-sip-dtmf-bad-0001');
+    expect(bad.status).toBe(422);
+    const unknown = await A.t.post(`${BZ}/sip/endpoints`, { workstationId: 'w1', displayName: 'Dtmf x', dtmfMode: 'morse' }, 'idem-sip-dtmf-bad-0002');
+    expect(unknown.status).toBe(422);
+  });
+
   it('creates an endpoint for a workstation: contract shape, secret once, events, change feed', async () => {
     const r = await A.t.post(`${BZ}/sip/endpoints`, { workstationId: 'w1', displayName: 'Front desk', externalRef: 'fd-1', webrtc: true, codecs: ['alaw', 'ulaw'] }, 'idem-sip-create-0001');
     expect(r.status).toBe(201);
@@ -242,7 +259,7 @@ describe('WhatsApp SIP', () => {
     schemaOf('bzProvisionWhatsappSip').parse(r.body);
     expect(r.body).toMatchObject({ workstationId: 'w1', tenantId: A.tenant.w1, phoneNumberId: '110000000000001', wabaId: '220000000000001', businessNumber: '+919810000001', state: 'pending', routingActive: true });
     expect(r.body.blockers).toEqual(expect.arrayContaining(['credentials_missing']));
-    expect(Object.keys(r.body).sort()).toEqual(['blockers', 'businessNumber', 'callingDirection', 'id', 'phoneNumberId', 'routingActive', 'state', 'tenantId', 'version', 'wabaId', 'workstationId']);
+    expect(Object.keys(r.body).sort()).toEqual(['blockers', 'businessNumber', 'callingDirection', 'callingEligibility', 'callingStatus', 'id', 'lastCheckedAt', 'lastError', 'mediaEncryption', 'outboundEnabled', 'phoneNumberId', 'route', 'routingActive', 'sipHost', 'state', 'tenantId', 'transport', 'version', 'wabaId', 'webhookVerifiedAt', 'workstationId']);
     expect(JSON.stringify(r.body)).not.toMatch(/hook_key|sip_password|trunk|verify_token/i);
     const again = await A.t.post(`${BZ}/whatsapp-sip/provision`, body(), 'idem-wa-prov-0002').expect(201);
     expect(again.body.id).toBe(r.body.id);

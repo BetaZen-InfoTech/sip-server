@@ -98,6 +98,18 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   updateIvrFlowDraft: mgmt({ params: { id: 'ivr_flow' } }),
   publishIvrFlow: mgmt({ params: { id: 'ivr_flow' } }),
   rollbackIvrFlow: mgmt({ params: { id: 'ivr_flow' } }),
+  archiveIvrFlow: mgmt({ params: { id: 'ivr_flow' } }),
+  unarchiveIvrFlow: mgmt({ params: { id: 'ivr_flow' } }),
+  validateIvrFlow: mgmt({ params: { id: 'ivr_flow' } }),
+  listIvrFlowVersions: mgmt({ params: { id: 'ivr_flow' } }),
+  listIvrPrompts: mgmt({ params: { id: 'ivr_flow' } }),
+  // prompt, run and call-back ids do not name a binding resource: bound tokens are refused, the service filters by application
+  uploadIvrPromptAudio: { bound: 'deny' },
+  synthesizeIvrPrompt: { bound: 'deny' },
+  getIvrPromptAudio: { bound: 'deny' },
+  listIvrRuns: { bound: 'deny' },
+  getIvrRun: { bound: 'deny' },
+  listIvrCallbacks: { bound: 'deny' },
   startCallAi: { ...onCall, bodyShared: { agentId: 'ai_agent' } },
   stopCallAi: onCall,
   startCallTranslation: { ...onCall, bodyShared: { translatorId: 'ai_agent' } },
@@ -148,9 +160,9 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   pauseCallRecording: onCallParty,
   resumeCallRecording: onCallParty,
   stopCallRecording: onCallParty,
-  listRecordings: { unbound: 'allow', handlerFilter: true, query: { tenantId: 'tenant', voiceAccountId: 'voice_account' } },
-  getRecording: { unbound: 'allow', handlerFilter: true }, // the service loads the recording's call by app and binding
-  createRecordingAccess: { unbound: 'allow', handlerFilter: true },
+  listRecordings: { handlerFilter: true, query: { tenantId: 'tenant', voiceAccountId: 'voice_account' } },
+  getRecording: { handlerFilter: true }, // the service loads the recording's call by app and binding
+  createRecordingAccess: { handlerFilter: true },
   getRecordingAudio: { unbound: 'allow', bound: 'check' }, // no bearer token: the signed URL is the credential
   // 0.9.0 /v1/integrations/bizenly/*: resource management by Bizenly's backend (unbound tokens are always allowed, also for
   // applications whose profile requires binding). Workstation / DID / operation scoped routes are `handlerFilter`: the handler
@@ -163,23 +175,24 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   bzGetEntitlements: unboundOnly,
   bzListAgencies: unboundOnly,
   bzCreateWorkstation: unboundOnly,
-  bzListWorkstations: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.tenantFilter
-  bzGetWorkstation: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.workstation
+  bzListWorkstations: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.tenantFilter
+  bzGetWorkstation: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.workstation
   bzUpdateWorkstation: unboundOnly,
   bzSuspendWorkstation: unboundOnly,
   bzReactivateWorkstation: unboundOnly,
   bzArchiveWorkstation: unboundOnly,
   bzDecommissionWorkstation: unboundOnly,
-  bzGetWorkstationResources: { unbound: 'allow', handlerFilter: true },
-  bzGetWorkstationUsage: { unbound: 'allow', handlerFilter: true },
-  bzListWorkstationDids: { unbound: 'allow', handlerFilter: true },
-  bzGetWorkstationChannels: { unbound: 'allow', handlerFilter: true },
+  bzGetWorkstationResources: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
+  bzGetWorkstationUsage: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
+  bzListWorkstationDids: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
+  bzGetWorkstationChannels: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
   bzSetWorkstationChannels: unboundOnly,
-  bzListDids: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.tenantFilter over did_allocations
+  bzListDids: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.tenantFilter over did_allocations
   bzListAvailableDids: unboundOnly, // application-wide inventory
-  bzListInvalidDids: { unbound: 'allow', handlerFilter: true },
-  bzGetDid: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.did (assigned DIDs only for bound tokens)
-  bzGetDidHistory: { unbound: 'allow', handlerFilter: true }, // rows of this application, and of the binding's tenants
+  bzListInvalidDids: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
+  bzGetDid: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.did (assigned DIDs only for bound tokens)
+  bzGetDidUsage: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.didInScope + tenant filter of the binding
+  bzGetDidHistory: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // rows of this application, and of the binding's tenants
   bzGetDidReplacementCandidates: unboundOnly, // lists application-wide inventory
   bzReserveDid: unboundOnly,
   bzCancelDidReservation: unboundOnly,
@@ -191,14 +204,14 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   bzVerifyDid: unboundOnly,
   bzAllocateChannels: unboundOnly,
   bzReleaseChannels: unboundOnly,
-  bzChannelsUsage: { unbound: 'allow', handlerFilter: true }, // per-workstation rows filtered by the binding scope
-  bzGetUsageReport: { unbound: 'allow', handlerFilter: true }, // Resources.usageReport: tenantFilter(scope) + workstationInScope on a named workstation
+  bzChannelsUsage: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // per-workstation rows filtered by the binding scope
+  bzGetUsageReport: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // Resources.usageReport: tenantFilter(scope) + workstationInScope on a named workstation
   bzCreateSipEndpoint: mgmt({ unbound: 'allow', handlerFilter: true }), // body workstationId -> BizenlyAccess.workstation
-  bzListSipEndpoints: { unbound: 'allow', handlerFilter: true },
+  bzListSipEndpoints: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
   bzRotateSipEndpoint: mgmt({ unbound: 'allow', params: { id: 'voice_account' } }),
   bzRevokeSipEndpoint: mgmt({ unbound: 'allow', params: { id: 'voice_account' } }),
   bzProvisionWhatsappSip: mgmt({ unbound: 'allow', handlerFilter: true }), // body workstationId -> BizenlyAccess.workstation
-  bzListWhatsappSipAccounts: { unbound: 'allow', handlerFilter: true },
+  bzListWhatsappSipAccounts: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' },
   bzVerifyWhatsappSip: mgmt({ unbound: 'allow', params: { id: 'meta_connection' } }),
   bzDisconnectWhatsappSip: mgmt({ unbound: 'allow', params: { id: 'meta_connection' } }),
   bzCreateWebhook: unboundOnly,
@@ -211,8 +224,8 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   bzSyncChanges: unboundOnly,
   bzSyncStatus: unboundOnly,
   bzSyncResync: unboundOnly,
-  bzListOperations: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.tenantFilter
-  bzGetOperation: { unbound: 'allow', handlerFilter: true }, // BizenlyAccess.operation
+  bzListOperations: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.tenantFilter
+  bzGetOperation: { unbound: 'allow', handlerFilter: true, voiceAccount: 'deny' }, // BizenlyAccess.operation
 };
 
 export function bindingRule(operationId: string): BindingRule | null {

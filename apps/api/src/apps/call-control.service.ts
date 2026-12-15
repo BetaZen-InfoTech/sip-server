@@ -19,6 +19,7 @@ import type { RecordingService } from '../telephony/recording.service';
 import type { RequestMeta, ApplicationDoc } from './application.service';
 import type { OwnedSessionFields } from './contracts';
 import { afterCursor, decodeCursor, encodeCursor } from './paging';
+import type { CapacityGate } from '../bizenly/ports';
 import { TenancyError, type TenancyService, type VoiceAccountDoc } from './tenancy.service';
 
 /**
@@ -66,6 +67,8 @@ export interface CallControlDeps {
   ai: () => Pick<AiModuleImpl, 'policies' | 'transcripts'>;
   /** Looks an application up by id (the audio route has no bearer token). */
   application: (id: string) => Promise<ApplicationDoc | null>;
+  /** Workstation conference-leg limit (spec 13). Absent: legs are not limited. */
+  capacityGate?: () => Pick<CapacityGate, 'admitConference' | 'attachConferenceLeg' | 'releaseConferenceLeg' | 'releaseConferenceLegOf'>;
 }
 
 type Session = CallSessionDoc & OwnedSessionFields;
@@ -342,16 +345,68 @@ export class CallControlService {
         await this.denied(c, 'api.call_merge', id, 'other_workstation');
         throw new ApiError(403, 'destination_not_allowed', 'the calls belong to different workstations');
       }
-      await this.d.runtime().merge(id, otherCallId, c.app._id, c.meta, 'application');
+      // every party of the other call becomes a conference leg of this one: all admitted before anything is merged
+      const gate = this.d.capacityGate?.();
+      const held: Array<{ token: string; legId: string }> = [];
+      const undo = async () => {
+        for (const h of held) await gate?.releaseConferenceLeg(a._id, h.token).catch(() => undefined);
+      };
+      if (gate) {
+        for (const l of b.legs.filter((x) => x.state !== 'gone')) {
+          let r;
+          try {
+            r = await gate.admitConference({ sessionId: a._id, appId: c.app._id, tenantId: a.tenant_id ?? null });
+          } catch (err) {
+            await undo();
+            throw err;
+          }
+          if (!r.ok) {
+            await undo();
+            throw new TenancyError(429, 'concurrency_limit', r.reason, { quota: r.limit });
+          }
+          if (r.token) held.push({ token: r.token, legId: l.channel_id });
+        }
+      }
+      try {
+        await this.d.runtime().merge(id, otherCallId, c.app._id, c.meta, 'application');
+      } catch (err) {
+        await undo();
+        throw err;
+      }
+      for (const h of held) await gate?.attachConferenceLeg(a._id, h.token, h.legId).catch(() => undefined);
       return { ok: true as const };
     });
   }
 
+  /** One conference leg slot of the workstation, before anybody rings. Refused with 429 concurrency_limit (quota conference_legs). */
+  private async admitLeg(c: CallControlContext, doc: Session): Promise<string | null> {
+    const gate = this.d.capacityGate?.();
+    if (!gate) return null;
+    // Same failure policy as the call gate in the runtime: an infrastructure error of the gate never blocks call control (fail open);
+    // only a real refusal (the limit is reached) does.
+    const r = await gate.admitConference({ sessionId: doc._id, appId: c.app._id, tenantId: doc.tenant_id ?? null }).catch(() => null);
+    if (!r) return null;
+    if (!r.ok) throw new TenancyError(429, 'concurrency_limit', r.reason, { quota: r.limit });
+    return r.token ?? null;
+  }
+
+  private async releaseLeg(doc: Session, token: string | null): Promise<void> {
+    if (token) await this.d.capacityGate?.().releaseConferenceLeg(doc._id, token).catch(() => undefined);
+  }
+
   private async addOne(c: CallControlContext, doc: Session, endpointId: string): Promise<string | null> {
-    const before = new Set(doc.legs.map((l) => l.channel_id));
-    await this.d.runtime().addParticipant(doc._id, endpointId, c.app._id, c.meta, 'application');
-    const fresh = await this.sessions().findOne({ _id: doc._id, app_id: c.app._id } as never, { projection: { legs: 1 } });
-    return fresh?.legs.find((l) => !before.has(l.channel_id) && l.role === 'participant')?.channel_id ?? null;
+    const token = await this.admitLeg(c, doc);
+    try {
+      const before = new Set(doc.legs.map((l) => l.channel_id));
+      await this.d.runtime().addParticipant(doc._id, endpointId, c.app._id, c.meta, 'application');
+      const fresh = await this.sessions().findOne({ _id: doc._id, app_id: c.app._id } as never, { projection: { legs: 1 } });
+      const legId = fresh?.legs.find((l) => !before.has(l.channel_id) && l.role === 'participant')?.channel_id ?? null;
+      if (token && legId) await this.d.capacityGate?.().attachConferenceLeg(doc._id, token, legId);
+      return legId;
+    } catch (err) {
+      await this.releaseLeg(doc, token);
+      throw err;
+    }
   }
 
   async addParticipant(c: CallControlContext, id: string, targetVoiceAccountId: string): Promise<{ ok: true; legId: string | null }> {
@@ -386,6 +441,7 @@ export class CallControlService {
     return this.run(c, id, 'participant_remove', { states: TALKING }, async (doc) => {
       const leg = await this.resolveLeg(c, doc, { legId });
       await this.d.runtime().removeParticipant(id, leg.channel_id, c.app._id, c.meta, 'application');
+      await this.d.capacityGate?.().releaseConferenceLegOf(id, leg.channel_id).catch(() => undefined);
       return { ok: true as const };
     });
   }

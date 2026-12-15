@@ -132,14 +132,20 @@ export class DidRoutesService implements DidPolicy {
   /**
    * 0.9.0 (design D9): numbers that take no new inbound calls. Either the allocation status says so (release_pending, quarantined,
    * released, retired; documents without the field never match) or the number is assigned to a workstation that is not `active`
-   * (suspended, archived, decommissioning, decommissioned). Cached with the trunk forms (10 s); every state change calls invalidate().
+   * (suspended, archived, decommissioning, decommissioned), or its application is disabled. Cached with the trunk forms (10 s); every state change calls invalidate().
    */
   private async blockedAmong(dids: ReadonlyArray<{ _id: string; allocation_status?: string }>): Promise<string[]> {
     const out = new Set<string>();
     for (const d of dids) if (d.allocation_status && (DID_BLOCKED_ALLOCATION as readonly string[]).includes(d.allocation_status)) out.add(d._id);
     const rest = dids.filter((d) => !out.has(d._id)).map((d) => d._id);
     if (rest.length) {
-      const allocs = await this.store.col<{ _id: string; tenant_id?: string | null }>('did_allocations').find({ _id: { $in: rest } }, { projection: { tenant_id: 1 } }).toArray();
+      const allocs = await this.store.col<{ _id: string; tenant_id?: string | null; app_id?: string }>('did_allocations').find({ _id: { $in: rest } }, { projection: { tenant_id: 1, app_id: 1 } }).toArray();
+      // A disabled (or errored) application takes no new inbound calls on its numbers: they never start its IVR flow or AI agent.
+      const appIds = [...new Set(allocs.flatMap((a) => (a.app_id ? [a.app_id] : [])))];
+      if (appIds.length) {
+        const off = new Set((await this.store.col<{ _id: string }>('applications').find({ _id: { $in: appIds }, status: { $in: ['disabled', 'error'] } } as never, { projection: { _id: 1 } }).toArray()).map((x) => x._id));
+        for (const a of allocs) if (a.app_id && off.has(a.app_id)) out.add(a._id);
+      }
       const tenants = [...new Set(allocs.flatMap((a) => (a.tenant_id ? [a.tenant_id] : [])))];
       if (tenants.length) {
         const off = new Set((await this.store.col<{ tenant_id: string }>('external_workstations').find({ tenant_id: { $in: tenants }, status: { $ne: 'active' } }, { projection: { tenant_id: 1 } }).toArray()).map((w) => w.tenant_id));

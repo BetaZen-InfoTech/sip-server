@@ -122,6 +122,13 @@ export class LedgerService {
     private readonly lastRun: () => RatingRunView | null,
   ) {}
 
+  private onAdjusted: ((doc: LedgerDoc) => Promise<void>) | null = null;
+
+  /** Called after an adjustment row was written (the application is told through billing.adjusted); failures never undo the adjustment. */
+  useAdjustedPublisher(fn: (doc: LedgerDoc) => Promise<void>): void {
+    this.onAdjusted = fn;
+  }
+
   private col() {
     return this.store.col<LedgerDoc>('usage_ledger');
   }
@@ -208,6 +215,7 @@ export class LedgerService {
       throw err;
     }
     await this.audit.append({ actorType: 'owner', actorId, action: 'billing.adjustment.created', targetType: 'usage_ledger', targetId: doc._id, result: 'success', ip: meta.ip, requestId: meta.requestId, details: { appId: doc.app_id, side: doc.side, currency: doc.currency, amountMicros: micros, period: per, reason: doc.reason } });
+    if (this.onAdjusted) await this.onAdjusted(doc).catch(() => undefined);
     return entryView(doc);
   }
 

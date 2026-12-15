@@ -134,18 +134,26 @@ async function startSession(browser: Browser, baseURL: string | undefined) {
 }
 
 /** Creates the Bizenly application of this file through the panel (Applications > New application). */
+/** Id of the application this file created: every section is opened with it, because a bare section name selects the first Bizenly application, which may belong to another spec file. */
+let appId = '';
+const bz = (path: string) => `/#/integrations/bizenly/${appId}/${path}`;
+
 async function createBizenlyApp(name: string, bizenlyId: string, workstations: string) {
   await page.goto('/#/applications');
   await page.getByRole('button', { name: 'New application' }).click();
   await page.getByLabel('Name', { exact: true }).fill(name);
   await page.getByLabel('Bizenly application ID').fill(bizenlyId);
   await page.getByLabel('Workstation IDs (comma separated)').fill(workstations);
+  const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/admin/v1/applications');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const res = await created;
+  expect(res.status()).toBe(201);
+  appId = ((await res.json()) as { id: string }).id;
   await expect(page.getByRole('heading', { name })).toBeVisible();
 }
 
 const open = async (section: string, testId: string) => {
-  await page.goto(`/#/integrations/bizenly/${section}`); // a bare section name selects the first Bizenly application
+  await page.goto(bz(`${section}`)); // a bare section name selects the first Bizenly application
   await expect(page.getByTestId(testId)).toBeVisible();
 };
 

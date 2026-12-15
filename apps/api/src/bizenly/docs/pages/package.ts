@@ -1,7 +1,7 @@
 import { DEFAULT_SCOPES, WEBHOOK_EVENTS } from '../../../apps/catalog';
 import { toYaml } from '../yaml';
 import { toPostmanCollection, toPostmanEnvironment } from '../postman';
-import { DOC_BASE_URL, PAGE_FILE, type Gen } from './gen';
+import { PAGE_FILE, type Gen } from './gen';
 import { buildPrompt } from './prompt';
 import { PAGE_DEFS } from './registry';
 
@@ -33,7 +33,7 @@ export function buildGuideFile(g: Gen, file: string): string {
 export function buildConfigExample(g: Gen): Json {
   return {
     _comment: 'Placeholders only. Store real values in the encrypted global admin App Settings of Bizenly, never in the repository.',
-    apiBaseUrl: DOC_BASE_URL,
+    apiBaseUrl: g.baseUrl,
     integrationVersion: g.version.integration,
     credentials: { clientId: '<CLIENT_ID>', clientSecret: '<CLIENT_SECRET>', scopes: DEFAULT_SCOPES.bizenly },
     webhook: {
@@ -58,7 +58,7 @@ export function buildPackage(g: Gen, openapi: Json): { name: string; content: st
   files.push({ name: 'openapi.json', content: `${JSON.stringify(openapi, null, 2)}\n` });
   files.push({ name: 'openapi.yaml', content: toYaml(openapi) });
   files.push({ name: 'bizenly-postman-collection.json', content: `${JSON.stringify(toPostmanCollection(openapi, { name: 'BetaZen SIP Controller (Bizenly)' }), null, 2)}\n` });
-  files.push({ name: 'bizenly-postman-environment.example.json', content: `${JSON.stringify(toPostmanEnvironment({ baseUrl: DOC_BASE_URL, name: 'Bizenly SIP Controller (example)' }), null, 2)}\n` });
+  files.push({ name: 'bizenly-postman-environment.example.json', content: `${JSON.stringify(toPostmanEnvironment({ baseUrl: g.baseUrl, name: 'Bizenly SIP Controller (example)' }), null, 2)}\n` });
   files.push({ name: 'bizenly-integration-config.example.json', content: `${JSON.stringify(buildConfigExample(g), null, 2)}\n` });
   return files;
 }

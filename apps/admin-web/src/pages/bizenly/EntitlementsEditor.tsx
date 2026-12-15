@@ -131,6 +131,7 @@ export function EntitlementsEditor({ appId, onSaved }: { appId: string; onSaved?
   const errText = (k: string) => (errors[k] ? <span className="text-rose-700">{errors[k]}</span> : null);
 
   return (
+    <div className="space-y-5" data-testid="bizenly-entitlements-wrap">
     <form
       className="space-y-5"
       data-testid="bizenly-entitlements"
@@ -202,6 +203,18 @@ export function EntitlementsEditor({ appId, onSaved }: { appId: string; onSaved?
           </label>
         ))}
       </div>
+      {!confirming && <ErrorNote error={act.error} />}
+      {saved && <p className="text-sm text-emerald-700" role="status" data-testid="ent-saved">Settings saved.</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary" disabled={act.busy || hasErrors || changed === 0} data-testid="ent-save">
+          Review and save{changed > 0 ? ` (${changed})` : ''}
+        </button>
+        <button type="button" className="btn btn-secondary" disabled={act.busy || changed === 0} onClick={() => { setDraft(toDraft(ent)); setConfirming(false); }}>
+          Discard changes
+        </button>
+        {hasErrors && <span className="self-center text-sm text-rose-700">Fix the marked fields first.</span>}
+      </div>
+    </form>
       {confirming && (
         <ConfirmPanel
           title="Save integration settings?"
@@ -223,17 +236,6 @@ export function EntitlementsEditor({ appId, onSaved }: { appId: string; onSaved?
           <p className="mt-2 text-xs text-slate-600">You will be asked to confirm your identity again. If somebody else saved in the meantime the save is refused and you reload the current values.</p>
         </ConfirmPanel>
       )}
-      {!confirming && <ErrorNote error={act.error} />}
-      {saved && <p className="text-sm text-emerald-700" role="status" data-testid="ent-saved">Settings saved.</p>}
-      <div className="flex flex-wrap gap-2">
-        <button type="submit" className="btn btn-primary" disabled={act.busy || hasErrors || changed === 0} data-testid="ent-save">
-          Review and save{changed > 0 ? ` (${changed})` : ''}
-        </button>
-        <button type="button" className="btn btn-secondary" disabled={act.busy || changed === 0} onClick={() => { setDraft(toDraft(ent)); setConfirming(false); }}>
-          Discard changes
-        </button>
-        {hasErrors && <span className="self-center text-sm text-rose-700">Fix the marked fields first.</span>}
-      </div>
-    </form>
+    </div>
   );
 }

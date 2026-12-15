@@ -93,8 +93,8 @@ export const CHANNEL_LIMIT_KINDS = ['workstation_channels', 'did_concurrency', '
 export type ChannelLimitKind = (typeof CHANNEL_LIMIT_KINDS)[number];
 export const CALL_DIRECTIONS = ['inbound', 'outbound', 'internal'] as const;
 export type CallDirection = (typeof CALL_DIRECTIONS)[number];
-/** What a channel_reservations row holds: a call (counts against channels) or an AI / translation session (D7 admitAi). */
-export const RESERVATION_KINDS = ['call', 'ai', 'translation'] as const;
+/** What a channel_reservations row holds: a call (counts against channels), an AI / translation session (D7 admitAi) or a conference leg (admitConference). */
+export const RESERVATION_KINDS = ['call', 'ai', 'translation', 'conference_leg'] as const;
 export type ChannelReservationKind = (typeof RESERVATION_KINDS)[number];
 export const AI_SESSION_KINDS = ['ai', 'translation'] as const;
 export type AiSessionKind = (typeof AI_SESSION_KINDS)[number];
@@ -285,6 +285,8 @@ export interface DidLifecycleFields {
   allocation_status: AllocationStatus;
   operational_status: OperationalStatus;
   operational_status_at: Date | null;
+  /** The owner's maintenance flag (ownerSetMaintenance). Separate from `operational_status`, which the health tick owns. */
+  owner_maintenance: boolean;
   health: DidHealth;
   country: string | null;
   region: string | null;
@@ -418,9 +420,10 @@ export interface ChannelAllocationDoc {
   max_call_duration_sec: number | null;
   daily_minutes: number | null;
   monthly_minutes: number | null;
-  ai_sessions: number;
-  translation_sessions: number;
-  conference_legs: number;
+  /** Session limits of the workstation. null = the workstation sets no limit of its own (as with no allocation at all); 0 = none allowed. */
+  ai_sessions: number | null;
+  translation_sessions: number | null;
+  conference_legs: number | null;
   ai_budget_minor: number | null;
   in_use: number;
   in_use_inbound: number;
@@ -443,6 +446,10 @@ export interface ChannelReservationDoc {
   session_id: string;
   max_call_duration_sec: number | null;
   created_at: Date;
+  /** AI / translation slots: the admission that holds the slot now (CapacityGate.releaseAi with a token). */
+  token?: string;
+  /** conference_leg: the call leg that holds the slot (null until known). */
+  leg_id?: string | null;
 }
 
 /** `resource_operations` (D14). */
@@ -798,9 +805,11 @@ export const ChannelAllocationFields = z
     maxCallDurationSec: z.number().int().min(30).max(86_400).nullable().optional(),
     dailyMinutes: nonNegInt(1_000_000).nullable().optional(),
     monthlyMinutes: nonNegInt(10_000_000).nullable().optional(),
-    aiSessions: nonNegInt(1000).default(0),
-    translationSessions: nonNegInt(1000).default(0),
-    conferenceLegs: nonNegInt(1000).default(0),
+    // Omitted = keep the workstation's current value (a new allocation starts with null). null = the workstation sets no limit of its
+    // own, exactly as when it has no allocation. An explicit 0 means 'none allowed'. Allocating channels never changes them silently.
+    aiSessions: nonNegInt(1000).nullable().optional(),
+    translationSessions: nonNegInt(1000).nullable().optional(),
+    conferenceLegs: nonNegInt(1000).nullable().optional(),
     aiBudgetMinor: z.number().int().min(0).max(1e12).nullable().optional(),
     expectedVersion,
   })
@@ -894,6 +903,8 @@ export const CreateSipEndpointInput = z
     codecs: z.array(z.enum(['alaw', 'ulaw', 'g722', 'opus'])).min(1).max(4).optional(),
     maxContacts: z.number().int().min(1).max(3).optional(),
     webrtc: z.boolean().optional(),
+    /** DTMF transport; absent = rfc4733. A WebRTC endpoint only accepts rfc4733. */
+    dtmfMode: z.enum(['rfc4733', 'inband', 'info', 'auto']).optional(),
     incomingMode: z.enum(['sip', 'claim']).optional(),
   })
   .strict();

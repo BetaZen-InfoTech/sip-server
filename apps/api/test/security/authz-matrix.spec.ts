@@ -27,6 +27,12 @@ const PUBLIC_ADMIN: ReadonlySet<string> = new Set([
 /** /v1 operations that do not need a bearer token. */
 const PUBLIC_V1: ReadonlySet<string> = new Set(['health', 'token', 'openapi']);
 
+/**
+ * /v1 operations opened with a plain GET and a short-lived access token in the query (`?t=`), not with a bearer token: a media
+ * player cannot send an Authorization header. They must still refuse a request without the token and one with a wrong token.
+ */
+const TOKEN_IN_QUERY: ReadonlySet<string> = new Set(['getRecordingAudio']);
+
 /** Operations whose isolation check cannot be run here, with the written reason (the suite prints them). */
 const KNOWN_EXCEPTIONS: Record<string, string> = {
   getStatement: 'a usage statement exists only for a closed billing month with rated usage; the lookup is filtered by application id in billing/invoice.service.ts (code review), not exercised here',
@@ -223,6 +229,27 @@ function bodyFor(r: RouteSpec, own: SeededApp): object {
       return { agentId: own.aiAgentId ?? FAKE_UUID };
     case 'startCallTranslation':
       return { translatorId: FAKE_UUID, agentLegId: 'leg-1' };
+    // 0.9.0 call control: a body that is valid on its own, naming only things of the caller's OWN application
+    case 'holdCall':
+    case 'resumeCall':
+    case 'muteCall':
+    case 'unmuteCall':
+      return { voiceAccountId: own.voiceAccountId };
+    case 'sendCallDtmf':
+      return { voiceAccountId: own.voiceAccountId, digits: '1' };
+    case 'transferCall':
+    case 'startAttendedTransfer':
+      return { voiceAccountId: own.voiceAccountId, targetVoiceAccountId: own.voiceAccountId };
+    case 'parkCall':
+      return { voiceAccountId: own.voiceAccountId };
+    case 'forwardCall':
+    case 'retrieveCall':
+    case 'addCallParticipant':
+      return { targetVoiceAccountId: own.voiceAccountId };
+    case 'mergeCalls':
+      return { otherCallId: FAKE_UUID };
+    case 'createCallConference':
+      return { targetVoiceAccountIds: [own.voiceAccountId] };
     default:
       return {};
   }
@@ -261,6 +288,15 @@ describe('/v1: tokens, scopes and application isolation', () => {
       if (PUBLIC_V1.has(r.operationId)) continue;
       const path = `/v1/${fill(r.path, FAKE_UUID)}`;
       const m = r.method;
+      if (TOKEN_IN_QUERY.has(r.operationId)) {
+        const none = await pub.get(path);
+        if (none.status !== 422) failures.push(`${r.operationId}: no access token -> ${none.status}`);
+        const bad = await pub.get(`${path}?t=${'x'.repeat(43)}`);
+        if (![401, 403, 404].includes(bad.status)) failures.push(`${r.operationId}: bad access token -> ${bad.status}`);
+        const bearer = await pub.get(`${path}?t=${'x'.repeat(43)}`).set('Authorization', 'Bearer not-a-real-token');
+        if (![401, 403, 404].includes(bearer.status)) failures.push(`${r.operationId}: bad access token with a bearer -> ${bearer.status}`);
+        continue;
+      }
       const none = await (m === 'get' ? pub.get(path) : m === 'post' ? pub.post(path).send({}) : pub.patch(path).send({}));
       if (none.status !== 401) failures.push(`${r.operationId}: no token -> ${none.status}`);
       const bad = await (m === 'get' ? pub.get(path) : m === 'post' ? pub.post(path).send({}) : pub.patch(path).send({})).set('Authorization', 'Bearer not-a-real-token');

@@ -2,7 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { AppContext } from '../../app-context';
 import { RateLimiter } from '../../http/http-support';
-import { DOCS_BASIC_USER, verifyDocsPassword } from '../admin-views';
+import { clientKey } from '../../security/login-throttle';
+import { DOCS_BASIC_USER, verifyDocsPasswordAsync } from '../admin-views';
 
 /**
  * Public Bizenly documentation portal: `/docs/bizenly[/<page>]`, `/docs/bizenly/search-index.json`.
@@ -13,11 +14,15 @@ import { DOCS_BASIC_USER, verifyDocsPassword } from '../admin-views';
 const MODE_TTL_MS = 10_000;
 const FAIL_LIMIT = 10;
 const FAIL_WINDOW_MS = 15 * 60_000;
+const MAX_FAILURE_KEYS = 5000;
+const MAX_OK_HEADERS = 200;
 
 interface AuthMode {
   basic: boolean;
   hashes: string[];
   at: number;
+  /** sha256 of Authorization header values already verified against `hashes` (dropped with the mode, so <=10 s after a rotation). */
+  okHeaders: Set<string>;
 }
 
 function sha(s: string): Buffer {
@@ -48,7 +53,7 @@ export function createDocsPortal(ctx: AppContext): express.Router {
       const states = await ctx.store.col<{ _id: string; docs_basic_hash?: string | null }>('integration_state').find({ _id: { $in: ents.map((e) => e._id) } } as never, { projection: { docs_basic_hash: 1 } }).toArray();
       hashes = states.map((s) => s.docs_basic_hash).filter((h): h is string => typeof h === 'string' && h !== '');
     }
-    mode = { basic: ents.length > 0, hashes, at: now };
+    mode = { basic: ents.length > 0, hashes, at: now, okHeaders: new Set() };
     return mode;
   }
 
@@ -56,10 +61,19 @@ export function createDocsPortal(ctx: AppContext): express.Router {
     const now = ctx.now().getTime();
     const f = failures.get(ip);
     if (!f || f.resetAt <= now) {
-      if (failures.size > 5000) for (const [k, v] of failures) if (v.resetAt <= now) failures.delete(k);
+      if (failures.size >= MAX_FAILURE_KEYS) {
+        for (const [k, v] of failures) if (v.resetAt <= now) failures.delete(k);
+        // Still full: evict the oldest entries (Map keeps insertion order) so memory stays bounded.
+        for (const k of failures.keys()) {
+          if (failures.size < MAX_FAILURE_KEYS) break;
+          failures.delete(k);
+        }
+      }
       failures.set(ip, { count: 1, resetAt: now + FAIL_WINDOW_MS });
     } else f.count++;
   }
+  /** Sources with a password verification in flight: the lockout counts a failure only after scrypt, so guesses of one source run one at a time. */
+  const verifying = new Set<string>();
   const blocked = (ip: string): number => {
     const f = failures.get(ip);
     const now = ctx.now().getTime();
@@ -86,7 +100,7 @@ export function createDocsPortal(ctx: AppContext): express.Router {
   router.use(async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (req.method !== 'GET' && req.method !== 'HEAD') return plain(res, 405, 'method not allowed', { Allow: 'GET, HEAD' });
-      const ip = req.ip ?? 'unknown';
+      const ip = clientKey(req.ip); // IPv6 /64 grouped, like the rest of the API
       const wait = general.check(`docs:${ip}`);
       if (wait > 0) return plain(res, 429, 'too many requests', { 'Retry-After': String(wait) });
       const m = await authMode();
@@ -102,10 +116,23 @@ export function createDocsPortal(ctx: AppContext): express.Router {
       const user = i < 0 ? '' : decoded.slice(0, i);
       const pass = i < 0 ? '' : decoded.slice(i + 1);
       // Always evaluate both the user name and every stored hash (fail closed when none is set).
-      let ok = safeEqual(user, DOCS_BASIC_USER);
-      let passOk = false;
-      for (const h of m.hashes) if (verifyDocsPassword(pass, h)) passOk = true;
-      ok = ok && passOk;
+      const hk = sha(header[1]!).toString('hex');
+      let ok = m.okHeaders.has(hk);
+      if (!ok) {
+        if (verifying.has(ip)) return plain(res, 429, 'too many requests', { 'Retry-After': '1' });
+        verifying.add(ip);
+        let passOk = false;
+        try {
+          for (const h of m.hashes) if (await verifyDocsPasswordAsync(pass, h)) passOk = true;
+        } finally {
+          verifying.delete(ip);
+        }
+        ok = safeEqual(user, DOCS_BASIC_USER) && passOk;
+        if (ok) {
+          if (m.okHeaders.size >= MAX_OK_HEADERS) m.okHeaders.clear();
+          m.okHeaders.add(hk);
+        }
+      }
       if (!ok) {
         failed(ip);
         return plain(res, 401, 'authentication required', challenge);

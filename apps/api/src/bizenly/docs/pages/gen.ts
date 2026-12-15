@@ -35,10 +35,10 @@ export const PAGE_FILE: Record<string, string> = {
 
 export type DocMode = 'portal' | 'package';
 
-/** The documented API host. Replace it with the API hostname the owner gave you (shown in the panel). */
 /** Valid placeholder ids used in samples. */
 export const PH = { uuid: '00000000-0000-4000-8000-000000000001', uuid2: '00000000-0000-4000-8000-000000000002', ws: 'ws-1001', agency: 'agency-01', e164: '+910000000000' } as const;
 
+/** Default documented API origin; the package, prompt and portal use the controller's real host when it is known. */
 export const DOC_BASE_URL = 'https://sip-api.betazeninfotech.com';
 
 export const ERROR_MEANING: Record<ErrorCode, string> = {
@@ -133,7 +133,9 @@ export const ERROR_MEANING: Record<ErrorCode, string> = {
 };
 
 type EventInfo = { when: string; data: string };
-const CALL_DATA = 'The call view (see `getCall`) plus event specific keys';
+/** Fields of the app-safe call view carried in `data` of every `call.*` event (see `bzGetCall`/`getCall`). */
+export const CALL_VIEW_FIELDS = 'id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata';
+const CALL_DATA = `The call view (${CALL_VIEW_FIELDS})`;
 export const EVENT_INFO: Record<(typeof WEBHOOK_EVENTS)[number], EventInfo> = {
   'call.incoming': { when: 'An inbound call arrived for the application.', data: CALL_DATA },
   'call.created': { when: 'An outbound or internal call was created.', data: CALL_DATA },
@@ -162,7 +164,7 @@ export const EVENT_INFO: Record<(typeof WEBHOOK_EVENTS)[number], EventInfo> = {
   'translation.started': { when: 'Real-time translation started.', data: `${CALL_DATA}: translationSessionId, languages` },
   'translation.completed': { when: 'Real-time translation ended.', data: `${CALL_DATA}: translationSessionId, endReason` },
   'channel.limit.reached': { when: 'A concurrency, capacity or per-second limit refused a call.', data: 'limit (and the call view when a call was refused)' },
-  'trunk.status.changed': { when: 'The status of the voice service changed (no operator detail is sent).', data: 'status' },
+  'trunk.status.changed': { when: 'Declared, NOT emitted: operator trunk identity and state are not exposed to applications (use the DID health fields and `did.degraded`/`did.restored`). Do not wait for it.', data: 'status (never sent)' },
   'call.claimed': { when: 'A device claimed an incoming call.', data: `${CALL_DATA}: claim` },
   'call.ring_cancelled': { when: 'The incoming call offer was cancelled (answered elsewhere, caller hung up, timeout).', data: `${CALL_DATA}: reason` },
   'call.reconnecting': { when: 'The answering device lost its connection and has a reconnect window.', data: `${CALL_DATA}: reconnect.deadline` },
@@ -172,9 +174,9 @@ export const EVENT_INFO: Record<(typeof WEBHOOK_EVENTS)[number], EventInfo> = {
   'whatsapp.call_permission.updated': { when: 'A WhatsApp user changed call permission.', data: 'connection and user permission state' },
   'whatsapp.connection.updated': { when: 'A WhatsApp calling connection changed state.', data: 'connection state' },
   'webhook.test': { when: 'You pressed "send test" or called the test route.', data: 'a small test object' },
-  'integration.connected': { when: 'The integration reached the activated state.', data: 'bootstrap state' },
-  'integration.disconnected': { when: 'The integration was deactivated.', data: 'reason' },
-  'integration.degraded': { when: 'Webhook delivery, sync lag or runtime health degraded.', data: 'issues[]' },
+  'integration.connected': { when: 'The integration HEALTH changed to connected (healthy), for example after an outage. It is not an activation event.', data: 'state, previous, reasons[], changedAt' },
+  'integration.disconnected': { when: 'The integration HEALTH changed to disconnected (down, for example a runtime outage). The integration stays active; do not disable sync permanently on it.', data: 'state, previous, reasons[], changedAt' },
+  'integration.degraded': { when: 'The integration HEALTH changed to degraded (webhook delivery, sync lag or runtime health).', data: 'state, previous, reasons[], changedAt' },
   'integration.resync.requested': { when: 'A resync was requested (by you or the owner). Re-read a snapshot.', data: 'requestedBy, operationId' },
   'workstation.provisioned': { when: 'A workstation was provisioned.', data: 'the workstation view' },
   'workstation.updated': { when: 'A workstation changed.', data: 'the workstation view' },
@@ -198,11 +200,11 @@ export const EVENT_INFO: Record<(typeof WEBHOOK_EVENTS)[number], EventInfo> = {
   'channel.released': { when: 'Channel allocation was released.', data: 'workstationId, channels' },
   'channel.usage.updated': { when: 'Channel use crossed a reporting threshold.', data: 'in-use counters' },
   'sip.endpoint.created': { when: 'A SIP endpoint was created.', data: 'endpoint view (never the password)' },
-  'sip.endpoint.registered': { when: 'An endpoint registered.', data: 'endpointId' },
-  'sip.endpoint.unregistered': { when: 'An endpoint is no longer registered.', data: 'endpointId' },
+  'sip.endpoint.registered': { when: 'An endpoint of the application went from unregistered to registered, as seen in Asterisk (polled every 30 seconds, transitions only; the first observation after a controller restart is not announced).', data: 'endpointId, workstationId, extension, registered' },
+  'sip.endpoint.unregistered': { when: 'An endpoint went from registered to unregistered (see `sip.endpoint.registered`).', data: 'endpointId, workstationId, extension, registered' },
   'sip.endpoint.revoked': { when: 'An endpoint was revoked.', data: 'endpointId, workstationId, reason' },
   'whatsapp.sip.provisioned': { when: 'WhatsApp calling was requested for a workstation.', data: 'accountId, workstationId, phoneNumberId, state' },
-  'whatsapp.sip.activated': { when: 'WhatsApp calling became active.', data: 'accountId, workstationId' },
+  'whatsapp.sip.activated': { when: 'The owner activated the WhatsApp calling connection in the panel (after a tested call); the account state becomes active.', data: 'accountId, workstationId' },
   'whatsapp.sip.failed': { when: 'WhatsApp calling verification failed.', data: 'accountId, workstationId, state, blockers' },
   'whatsapp.sip.disconnected': { when: 'WhatsApp calling was disconnected from routing.', data: 'accountId, workstationId' },
   'call.rejected': { when: 'A call was rejected (declined or refused by policy).', data: `${CALL_DATA}: reason` },
@@ -212,6 +214,7 @@ export const EVENT_INFO: Record<(typeof WEBHOOK_EVENTS)[number], EventInfo> = {
   'ai.session.completed': { when: 'An AI session ended.', data: CALL_DATA },
   'ai.session.failed': { when: 'An AI session failed.', data: CALL_DATA },
   'usage.updated': { when: 'Usage totals for a period changed.', data: 'period, from, to, usage' },
+  'billing.adjusted': { when: 'The owner added a billing adjustment (credit or debit) on the PRICE side of this application. Adjustments of the cost side are internal and never sent. Re-rating of usage is reported by `usage.updated`.', data: 'entryId, period, currency, amountMicros (negative = credit)' },
   'billing.reconciled': { when: 'The daily billing reconciliation ran.', data: 'day, period, status, counts' },
 };
 
@@ -242,6 +245,8 @@ export class Gen {
     readonly mode: DocMode,
     readonly version: { api: string; integration: string; supported: readonly string[] },
     readonly routes: readonly RouteSpec[] = ROUTES,
+    /** Public API origin shown in samples and files (the controller's real host when known). */
+    readonly baseUrl: string = DOC_BASE_URL,
   ) {
     for (const r of routes) this.byId.set(r.operationId, r);
     for (const [path, item] of Object.entries((openapi.paths as Record<string, Record<string, Json>>) ?? {})) {

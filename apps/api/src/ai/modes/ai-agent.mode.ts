@@ -117,7 +117,7 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
         aiId, sid: info.sessionId, key: `ai-${aiId}`, agent: loaded, cfg, lang, origin: spec.origin, appId: info.appId, tenantId: info.tenantId, res, sink: transcript ? new SegmentSink(d.transcripts, transcript, d.log) : new NullSegmentSink(), transcript,
         phase: 'disclosure', playbackId: null, aux: null, finishing: false, endReason: null, handover: null, usage: {}, fallbackUsed: false, error: null, lag: { max: 0, p99: 0, underruns: 0 }, startedAt: d.now(), pendingOutcome: null, agentLeg: spec.agentLeg ?? 'leave', watchBudget: () => undefined,
       };
-      a.watchBudget = makeBudgetWatch(d, loaded.doc._id, info.appId, cfg.limits.daily, policy, () => void this.onLimit(a, 'daily'));
+      a.watchBudget = makeBudgetWatch(d, loaded.doc._id, info.appId, cfg.limits.daily, policy, () => void this.onLimit(a, 'daily'), 3000, info.tenantId);
       this.active.set(info.sessionId, a);
       d.usage.record({ appId: info.appId, agentId: cfg.limits.daily?.sessions !== undefined ? null : loaded.doc._id }, { sessions: 1 });
       (a as Active & { run?: AgentRunConfig }).run = run;
@@ -246,7 +246,7 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
         return;
       case 'usage':
         for (const [k, v] of Object.entries(m.delta)) a.usage[k] = (a.usage[k] ?? 0) + (v ?? 0);
-        this.d.usage.record({ appId: a.appId, agentId: a.agent.doc._id, providerId: m.providerId ?? null }, m.delta);
+        this.d.usage.record({ appId: a.appId, agentId: a.agent.doc._id, providerId: m.providerId ?? null, tenantId: a.tenantId }, m.delta);
         a.watchBudget();
         return;
       case 'tool':

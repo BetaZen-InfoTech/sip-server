@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AppContext } from '../app-context';
 import { AppError, TOKEN_TTL_SECONDS, type ApplicationDoc, type RequestMeta } from '../apps/application.service';
@@ -68,6 +68,24 @@ export function verifyDocsPassword(password: string, stored: string | null | und
     const salt = Buffer.from(parts[4]!, 'base64');
     const want = Buffer.from(parts[5]!, 'base64');
     const got = scryptSync(password, salt, want.length, { N, r, p });
+    return got.length === want.length && timingSafeEqual(got, want);
+  } catch {
+    return false;
+  }
+}
+
+/** Non-blocking variant for the public portal: scrypt runs on the libuv pool, not on the event loop. */
+export async function verifyDocsPasswordAsync(password: string, stored: string | null | undefined): Promise<boolean> {
+  if (!stored) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  try {
+    const N = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    const salt = Buffer.from(parts[4]!, 'base64');
+    const want = Buffer.from(parts[5]!, 'base64');
+    const got = await new Promise<Buffer>((resolve, reject) => scrypt(password, salt, want.length, { N, r, p }, (e, k) => (e ? reject(e) : resolve(k))));
     return got.length === want.length && timingSafeEqual(got, want);
   } catch {
     return false;
@@ -200,6 +218,8 @@ export interface OwnerDidRow {
   allocationStatus: string;
   operationalStatus: string;
   operationalStatusAt: string | null;
+  /** The owner's maintenance flag (not the derived operational status). */
+  ownerMaintenance: boolean;
   health: { state: string; failureClass: string | null; failureReason: string | null; since: string | null };
   country: string | null;
   region: string | null;
@@ -598,6 +618,7 @@ export class BizenlyAdmin {
         allocationStatus: d.allocation_status ?? (a ? 'assigned' : 'available'),
         operationalStatus: d.operational_status ?? 'unknown',
         operationalStatusAt: iso(d.operational_status_at),
+        ownerMaintenance: d.owner_maintenance === true,
         health: h ? { state: h.state, failureClass: h.failure_class ?? null, failureReason: h.failure_reason ?? null, since: iso(h.since) } : { ...DEFAULT_HEALTH },
         country: d.country ?? null,
         region: d.region ?? null,
@@ -1342,8 +1363,14 @@ export class BizenlyAdmin {
     return { entries: this.ctx.bz.docs.searchIndex() };
   }
 
-  packageList() {
-    const files = this.ctx.bz.docs.packageFiles();
+  /** `https://<active api host>` when a domain is activated, else undefined (documented default host). */
+  async docsBaseUrl(): Promise<string | undefined> {
+    const host = await this.apiHost();
+    return host ? `https://${host}` : undefined;
+  }
+
+  async packageList() {
+    const files = this.ctx.bz.docs.packageFiles(await this.docsBaseUrl());
     return {
       zipName: PACKAGE_ZIP_NAME,
       files: files.map((f) => ({ name: f.name, sizeBytes: Buffer.byteLength(f.content, 'utf8'), sha256: createHash('sha256').update(f.content).digest('hex'), contentType: contentTypeOf(f.name) })),
@@ -1351,8 +1378,8 @@ export class BizenlyAdmin {
     };
   }
 
-  packageFile(name: string) {
-    const f = this.ctx.bz.docs.packageFiles().find((x) => x.name === name);
+  async packageFile(name: string) {
+    const f = this.ctx.bz.docs.packageFiles(await this.docsBaseUrl()).find((x) => x.name === name);
     if (!f) throw new ApiError(404, 'not_found', 'package file not found');
     return { name: f.name, content: f.content, contentType: contentTypeOf(f.name) };
   }

@@ -387,6 +387,34 @@ describe('commands reach the runtime with the right leg and are audited as the a
     expect(h.stub.requests.filter((q) => q.path === '/channels/create').length).toBe(before + 1);
     await A.post(`/v1/calls/${c.sid}/hangup`).expect(200);
   }, HOOK_MS);
+
+  it('conference legs are limited by the workstation allocation (spec 13) and given back when a leg leaves', async () => {
+    const allocs = h.db.col('channel_allocations');
+    const resv = h.db.col('channel_reservations');
+    await allocs.insertOne(
+      { _id: t1, app_id: A.app._id, tenant_id: t1, mode: 'dedicated', channels: 5, burst: 0, in_use: 0, in_use_inbound: 0, in_use_outbound: 0, ai_sessions: 0, translation_sessions: 0, conference_legs: 1, ai_in_use: 0, translation_in_use: 0, version: 1, updated_at: new Date() } as never,
+      { bypassDocumentValidation: true },
+    );
+    try {
+      const c = await call(x, y);
+      const first = await A.post(`/v1/calls/${c.sid}/participants`, { targetVoiceAccountId: z.id }).expect(200);
+      expect(await resv.countDocuments({ tenant_id: t1, kind: 'conference_leg' })).toBe(1);
+      expect(await resv.findOne({ tenant_id: t1, kind: 'conference_leg' })).toMatchObject({ session_id: c.sid, leg_id: first.body.legId });
+      const refused = await A.post(`/v1/calls/${c.sid}/participants`, { targetVoiceAccountId: w.id }).expect(429);
+      expect(refused.body.error.code).toBe('concurrency_limit');
+      expect(refused.body.error).toMatchObject({ quota: 'conference_legs' });
+      const conf = await A.post(`/v1/calls/${c.sid}/conference`, { targetVoiceAccountIds: [w.id] });
+      expect(conf.status).toBe(429);
+      expect(await resv.countDocuments({ tenant_id: t1, kind: 'conference_leg' })).toBe(1);
+      await A.post(`/v1/calls/${c.sid}/participants/${first.body.legId}/remove`, {}).expect(200);
+      expect(await resv.countDocuments({ tenant_id: t1, kind: 'conference_leg' })).toBe(0);
+      await A.post(`/v1/calls/${c.sid}/participants`, { targetVoiceAccountId: w.id }).expect(200);
+      await A.post(`/v1/calls/${c.sid}/hangup`).expect(200);
+    } finally {
+      await allocs.deleteOne({ _id: t1 } as never);
+      await resv.deleteMany({ tenant_id: t1, kind: 'conference_leg' } as never);
+    }
+  }, HOOK_MS);
 });
 
 describe('call data', () => {
@@ -449,6 +477,20 @@ describe('recordings', () => {
       expect([action, rows[0]?.actor_type, rows[0]?.actor_id]).toEqual([action, 'application', A.app._id]);
     }
 
+    // a recording the owner's policy made mandatory cannot be paused or stopped by the application
+    const cm = await call(bx, by);
+    const mrid = (await B.post(`/v1/calls/${cm.sid}/recording/start`, {}).expect(200)).body.recording.id as string;
+    await h.db.col<RecordingDoc>('recordings').updateOne({ _id: mrid }, { $set: { started_by: 'policy' } });
+    for (const action of ['pause', 'stop']) expect((await B.post(`/v1/calls/${cm.sid}/recording/${action}`, {}).expect(409)).body.error.code).toBe('conflict');
+    expect((await h.db.col<RecordingDoc>('recordings').findOne({ _id: mrid }))?.state).toBe('recording');
+    expect((await audit('recording.stop')).filter((r) => r.target_id === mrid)[0]?.result).toBe('denied');
+    await h.db.col<RecordingDoc>('recordings').updateOne({ _id: mrid }, { $set: { started_by: 'owner' } });
+    await h.ctx.recordings.setPolicy({ ...POLICY, mode: 'always' }, 'owner-1');
+    expect((await B.post(`/v1/calls/${cm.sid}/recording/stop`, {}).expect(409)).body.error.code).toBe('conflict');
+    await h.ctx.recordings.setPolicy(POLICY, 'owner-1');
+    await B.post(`/v1/calls/${cm.sid}/recording/stop`, {}).expect(200);
+    await B.post(`/v1/calls/${cm.sid}/hangup`).expect(200);
+
     // the policy is respected: switched off = refused
     const c2 = await call(z, w);
     await h.ctx.recordings.setPolicy({ ...POLICY, mode: 'off' }, 'owner-1');
@@ -471,12 +513,28 @@ describe('recordings', () => {
     expect(listA.body.items.map((r: { id: string }) => r.id)).toContain(ownRec);
     expect(listA.body.items.map((r: { id: string }) => r.id)).not.toContain(foreignRec);
     const listB = await B.get('/v1/recordings').expect(200);
-    expect(listB.body.items.map((r: { id: string }) => r.id)).toEqual([foreignRec]);
+    expect(listB.body.items.map((r: { id: string }) => r.id)).toContain(foreignRec);
+    expect(listB.body.items.map((r: { id: string }) => r.id)).not.toContain(ownRec);
     expect(Object.keys(listA.body.items[0]).sort()).toEqual(['callId', 'consent', 'durationSeconds', 'endedAt', 'format', 'id', 'retentionUntil', 'sha256', 'sizeBytes', 'startedAt', 'startedBy', 'state', 'track']);
     expect((await A.get(`/v1/recordings?callId=${own.sid}`).expect(200)).body.items).toHaveLength(1);
     expect((await A.get(`/v1/recordings?callId=${foreign.sid}`).expect(200)).body.items).toHaveLength(0); // never by id alone
     expect((await A.get(`/v1/recordings?tenantId=${t2}`).expect(200)).body.items).toHaveLength(0);
-    expect((await A.get(`/v1/recordings?limit=1`).expect(200)).body.nextCursor === null || true).toBe(true);
+    {
+      // cursor paging: limit=1 walks every recording of the application exactly once, newest first, and ends with no cursor
+      const all = listA.body.items.map((r: { id: string }) => r.id) as string[];
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      for (let i = 0; i < all.length + 2; i++) {
+        const page: { body: { items: { id: string }[]; nextCursor: string | null } } = await A.get(`/v1/recordings?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`).expect(200);
+        expect(page.body.items.length).toBeLessThanOrEqual(1);
+        seen.push(...page.body.items.map((r) => r.id));
+        cursor = page.body.nextCursor;
+        if (!cursor) break;
+        expect(page.body.items).toHaveLength(1);
+      }
+      expect(cursor).toBeNull();
+      expect(seen).toEqual(all);
+    }
 
     expect((await A.get(`/v1/recordings/${ownRec}`).expect(200)).body).toMatchObject({ id: ownRec, callId: own.sid, state: 'completed' });
     expect((await B.get(`/v1/recordings/${ownRec}`).expect(404)).body.error.code).toBe('not_found');

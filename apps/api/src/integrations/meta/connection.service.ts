@@ -115,9 +115,15 @@ const APP_MAX_CONNECTIONS_PER_TENANT = 2;
 export class MetaConnectionService {
   private readonly d: MetaConnectionServiceDeps;
   private trunkNames: { at: number; set: Set<string> } | null = null;
+  private changeHook: ((next: MetaConnectionDoc, prev: MetaConnectionDoc) => Promise<void>) | null = null;
 
   constructor(d: MetaConnectionServiceDeps) {
     this.d = d;
+  }
+
+  /** Called after every stored change of a connection (the Bizenly change feed and whatsapp.sip.activated); failures never reach the caller. */
+  useChangeHook(hook: (next: MetaConnectionDoc, prev: MetaConnectionDoc) => Promise<void>): void {
+    this.changeHook = hook;
   }
 
   private col() {
@@ -269,6 +275,7 @@ export class MetaConnectionService {
     const { _id, ...rest } = next;
     void _id;
     await this.col().updateOne({ _id: c._id }, { $set: rest });
+    if (this.changeHook) await this.changeHook(next, c).catch(() => undefined);
     if (!opts.silent && (next.state !== c.state || JSON.stringify(next.blockers) !== JSON.stringify(c.blockers))) await this.publishState(next);
     return next;
   }

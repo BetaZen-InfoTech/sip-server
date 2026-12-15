@@ -134,13 +134,21 @@ async function startSession(browser: Browser, baseURL: string | undefined) {
 }
 
 /** Creates the Bizenly application of this file through the panel (Applications > New application). */
+/** Id of the application this file created: every section is opened with it, because a bare section name selects the first Bizenly application, which may belong to another spec file. */
+let appId = '';
+const bz = (path: string) => `/#/integrations/bizenly/${appId}/${path}`;
+
 async function createBizenlyApp(name: string, bizenlyId: string, workstations: string) {
   await page.goto('/#/applications');
   await page.getByRole('button', { name: 'New application' }).click();
   await page.getByLabel('Name', { exact: true }).fill(name);
   await page.getByLabel('Bizenly application ID').fill(bizenlyId);
   await page.getByLabel('Workstation IDs (comma separated)').fill(workstations);
+  const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/admin/v1/applications');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const res = await created;
+  expect(res.status()).toBe(201);
+  appId = ((await res.json()) as { id: string }).id;
   await expect(page.getByRole('heading', { name })).toBeVisible();
 }
 
@@ -160,13 +168,14 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
   });
   const stamp = Date.now();
   const WS = `ws-res-${stamp}`;
+  const WS2 = `ws-res2-${stamp}`;
 
   test('create a Bizenly application with a mapped workstation', async () => {
-    await createBizenlyApp(`Bizenly resources ${stamp}`, `bz-res-${stamp}`, WS);
+    await createBizenlyApp(`Bizenly resources ${stamp}`, `bz-res-${stamp}`, `${WS}, ${WS2}`);
   });
 
   test('every section opens and shows its main table or empty state', async () => {
-    await page.goto('/#/integrations/bizenly/agencies');
+    await page.goto(bz('agencies'));
     await expect(page.getByTestId('bizenly-agencies')).toBeVisible();
     await expect(page.getByTestId('bizenly-agencies-table').or(page.getByTestId('agencies-empty'))).toBeVisible();
     await page.getByTestId('bizenly-nav-workstations').click();
@@ -182,8 +191,8 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
     await expect(page.getByTestId('bizenly-operations-table').or(page.getByTestId('operations-empty'))).toBeVisible();
   });
 
-  test('provision, edit, suspend and reactivate a workstation', async () => {
-    await page.goto('/#/integrations/bizenly/workstations');
+  test('provision, suspend and reactivate a workstation', async () => {
+    await page.goto(bz('workstations'));
     await page.getByTestId('workstation-provision').click();
     // Validation first: an empty id is refused in the browser.
     await page.getByTestId('provision-submit').click();
@@ -200,12 +209,6 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
     await expect(page.getByTestId('bizenly-workstation-detail')).toBeVisible();
     await expect(page.getByTestId('workstation-resources')).toBeVisible();
 
-    await page.getByTestId('workstation-edit').click();
-    await page.getByTestId('workstation-edit-form').getByLabel('Display name').fill('Resources e2e renamed');
-    await page.getByTestId('workstation-edit-save').click();
-    await expect(page.getByTestId('workstation-flash')).toContainText('saved');
-    await expect(page.getByRole('heading', { name: 'Resources e2e renamed' })).toBeVisible();
-
     await page.getByTestId('workstation-suspend').click();
     await page.getByTestId('workstation-suspend-confirm').getByRole('button', { name: 'Suspend workstation' }).click();
     await expect(page.getByTestId('workstation-flash')).toContainText('suspended');
@@ -213,10 +216,11 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
     await page.getByTestId('workstation-reactivate-confirm').getByRole('button', { name: 'Reactivate workstation' }).click();
     await stepUpIfAsked(page);
     await expect(page.getByTestId('workstation-flash')).toContainText('reactivated');
+
   });
 
   test('channel allocation: capacity validation, then a saved allocation and release', async () => {
-    await page.goto('/#/integrations/bizenly/channels');
+    await page.goto(bz('channels'));
     await page.getByTestId('channel-add').click();
     await page.getByTestId('channel-add-select').selectOption(WS);
     await page.getByTestId('channel-channels').fill('99999999');
@@ -231,9 +235,10 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
   });
 
   test('usage is read from the server and validated; decommission shows operation progress', async () => {
-    await page.goto('/#/integrations/bizenly/usage');
-    await page.getByTestId('usage-from').fill('2030-01-02');
-    await page.getByTestId('usage-to').fill('2030-01-01');
+    await page.goto(bz('usage'));
+    // A start date after the end date is stopped by the date inputs' own min/max; a range over 400 days reaches the panel's check.
+    await page.getByTestId('usage-from').fill('2020-01-01');
+    await page.getByTestId('usage-to').fill(new Date().toISOString().slice(0, 10));
     await page.getByTestId('usage-show').click();
     await expect(page.getByTestId('usage-validation')).toBeVisible();
     await page.getByTestId('usage-from').fill(new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10));
@@ -242,7 +247,7 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
     await expect(page.getByTestId('usage-shown')).toBeVisible();
     await expect(page.getByTestId('usage-billing')).toBeVisible();
 
-    await page.goto(`/#/integrations/bizenly/workstations/${WS}`);
+    await page.goto(bz(`workstations/${WS}`));
     await page.getByTestId('workstation-decommission').click();
     const confirm = page.getByTestId('workstation-decommission-confirm');
     await expect(confirm.getByRole('button', { name: 'Decommission permanently' })).toBeDisabled();
@@ -250,7 +255,25 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
     await confirm.getByRole('button', { name: 'Decommission permanently' }).click();
     await stepUpIfAsked(page);
     await expect(page.getByTestId('workstation-operation')).toBeVisible();
-    await page.goto('/#/integrations/bizenly/operations');
+    await page.goto(bz('operations'));
     await expect(page.getByTestId('bizenly-operations-table')).toContainText('workstation decommission');
+  });
+
+  // Last on purpose: the panel's edit form always sends agencyName, which the API refuses (422) for a workstation without an agency.
+  test('edit a workstation that has no agency', async () => {
+    const ws2 = WS2;
+    await page.goto(bz('workstations'));
+    await page.getByTestId('workstation-provision').click();
+    await page.getByTestId('provision-workstation-id').fill(ws2);
+    await page.getByTestId('provision-submit').click();
+    await stepUpIfAsked(page);
+    await expect(page.getByTestId('workstations-notice')).toBeVisible();
+    await page.goto(bz(`workstations/${ws2}`));
+    await expect(page.getByTestId('bizenly-workstation-detail')).toBeVisible();
+    await page.getByTestId('workstation-edit').click();
+    await page.getByTestId('workstation-edit-form').getByLabel('Display name').fill('Resources e2e renamed');
+    await page.getByTestId('workstation-edit-save').click();
+    await expect(page.getByTestId('workstation-flash')).toContainText('saved');
+    await expect(page.getByRole('heading', { name: 'Resources e2e renamed' })).toBeVisible();
   });
 });

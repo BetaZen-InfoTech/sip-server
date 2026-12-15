@@ -134,13 +134,21 @@ async function startSession(browser: Browser, baseURL: string | undefined) {
 }
 
 /** Creates the Bizenly application of this file through the panel (Applications > New application). */
+/** Id of the application this file created: every section is opened with it, because a bare section name selects the first Bizenly application, which may belong to another spec file. */
+let appId = '';
+const bz = (path: string) => `/#/integrations/bizenly/${appId}/${path}`;
+
 async function createBizenlyApp(name: string, bizenlyId: string, workstations: string) {
   await page.goto('/#/applications');
   await page.getByRole('button', { name: 'New application' }).click();
   await page.getByLabel('Name', { exact: true }).fill(name);
   await page.getByLabel('Bizenly application ID').fill(bizenlyId);
   await page.getByLabel('Workstation IDs (comma separated)').fill(workstations);
+  const created = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/admin/v1/applications');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const res = await created;
+  expect(res.status()).toBe(201);
+  appId = ((await res.json()) as { id: string }).id;
   await expect(page.getByRole('heading', { name })).toBeVisible();
 }
 
@@ -155,7 +163,7 @@ test.describe.serial('bizenly integration sections', () => {
   test.afterEach(async ({}, testInfo) => {
     // The tests use one shared page, so Playwright's own failure screenshot would show an unused page.
     if (testInfo.status !== testInfo.expectedStatus && page) await testInfo.attach('shared-page', { path: await page.screenshot({ fullPage: true, path: testInfo.outputPath('shared-page.png') }).then(() => testInfo.outputPath('shared-page.png')), contentType: 'image/png' });
-    if (testInfo.status !== testInfo.expectedStatus && page) console.log('dialogs:', JSON.stringify(await page.getByRole('dialog').allTextContents().catch(() => [])), 'confirm:', await page.getByTestId('ent-confirm').textContent().catch(() => null), 'alerts on the page:', JSON.stringify(await page.getByRole('alert').allTextContents().catch(() => [])));
+    if (testInfo.status !== testInfo.expectedStatus && page) console.log('alerts on the page:', JSON.stringify(await page.getByRole('alert').allTextContents().catch(() => [])));
     expect(problems.splice(0)).toEqual([]);
   });
   const stamp = Date.now();
@@ -163,7 +171,7 @@ test.describe.serial('bizenly integration sections', () => {
   test('create a Bizenly application and open every section', async () => {
     await createBizenlyApp(`Bizenly sections ${stamp}`, `bz-sec-${stamp}`, 'ws-1');
 
-    await page.goto('/#/integrations/bizenly/overview');
+    await page.goto(bz('overview'));
     await expect(page.getByTestId('bizenly-overview')).toBeVisible();
     await expect(page.getByTestId('overview-state')).toBeVisible();
     await expect(page.getByTestId('overview-counts')).toBeVisible();
@@ -184,7 +192,7 @@ test.describe.serial('bizenly integration sections', () => {
   });
 
   test('integration settings: validation, then a saved change survives a reload', async () => {
-    await page.goto('/#/integrations/bizenly/overview');
+    await page.goto(bz('overview'));
     const field = page.getByTestId('ent-maxWorkstations');
     await expect(field).toBeVisible();
     await field.fill('99999');
@@ -195,44 +203,43 @@ test.describe.serial('bizenly integration sections', () => {
     await expect(page.getByTestId('ent-confirm')).toBeVisible();
     await page.getByTestId('ent-confirm').getByRole('button', { name: 'Save settings' }).click();
     await stepUpIfAsked(page);
-    await page.waitForTimeout(3000); console.log('DBG', await page.getByTestId('ent-maxWorkstations').inputValue(), await page.getByText('Settings saved').count(), await page.getByTestId('bizenly-entitlements').innerText().then((t) => t.slice(0, 300)));
     await expect(page.getByTestId('ent-saved')).toBeVisible();
     await page.reload();
     await expect(page.getByTestId('ent-maxWorkstations')).toHaveValue('37');
   });
 
   test('wizard lists 14 steps; sync reconcile runs; prompt and package download', async () => {
-    await page.goto('/#/integrations/bizenly/wizard');
+    await page.goto(bz('wizard'));
     await expect(page.getByTestId('wizard-steps').locator('li')).toHaveCount(14);
     await expect(page.getByTestId('wizard-send-verification')).toHaveCount(0); // no webhook registered yet: the page explains it instead
     const [env] = await Promise.all([page.waitForEvent('download'), page.getByTestId('wizard-download-env').click()]);
     expect(env.suggestedFilename()).toBe('bizenly-integration.env');
 
-    await page.goto('/#/integrations/bizenly/sync');
+    await page.goto(bz('sync'));
     await expect(page.getByTestId('sync-status')).toBeVisible();
     await page.getByTestId('sync-reconcile-button').click();
     await page.getByTestId('sync-reconcile-confirm').getByRole('button', { name: 'Reconcile' }).click();
     await expect(page.getByTestId('sync-reconcile-result')).toBeVisible();
     await expect(page.getByTestId('bizenly-sync-table')).toBeVisible();
 
-    await page.goto('/#/integrations/bizenly/prompt');
+    await page.goto(bz('prompt'));
     await page.getByTestId('prompt-generate').click();
     await expect(page.getByTestId('prompt-text')).not.toBeEmpty();
     const [md] = await Promise.all([page.waitForEvent('download'), page.getByTestId('prompt-download').click()]);
     expect(md.suggestedFilename()).toBe('BIZENLY_CLAUDE_IMPLEMENTATION_PROMPT.md');
 
-    await page.goto('/#/integrations/bizenly/package');
+    await page.goto(bz('package'));
     await expect(page.getByTestId('bizenly-package-table')).toBeVisible();
     const [zip] = await Promise.all([page.waitForEvent('download'), page.getByTestId('package-download-zip').click()]);
     expect(zip.suggestedFilename()).toBe('bizenly-integration-package.zip');
 
-    await page.goto('/#/integrations/bizenly/docs');
+    await page.goto(bz('docs'));
     await expect(page.getByTestId('docs-pages')).toBeVisible();
     await expect(page.getByTestId('docs-body')).not.toBeEmpty();
     await page.getByTestId('docs-search').fill('webhook');
     await expect(page.getByTestId('docs-search-results')).toBeVisible();
 
-    await page.goto('/#/integrations/bizenly/api-logs');
+    await page.goto(bz('api-logs'));
     await expect(page.getByTestId('api-logs-section')).toBeVisible();
     await page.getByTestId('api-logs-refresh').click();
   });

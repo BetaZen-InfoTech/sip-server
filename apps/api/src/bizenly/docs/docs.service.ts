@@ -3,7 +3,7 @@ import { INTEGRATION_VERSION, SUPPORTED_INTEGRATION_VERSIONS } from '../model';
 import type { BizenlyDocsService, DocsPackageFile, DocsPage, DocsSearchEntry } from '../ports';
 import { apiVersion, buildOpenApi } from '../../public-api/openapi';
 import { escapeHtml, plainText, renderMarkdown } from './md-html';
-import { Gen } from './pages/gen';
+import { DOC_BASE_URL, Gen } from './pages/gen';
 import { buildPackage } from './pages/package';
 import { buildPrompt } from './pages/prompt';
 import { PAGE_DEFS } from './pages/registry';
@@ -48,13 +48,28 @@ export class BizenlyDocs implements BizenlyDocsService {
   private gens: { portal?: Gen; package?: Gen } = {};
   private pagesCache: DocsPage[] | null = null;
   private indexCache: DocsSearchEntry[] | null = null;
-  private filesCache: DocsPackageFile[] | null = null;
-  private zipCache: Buffer | null = null;
-  private promptCache: string | null = null;
+  // Package, zip and prompt carry the controller's real public API host, so they are cached per base URL.
+  private pkgGens = new Map<string, Gen>();
+  private filesCache = new Map<string, DocsPackageFile[]>();
+  private zipCache = new Map<string, Buffer>();
+  private promptCache = new Map<string, string>();
   private htmlBody = new Map<string, { html: string }>();
 
   private gen(mode: 'portal' | 'package'): Gen {
     return (this.gens[mode] ??= new Gen(buildOpenApi(), mode, { api: apiVersion(), integration: INTEGRATION_VERSION, supported: SUPPORTED_INTEGRATION_VERSIONS }));
+  }
+
+  /** Package Gen for a base URL (only a plain https origin is accepted, anything else falls back to the default). */
+  private pkgGen(baseUrl?: string): { g: Gen; key: string } {
+    const key = baseUrl && /^https:\/\/[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(baseUrl) ? baseUrl : DOC_BASE_URL;
+    let g = this.pkgGens.get(key);
+    if (!g) {
+      g = this.gen('package');
+      g = new Gen(g.openapi, 'package', g.version, undefined, key);
+      if (this.pkgGens.size >= 8) this.pkgGens.clear();
+      this.pkgGens.set(key, g);
+    }
+    return { g, key };
   }
 
   pages(): DocsPage[] {
@@ -134,15 +149,24 @@ export class BizenlyDocs implements BizenlyDocsService {
     return this.indexCache;
   }
 
-  packageFiles(): DocsPackageFile[] {
-    return (this.filesCache ??= buildPackage(this.gen('package'), buildOpenApi() as Record<string, unknown>));
+  packageFiles(baseUrl?: string): DocsPackageFile[] {
+    const { g, key } = this.pkgGen(baseUrl);
+    let f = this.filesCache.get(key);
+    if (!f) this.filesCache.set(key, (f = buildPackage(g, buildOpenApi() as Record<string, unknown>)));
+    return f;
   }
 
-  zip(): Buffer {
-    return (this.zipCache ??= zipFiles(this.packageFiles().map((f) => ({ name: f.name, data: f.content }))));
+  zip(baseUrl?: string): Buffer {
+    const { key } = this.pkgGen(baseUrl);
+    let z = this.zipCache.get(key);
+    if (!z) this.zipCache.set(key, (z = zipFiles(this.packageFiles(baseUrl).map((f) => ({ name: f.name, data: f.content })))));
+    return z;
   }
 
-  prompt(): string {
-    return (this.promptCache ??= buildPrompt(this.gen('package')));
+  prompt(baseUrl?: string): string {
+    const { g, key } = this.pkgGen(baseUrl);
+    let p = this.promptCache.get(key);
+    if (p === undefined) this.promptCache.set(key, (p = buildPrompt(g)));
+    return p;
   }
 }

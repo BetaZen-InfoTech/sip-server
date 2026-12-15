@@ -53,6 +53,7 @@ export default function SipEndpoints({ appId }: SectionProps) {
       cell: (r) => (
         <span className="text-xs text-slate-600">
           {r.ep.webrtc ? 'WebRTC' : 'SIP'}
+          {`, DTMF ${r.ep.dtmfMode ?? 'rfc4733'}`}
           {r.account?.incomingMode === 'claim' ? ', claim' : ''}, max {r.ep.maxContacts} device{r.ep.maxContacts === 1 ? '' : 's'}
         </span>
       ),

@@ -139,6 +139,7 @@ export const COLLECTIONS = [
   'did_quarantine_records',
   'did_health_checks',
   'channel_allocations',
+  'channel_allocation_history',
   'channel_reservations',
   'resource_operations',
   'integration_changes',

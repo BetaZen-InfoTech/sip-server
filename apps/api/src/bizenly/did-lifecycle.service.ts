@@ -6,9 +6,11 @@ import { isDuplicateKey } from '../database/mongo';
 import { ApiError } from '../http/http-support';
 import type { BzBulkAssignResultView, BzDidReservationView, BzDidResultView, BzDidView } from '../public-api/bizenly-int-contract';
 import type { BizenlyDeps } from './deps';
+import { publishSipEndpointChanges } from './sip-endpoint-feed';
 import { announceAvailable, buildDidViews, countLiveCalls, operatorsOf, reservationView } from './did-common';
 import {
   didAssignable,
+  didVisible,
   nextVersion,
   type ActorStamp,
   type AppEntitlementsDoc,
@@ -91,6 +93,27 @@ export class DidLifecycle implements DidLifecycleService {
     return doc as BzDidDoc;
   }
 
+  /**
+   * Information-disclosure guard (access.ts: another application's number is never revealed). For an application actor a number that is
+   * held or reserved by another application, or is not offered to this one, answers exactly like an unknown number (404). The detailed
+   * reasons of didAssignable are only given for numbers the application may see.
+   */
+  private async assertSeen(tx: Tx, scope: BzScope, doc: BzDidDoc, ent: AppEntitlementsDoc): Promise<void> {
+    if (scope.actor.type !== 'application') return;
+    const nf = () => new ApiError(404, 'not_found', 'DID not found');
+    const alloc = await this.allocations().findOne({ _id: doc._id }, { session: tx });
+    if (alloc) {
+      if (alloc.app_id !== scope.appId) throw nf();
+      return; // the application's own number: details are fine
+    }
+    if (doc.reservation_id) {
+      const r = await this.reservations().findOne({ _id: doc.reservation_id, state: 'active' }, { session: tx });
+      if (r && r.app_id !== scope.appId) throw nf();
+    }
+    const operator = (await operatorsOf(this.d, [doc.trunk_id])).get(doc.trunk_id) ?? null;
+    if (!didVisible(doc, scope.appId, ent, operator)) throw nf();
+  }
+
   private async wsOfTenant(appId: string, tenantId: string | null, tx: Tx): Promise<WsRef | null> {
     if (!tenantId) return null;
     const w = await this.workstations().findOne({ app_id: appId, tenant_id: tenantId }, { session: tx, projection: { workstation_id: 1, agency_id: 1 } });
@@ -117,6 +140,7 @@ export class DidLifecycle implements DidLifecycleService {
 
   private done(appIds: string[]): void {
     this.d.didRoutes.invalidate();
+    this.d.tenancy?.touchProvisioning?.(); // caller-ID presentations / routing of endpoints may have changed: schedule the owner auto-apply
     for (const a of new Set(appIds)) this.d.emitter.nudge(a);
   }
 
@@ -154,9 +178,12 @@ export class DidLifecycle implements DidLifecycleService {
   }
 
   /** D8 steps 7-8, 10 for one DID of one tenant: routing rows, route endpoint, caller-ID presentations. */
-  private async cleanRouting(tx: Tx, appId: string, number: string, tenantId: string | null): Promise<void> {
-    await this.d.store.col('did_routes').deleteOne({ _id: number as never, app_id: appId } as never, { session: tx });
-    await this.d.store.col('did_routing').deleteOne({ _id: number as never } as never, { session: tx });
+  private async cleanRouting(tx: Tx, appId: string, number: string, tenantId: string | null, keepOwnerSchedule = false): Promise<void> {
+    // By number only: a route the owner saved while the number was unallocated (app_id null) must not survive to the next holder.
+    await this.d.store.col('did_routes').deleteOne({ _id: number as never } as never, { session: tx });
+    // An owner release keeps did_routing (business hours/fallback, ADR-95) exactly as 0.8 did: it is owner configuration, and its targets are
+    // checked against the current holder whenever a call is routed (DidRoutesService.resolveTarget). A transfer clears it (new workstation).
+    if (!keepOwnerSchedule) await this.d.store.col('did_routing').deleteOne({ _id: number as never } as never, { session: tx });
     await this.dids().updateOne({ _id: number, route_endpoint_id: { $ne: null } }, { $set: { route_endpoint_id: null } }, { session: tx });
     if (tenantId) {
       const accs = await this.d.store.col<{ endpoint_id: string }>('voice_accounts').find({ app_id: appId, tenant_id: tenantId }, { session: tx, projection: { endpoint_id: 1 } }).toArray();
@@ -182,10 +209,11 @@ export class DidLifecycle implements DidLifecycleService {
         if (mine && mine.expires_at.getTime() > now.getTime()) return mine; // idempotent repeat
       }
       const entTx = await this.d.entitlements.get(scope.appId, tx);
+      await this.assertSeen(tx, scope, doc, entTx);
       const operator = (await operatorsOf(this.d, [doc.trunk_id])).get(doc.trunk_id) ?? null;
       const verdict = didAssignable({ ...doc, allocation_status: doc.allocation_status ?? 'available' }, { actor: scope.actor.type, appId: scope.appId, entitlements: entTx, operator, reservation: null, now });
       if (!verdict.ok) throw new ApiError(409, verdict.code, verdict.code === 'did_not_available' ? 'the number is not available' : verdict.reason);
-      if (doc.operational_status === 'maintenance') throw new ApiError(409, 'did_not_eligible', 'the number is in maintenance');
+      if (doc.owner_maintenance === true) throw new ApiError(409, 'did_not_eligible', 'the number is in maintenance');
       if (await this.allocations().findOne({ _id: doc._id }, { session: tx })) throw new ApiError(409, 'did_not_available', 'the number is not available');
       if (scope.actor.type === 'application') await this.assertCap(tx, scope.appId, entTx, null, now);
       const id = randomUUID();
@@ -218,8 +246,9 @@ export class DidLifecycle implements DidLifecycleService {
   }
 
   /** entitlement_exceeded when the application already holds `max_dids` numbers (assigned + active reservations, except `ignoreReservation`). */
-  private async assertCap(tx: Tx, appId: string, ent: AppEntitlementsDoc, ignoreReservation: string | null, now: Date): Promise<void> {
-    const assigned = await this.allocations().countDocuments({ app_id: appId }, { session: tx });
+  private async assertCap(tx: Tx, appId: string, ent: AppEntitlementsDoc, ignoreReservation: string | null, now: Date, replacing: string | null = null): Promise<void> {
+    // The number being replaced is about to be released: it must not block its own replacement.
+    const assigned = await this.allocations().countDocuments({ app_id: appId, ...(replacing ? { _id: { $ne: replacing } } : {}) }, { session: tx });
     const reserved = await this.reservations().countDocuments({ app_id: appId, state: 'active', expires_at: { $gt: now }, ...(ignoreReservation ? { _id: { $ne: ignoreReservation } } : {}) }, { session: tx });
     if (assigned + reserved >= ent.max_dids) throw new ApiError(403, 'entitlement_exceeded', `the application may hold ${ent.max_dids} number(s); it already holds ${assigned} assigned and ${reserved} reserved`, { maxDids: ent.max_dids });
   }
@@ -281,21 +310,23 @@ export class DidLifecycle implements DidLifecycleService {
 
   // ------------------------------------------------------------------------ assignment
 
-  async assign(scope: BzScope, input: AssignDidInput): Promise<BzDidResultView> {
+  async assign(scope: BzScope, input: AssignDidInput, opts: { replacing?: string } = {}): Promise<BzDidResultView> {
     await this.guardPool(scope);
     await this.expireReservations();
     const ws = await this.activeWorkstation(scope, input.workstationId);
-    const view = await this.d.store.transaction((tx) => this.assignTx(tx, scope, ws, input));
+    const view = await this.d.store.transaction((tx) => this.assignTx(tx, scope, ws, input, opts.replacing ?? null));
     this.done([scope.appId]);
     return { did: view };
   }
 
-  private async assignTx(tx: Tx, scope: BzScope, wsRef: ExternalWorkstationDoc, input: AssignDidInput): Promise<BzDidView> {
+  private async assignTx(tx: Tx, scope: BzScope, wsRef: ExternalWorkstationDoc, input: AssignDidInput, replacing: string | null = null): Promise<BzDidView> {
     const now = this.d.now();
     const appId = scope.appId;
     const ws = (await this.workstations().findOne({ _id: wsRef._id }, { session: tx })) as ExternalWorkstationDoc | null;
     if (!ws || ws.status !== 'active' || !ws.tenant_id) throw new ApiError(409, ws?.status === 'decommissioned' ? 'workstation_decommissioned' : 'workstation_not_active', 'the workstation is not active');
     const doc = await this.findDid(input, tx);
+    const ent = await this.d.entitlements.get(appId, tx);
+    await this.assertSeen(tx, scope, doc, ent);
     const existing = await this.allocations().findOne({ _id: doc._id }, { session: tx });
     if (existing) {
       if (existing.app_id === appId && existing.tenant_id === ws.tenant_id) return (await buildDidViews(this.d, [doc], appId, tx))[0]!; // idempotent repeat
@@ -313,19 +344,20 @@ export class DidLifecycle implements DidLifecycleService {
       reservation = reservation ?? (await this.reservations().findOne({ _id: doc.reservation_id }, { session: tx }));
     }
     if (reservation?.workstation_id && reservation.workstation_id !== ws.workstation_id) throw new ApiError(409, 'did_not_available', 'the number is reserved for another workstation');
-    const ent = await this.d.entitlements.get(appId, tx);
     const operator = (await operatorsOf(this.d, [doc.trunk_id])).get(doc.trunk_id) ?? null;
     const verdict = didAssignable({ ...doc, allocation_status: doc.allocation_status ?? 'available' }, { actor: scope.actor.type, appId, entitlements: ent, operator, reservation, now });
     if (!verdict.ok) throw new ApiError(409, verdict.code, verdict.code === 'did_not_available' ? 'the number is not available' : verdict.reason);
-    if (doc.operational_status === 'maintenance') throw new ApiError(409, 'did_not_eligible', 'the number is in maintenance');
-    if (scope.actor.type === 'application') await this.assertCap(tx, appId, ent, reservation?._id ?? null, now);
+    if (doc.owner_maintenance === true) throw new ApiError(409, 'did_not_eligible', 'the number is in maintenance');
+    if (scope.actor.type === 'application') await this.assertCap(tx, appId, ent, reservation?._id ?? null, now, replacing);
     const status = doc.allocation_status ?? 'available';
     const after = await this.dids().findOneAndUpdate(
       { _id: doc._id, enabled: true, provider_status: 'active', allocation_status: status, ...(status === 'reserved' ? { reservation_id: reservation!._id } : {}) },
-      { $set: { allocation_status: 'assigned', reservation_id: null, quarantine_until: null, updated_at: now, ...(doc.did_id ? {} : { did_id: randomUUID() }) }, $inc: { version: 1 } },
+      { $set: { allocation_status: 'assigned', reservation_id: null, quarantine_until: null, updated_at: now, ...(doc.route_endpoint_id ? { route_endpoint_id: null } : {}), ...(doc.did_id ? {} : { did_id: randomUUID() }) }, $inc: { version: 1 } },
       { session: tx, returnDocument: 'after' },
     );
     if (!after) throw new ApiError(409, 'did_not_available', 'the number is not available');
+    // Routing the owner saved while the number was in the pool never carries over to the new holder.
+    await this.d.store.col('did_routes').deleteOne({ _id: doc._id as never, app_id: null } as never, { session: tx });
     const alloc: BzDidAllocationDoc = { _id: doc._id, app_id: appId, tenant_id: ws.tenant_id, note: input.note ?? '', allocated_at: now, allocated_by: scope.actor.id };
     try {
       await this.allocations().insertOne(alloc, { session: tx });
@@ -388,6 +420,7 @@ export class DidLifecycle implements DidLifecycleService {
     if (scope.tenantIds !== null) await this.d.access.deny(scope, 'binding_mismatch', 'numbers are transferred with an application-wide token');
     const first = await this.d.access.didInScope(scope, didId);
     if (!first.allocation) throw new ApiError(409, 'did_not_assigned', 'the number is not assigned to this application');
+    const fromTenant = first.allocation.tenant_id;
     const target = await this.activeWorkstation(scope, input.toWorkstationId);
     if (first.allocation.tenant_id === target.tenant_id) return { did: (await buildDidViews(this.d, [first.did], scope.appId))[0]! };
     if (input.expectedVersion !== undefined && input.expectedVersion !== (first.did.version ?? 0)) {
@@ -404,6 +437,8 @@ export class DidLifecycle implements DidLifecycleService {
       const cur = await this.findDid({ didId }, tx);
       const alloc = await this.allocations().findOne({ _id: cur._id, app_id: scope.appId }, { session: tx });
       if (!alloc) throw new ApiError(409, 'did_not_assigned', 'the number is no longer assigned to this application');
+      const liveNow = await countLiveCalls(this.d, cur._id, tx);
+      if (liveNow > 0 && input.activeCalls !== 'terminate') throw new ApiError(409, 'did_busy', `${liveNow} call(s) are live on this number`, { activeCalls: liveNow });
       if (alloc.tenant_id === target.tenant_id) return (await buildDidViews(this.d, [cur], scope.appId, tx))[0]!;
       const tgt = (await this.workstations().findOne({ _id: target._id }, { session: tx })) as ExternalWorkstationDoc | null;
       if (!tgt || tgt.status !== 'active' || !tgt.tenant_id) throw new ApiError(409, 'workstation_not_active', 'the target workstation is not active');
@@ -435,6 +470,7 @@ export class DidLifecycle implements DidLifecycleService {
       return this.emitDid(tx, scope.appId, tgt.tenant_id, newWs, after as BzDidDoc, { type: 'did.assigned', data: { workstationId: tgt.workstation_id, agencyId: tgt.agency_id, tenantId: tgt.tenant_id, transferredFrom: oldWs?.workstation_id ?? null } });
     });
     this.done([scope.appId]);
+    await publishSipEndpointChanges(this.d, scope.appId, fromTenant);
     return { did: out };
   }
 
@@ -501,6 +537,9 @@ export class DidLifecycle implements DidLifecycleService {
       if (status !== 'available' && status !== 'reserved') {
         throw new TenancyError(409, 'in_use', status === 'assigned' ? 'this number is already allocated to an application' : `this number is ${status.replace('_', ' ')} and cannot be allocated now`);
       }
+      // D4: only an enabled number with an active operator status can be allocated (it could not take calls or present caller ID otherwise).
+      if (!doc.enabled) throw new TenancyError(409, 'in_use', 'this number is disabled; enable it first (SIP > Numbers)');
+      if ((doc.provider_status ?? 'unknown') !== 'active') throw new TenancyError(409, 'in_use', `the operator status of this number is ${doc.provider_status ?? 'unknown'}; it must be active before it is allocated`);
       if (doc.sharing === 'shared') {
         if (input.tenantId !== null) throw new TenancyError(422, 'validation_failed', 'a shared number is allocated to the application without a tenant', { fields: [{ path: 'tenantId', message: 'must be empty for a shared number' }] });
         const routed = doc.route_endpoint_id || (await this.d.store.col('did_routes').findOne({ _id: number as never }, { session: tx }));
@@ -516,6 +555,7 @@ export class DidLifecycle implements DidLifecycleService {
         { session: tx, returnDocument: 'after' },
       );
       if (!after) throw new TenancyError(409, 'in_use', 'this number is already allocated to an application');
+      if (doc.sharing !== 'shared') await this.d.store.col('did_routes').deleteOne({ _id: number as never, app_id: null } as never, { session: tx });
       const alloc: BzDidAllocationDoc = { _id: number, app_id: appId, tenant_id: input.tenantId, note: input.note ?? '', allocated_at: now, allocated_by: actor.id };
       try {
         await this.allocations().insertOne(alloc, { session: tx });
@@ -532,13 +572,25 @@ export class DidLifecycle implements DidLifecycleService {
   }
 
   async ownerRelease(appId: string, number: string, input: { activeCalls?: ReleaseActiveCalls; reason?: string }, actor: Actor, meta: RequestMeta): Promise<DidReleaseJobDoc> {
+    const supersededOps: string[] = [];
     const job = await this.d.store.transaction(async (tx) => {
+      supersededOps.length = 0;
       const now = this.d.now();
       const alloc = await this.allocations().findOne({ _id: number, app_id: appId }, { session: tx });
       if (!alloc) throw new TenancyError(404, 'not_found', 'allocation not found');
       const doc = (await this.dids().findOne({ _id: number }, { session: tx })) as BzDidDoc | null;
       const ws = await this.wsOfTenant(appId, alloc.tenant_id, tx);
-      await this.cleanRouting(tx, appId, number, alloc.tenant_id);
+      // An open or failed D8 release job of this number is superseded by the owner's immediate release: it must never resume
+      // against the next holder (it would wipe that holder's routing and quarantine a number that is in use).
+      const stale = await this.d.store
+        .col<DidReleaseJobDoc>('did_release_jobs')
+        .find({ did: number, state: { $in: ['requested', 'waiting_calls', 'cleaning', 'failed'] } }, { session: tx })
+        .toArray();
+      for (const j of stale) {
+        await this.d.store.col<DidReleaseJobDoc>('did_release_jobs').updateOne({ _id: j._id }, { $set: { state: 'cancelled', error: { code: 'superseded', message: 'the owner released the number' }, updated_at: now } }, { session: tx });
+        if (j.operation_id) supersededOps.push(j.operation_id);
+      }
+      await this.cleanRouting(tx, appId, number, alloc.tenant_id, true);
       await this.allocations().deleteOne({ _id: number, app_id: appId }, { session: tx });
       const jobId = randomUUID();
       const after = doc
@@ -588,7 +640,9 @@ export class DidLifecycle implements DidLifecycleService {
       }
       return row;
     });
+    for (const op of supersededOps) await this.d.operations.cancel(op).catch(() => undefined);
     this.done([appId]);
+    await publishSipEndpointChanges(this.d, appId, job.tenant_id);
     return job;
   }
 }

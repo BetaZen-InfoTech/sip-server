@@ -48,6 +48,8 @@ export interface EndpointDoc {
   app_id?: string | null;
   /** WebRTC endpoint (webrtc = yes in PJSIP); missing = false. */
   webrtc?: boolean;
+  /** DTMF transport (PJSIP dtmf_mode); missing = rfc4733. Always rfc4733 for a WebRTC endpoint. */
+  dtmf_mode?: 'rfc4733' | 'inband' | 'info' | 'auto';
   /** Phase 13 (ADR-63): why an endpoint was switched off by the system (its application is disabled, or it is an orphan). */
   suspended_by?: 'app_disabled' | 'orphan' | null;
   suspended_at?: Date | null;
@@ -138,6 +140,7 @@ export const endpointView = (e: EndpointDoc) => ({
   allowedPrefixes: e.allowed_prefixes,
   appId: e.app_id ?? null,
   webrtc: e.webrtc === true,
+  dtmfMode: e.dtmf_mode ?? ('rfc4733' as 'rfc4733' | 'inband' | 'info' | 'auto'),
   createdAt: iso(e.created_at),
   updatedAt: iso(e.updated_at),
   secretRotatedAt: iso(e.secret_rotated_at ?? e.created_at),
@@ -368,6 +371,7 @@ export class SipService {
       outbound_did: input.outboundDid,
       allowed_prefixes: input.allowedPrefixes,
       ...(input.webrtc ? { webrtc: true } : {}),
+      ...(input.dtmfMode && input.dtmfMode !== 'rfc4733' ? { dtmf_mode: input.dtmfMode } : {}),
       secret_rotated_at: null,
       ...(opts.appId ? { app_id: opts.appId } : {}),
       created_at: now,
@@ -408,6 +412,7 @@ export class SipService {
       outboundDid: cur.outbound_did,
       allowedPrefixes: cur.allowed_prefixes,
       webrtc: cur.webrtc === true,
+      ...(cur.dtmf_mode ? { dtmfMode: cur.dtmf_mode } : {}),
       ...patch,
     });
     await this.checkEndpointRefs(input);
@@ -423,6 +428,7 @@ export class SipService {
       outbound_did: input.outboundDid,
       allowed_prefixes: input.allowedPrefixes,
       webrtc: input.webrtc,
+      ...(input.dtmfMode !== undefined ? { dtmf_mode: input.dtmfMode } : {}),
       updated_at: this.now(),
     };
     // DIDs routed to a disabled endpoint are rendered as rejected calls (see buildRenderInput), so nothing needs refusing here.
@@ -859,6 +865,7 @@ export class SipService {
         maxContacts: e.max_contacts,
         passwordMd5: passwordMd5(e.username, pw),
         webrtc: e.webrtc === true,
+        ...(e.dtmf_mode && e.dtmf_mode !== 'rfc4733' ? { dtmfMode: e.dtmf_mode } : {}),
         // A disabled trunk (or no caller ID) means no outbound calling, never a half-configured route.
         outbound: trunk && e.outbound_did && didEnabled.get(e.outbound_did) !== false ? { trunkName: trunk.name, callerE164: e.outbound_did, allowedPrefixes: e.allowed_prefixes, maxConcurrent: fraudCfg.maxConcurrentOf(e.username) } : null,
       });

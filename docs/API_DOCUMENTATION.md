@@ -40,7 +40,7 @@ Call every other endpoint with `Authorization: Bearer <access_token>`.
 
 - **Ownership.** Every route is scoped to the authenticated application. Ids in a body or query (`tenantId`, `voiceAccountId`, `outboundDid`) are only selectors, looked up inside your own application. An id that is not yours answers **404 `not_found`**, never 403, so another application's ids do not leak.
 - **Pagination.** `?cursor=<opaque>&limit=1..200` (default 50). Lists answer `{ "items": [...], "nextCursor": string | null }`. `GET /v1/webhooks` keeps its `{ "webhooks": [...] }` shape.
-- **Idempotency.** Every POST except `/v1/auth/token` accepts `Idempotency-Key: ^[A-Za-z0-9_-]{8,128}$`. It is strongly recommended for `POST /v1/calls`. The same key with the same body replays the first answer (header `Idempotent-Replayed: true`); the same key with a different body answers 422 `idempotency_key_reused`; a request still running answers 409 `idempotency_in_progress` with `Retry-After: 1`. A request that fails is not remembered, so you can retry it. Keys are kept 24 hours. **Secrets are never stored:** a replayed voice-account create or rotate answers `sip.password: null` and `secretRedacted: true`; call `/rotate` to get a new password.
+- **Idempotency.** Every POST except `/v1/auth/token` accepts `Idempotency-Key: ^[A-Za-z0-9_-]{8,128}$`. It is strongly recommended for `POST /v1/calls`. The same key with the same body and the same token binding replays the first answer (a token with a different binding never gets another binding's stored response: it answers 422 `idempotency_key_reused`) (header `Idempotent-Replayed: true`); the same key with a different body answers 422 `idempotency_key_reused`; a request still running answers 409 `idempotency_in_progress` with `Retry-After: 1`. A request that fails is not remembered, so you can retry it. Keys are kept 24 hours. **Secrets are never stored:** a replayed voice-account create or rotate answers `sip.password: null` and `secretRedacted: true`; call `/rotate` to get a new password.
 - **Rate limits.** Every authenticated response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds). A refusal is 429 `rate_limited` with `Retry-After`. The per-application budget is the owner's `requests_per_minute` policy (default 600). Limits are held in memory in the single API process and reset when it restarts. A per-IP limit (1200 per minute) and nginx limits stay in place.
 - **Request ids.** `X-Request-Id` on every response.
 - **Errors.** `{ "error": { "code", "message", ... }, "requestId" }`. See the catalogue below.
@@ -79,11 +79,12 @@ The full request and response schemas, error codes per operation and a `curl` ex
 
 A voice account is a SIP login that belongs to your application and one tenant.
 
-1. `POST /v1/voice-accounts` with `{tenantId, displayName, externalRef?, outboundDid?, allowedPrefixes?, codecs?, maxContacts?}` returns **201** with `{voiceAccount, sip: {username, password, domain, port, transports}, notice}`. **The password is shown once.**
+1. `POST /v1/voice-accounts` with `{tenantId, displayName, externalRef?, outboundDid?, allowedPrefixes?, codecs?, maxContacts?, dtmfMode?}` returns **201** with `{voiceAccount, sip: {username, password, domain, port, transports}, notice}`. **The password is shown once.**
 2. The account starts in state **`pending_apply`**. It becomes `active` only after the owner applies the SIP configuration (panel: SIP page), or automatically when the owner turned on auto-apply (about 30 seconds after the last change). A call from a pending account answers 409 `voice_account_not_ready`.
 3. Phones register only from networks the owner listed under SIP → SIP access networks (Phone networks) (the firewall opens 5060 only to those).
 4. The extension comes from the range the owner set in your policy. Quota: `max_voice_accounts`; beyond it 429 `quota_exceeded` (`quota: "voice_accounts"`). App-initiated password rotations are limited to 10 per account per UTC day.
 5. `outboundDid` needs the owner's `allow_outbound` policy and a DID allocated to your application. `allowedPrefixes` must stay inside the policy prefixes.
+6. `dtmfMode` (`rfc4733` default, `inband`, `info`, `auto`; new in 0.9.0) is stored on the account, returned in the voice-account view and accepted by create and update. A WebRTC account must use `rfc4733` (`422 validation_failed` otherwise). Changing the mode or WebRTC on an existing account puts it into `pending_apply` until the owner applies the SIP configuration. An account without a mode renders exactly as before.
 
 ### Originate
 
@@ -335,6 +336,12 @@ Phase 7 hold, transfer, merge and add-participant answer `409 mode_conflict` whi
 | `getIvrFlow` | GET `/v1/ivr/flows/:id` | `ivr:manage` | |
 | `updateIvrFlowDraft` | PATCH `/v1/ivr/flows/:id/draft` | `ivr:manage` | |
 | `publishIvrFlow`, `rollbackIvrFlow` | POST `/v1/ivr/flows/:id/publish`, `/rollback` | `ivr:manage` | yes |
+| `archiveIvrFlow`, `unarchiveIvrFlow` | POST `/v1/ivr/flows/:id/archive`, `/unarchive` | `ivr:manage` | yes |
+| `validateIvrFlow` | POST `/v1/ivr/flows/:id/validate` `{graph?}` returns `{issues}` | `ivr:manage` | |
+| `listIvrFlowVersions`, `listIvrPrompts` | GET `/v1/ivr/flows/:id/versions`, `/prompts` | `ivr:manage` | |
+| `uploadIvrPromptAudio`, `synthesizeIvrPrompt`, `getIvrPromptAudio` | POST `/v1/ivr/prompts/:id/audio` (raw `audio/wav` body, 6 MB), POST `.../synthesize` `{providerId}`, GET `.../audio` (wav) | `ivr:manage` | |
+| `listIvrRuns`, `getIvrRun` | GET `/v1/ivr/runs`, `/runs/:sessionId` (execution logs of the application's flows) | `ivr:manage` | |
+| `listIvrCallbacks` | GET `/v1/ivr/callbacks` (`flowId?, state?, limit`) | `ivr:manage` | |
 | `listDidRoutes` | GET `/v1/did-routes` | `numbers:read` | |
 | `setDidRoute` | POST `/v1/did-routes` | `numbers:route` | yes |
 | `listAiAgents`, `createAiAgent`, `getAiAgent`, `updateAiAgentDraft`, `publishAiAgent` | `/v1/ai/agents...` | `ai:manage` | writes yes |
@@ -342,7 +349,7 @@ Phase 7 hold, transfer, merge and add-participant answer `409 mode_conflict` whi
 | `getCallTranscript` | GET `/v1/calls/:id/transcript` | `transcripts:read` | |
 | `createCall` (extended) | POST `/v1/calls` with `mode: "ai_agent"`, `aiAgentId`, `language?` | `calls:write` | yes |
 
-Rules for applications: IVR flows made over `/v1` use text prompts only (`prompts: [{key, lang, text}]`, spoken by an allowed provider at publish; there is no binary upload), may not use external transfers, and may route only numbers allocated to the application. Another application's ids answer 404. `mode: "ai_agent"` needs the application's `outbound_ai_allowed` and an allowed agent. `getCallTranscript` also needs `transcripts_access` in the AI policy.
+Rules for applications: IVR flows made over `/v1` use text prompts only (`prompts: [{key, lang, text}]`, spoken by an allowed provider at publish; prompt audio can also be uploaded as a raw WAV with `POST /v1/ivr/prompts/:id/audio`), may not use external transfers, and may route only numbers allocated to the application. Another application's ids answer 404. `mode: "ai_agent"` needs the application's `outbound_ai_allowed` and an allowed agent. `getCallTranscript` also needs `transcripts_access` in the AI policy.
 
 ## Phase 12 additions to `/v1`
 
@@ -404,7 +411,7 @@ The Meta calling webhook itself (`GET|POST /v1/integrations/meta/webhook/:hookKe
 
 ### Token binding
 
-`POST /v1/auth/token` accepts the optional parameters `tenant_id`, `workstation_id`, `agency_id`, `voice_account_id` (uuid or mapped ids) and `storefront_host`. An invalid target answers `400 { error: 'invalid_target', error_description }`. The response adds `binding: { agencyId, workstationId, tenantId, voiceAccountId } | null`; `GET /v1/me` returns it too, with `profile: { requireBinding }` for Bizenly. A bound token is re-validated on every request (`403 binding_mismatch`, `agency_not_mapped`, `tenant_not_mapped`), list routes return only the bound rows, and routes without a binding rule are refused (`binding_not_allowed`). When the Bizenly profile requires binding, unbound tokens get `403 binding_required` on resource routes but may use `me`, `listTenants` and `usage`.
+`POST /v1/auth/token` accepts the optional parameters `tenant_id`, `workstation_id`, `agency_id`, `voice_account_id` (uuid or mapped ids) and `storefront_host`. An invalid target answers `400 { error: 'invalid_target', error_description }`. The response adds `binding: { agencyId, workstationId, tenantId, voiceAccountId } | null`; `GET /v1/me` returns it too, with `profile: { requireBinding }` for Bizenly. A bound token is re-validated on every request (`403 binding_mismatch`, `agency_not_mapped`, `tenant_not_mapped`), list routes return only the bound rows, and routes without a binding rule are refused (`binding_not_allowed`). When the Bizenly profile requires binding, unbound tokens get `403 binding_required` on resource routes (including the recording routes `listRecordings`, `getRecording` and `createRecordingAccess`) but may use `me`, `listTenants` and `usage`. A voice-account-bound token is refused (`403 binding_not_allowed`) on the workstation-wide `/v1/integrations/bizenly/*` reads (SIP endpoints, WhatsApp accounts, usage, DIDs, operations, workstations): it sees its own voice account only.
 
 ### Additive changes
 
@@ -514,7 +521,7 @@ Everything in this section is **additive**: no existing route, response shape, s
 
 ### Bizenly integration namespace (`/v1/integrations/bizenly`, tag "Bizenly integration")
 
-56 routes, only for applications of kind `bizenly` (`422 app_not_eligible` otherwise). The complete table with scopes is in [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section 21. Groups: capabilities, health, resources, entitlements and agencies (read); workstations (create, list, get, update, suspend, reactivate, archive, decommission, resources, usage, DIDs, channels); DIDs (list, available, invalid, get, history, replacement candidates, reserve, cancel a reservation, assign, bulk assign, release, transfer, replace, verify); channels (allocate, release, usage) and the usage report; SIP endpoints (create, list, rotate, revoke); WhatsApp SIP (provision, list, verify, disconnect); webhooks (create, list, test, deliveries, redeliver, disable); sync (snapshot, changes, status, resync); operations (list, get).
+57 routes, only for applications of kind `bizenly` (`422 app_not_eligible` otherwise). The complete table with scopes is in [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section 21. Groups: capabilities, health, resources, entitlements and agencies (read); workstations (create, list, get, update, suspend, reactivate, archive, decommission, resources, usage, DIDs, channels); DIDs (list, available, invalid, get, history, usage of one DID, replacement candidates, reserve, cancel a reservation, assign, bulk assign, release, transfer, replace, verify); channels (allocate, release, usage) and the usage report; SIP endpoints (create, list, rotate, revoke); WhatsApp SIP (provision, list, verify, disconnect); webhooks (create, list, test, deliveries, redeliver, disable); sync (snapshot, changes, status, resync; `resync` is a write and needs `workstations:manage`); operations (list, get).
 
 Conventions of this namespace:
 
@@ -523,7 +530,8 @@ Conventions of this namespace:
 - **Optimistic concurrency.** Mutable resources carry `version`; `PATCH` takes `expectedVersion` (`409 version_conflict` with `currentVersion`). Controller-owned fields in a `PATCH` answer `422 field_not_writable`.
 - **Asynchronous operations.** Release, replace, decommission and resync answer `202` with `{ operation }`. Poll `GET operations/:id` (another application's id is `404 operation_not_found`). Do not treat the work as done until `state` is `succeeded`.
 - **Idempotency.** Every write has `Idempotency-Key` support except webhook creation (the signing secret is returned once and never replayed). A replay of a SIP endpoint create or rotate returns `sip.password: null`.
-- **Binding.** Reads accept workstation-bound tokens (filtered to their tenants, `403 binding_mismatch` outside); management writes need an unbound token (`403 binding_not_allowed` for a bound one), except SIP endpoint create, rotate and revoke and the WhatsApp provision, verify and disconnect routes.
+- **Binding.** Reads accept workstation-bound tokens (filtered to their tenants, `403 binding_mismatch` outside) but not voice-account-bound tokens (17 workstation-wide reads refuse them); management writes need an unbound token (`403 binding_not_allowed` for a bound one), except SIP endpoint create, rotate and revoke and the WhatsApp provision, verify and disconnect routes. The recording routes (`listRecordings`, `getRecording`, `createRecordingAccess`) no longer allow an unbound token when the application requires binding. Idempotency replays are per binding (see Conventions).
+- **Workstation suspension.** An application that calls `POST workstations/:id/reactivate` on a workstation the owner suspended or archived gets `403 suspended_by_owner` (a code the service returns; it is not in the OpenAPI error list).
 - **Isolation.** A DID or workstation of another application is `404`, never `403`.
 - **Paging.** Lists answer `{ items, nextCursor }` (keyset cursor); the owner panel's DID lists use offset cursors with a total.
 
@@ -555,8 +563,8 @@ All are `POST`, idempotent and validate the call state, ownership and capability
 | `calls/:id/forward` | `forwardCall` | a blind transfer of an established inbound call; forwarding while ringing is not supported |
 | `calls/:id/park`, `retrieve` | `parkCall`, `retrieveCall` | park with ring-back once at the expiry |
 | `calls/:id/merge` | `mergeCalls` | two established human calls of the same workstation into one conference |
-| `calls/:id/conference`, `participants`, `participants/:legId/remove` | `createCallConference`, `addCallParticipant`, `removeCallParticipant` | internal voice accounts only |
-| `calls/:id/recording/start`, `pause`, `resume`, `stop` | `startCallRecording`, `pauseCallRecording`, `resumeCallRecording`, `stopCallRecording` | start honours the recording policy, consent notice and free disk space (`recording_disabled`, `consent_prompt_missing`, `insufficient_storage`, `media_unavailable`) |
+| `calls/:id/conference`, `participants`, `participants/:legId/remove` | `createCallConference`, `addCallParticipant`, `removeCallParticipant` | internal voice accounts only; the workstation's `conferenceLegs` limit applies (`429 concurrency_limit`, quota `conference_legs`), as it does for `merge` |
+| `calls/:id/recording/start`, `pause`, `resume`, `stop` | `startCallRecording`, `pauseCallRecording`, `resumeCallRecording`, `stopCallRecording` | start honours the recording policy, consent notice and free disk space (`recording_disabled`, `consent_prompt_missing`, `insufficient_storage`, `media_unavailable`); pause and stop of a mandatory recording (started by policy, or owner policy `always`) answer `409 conflict` for an application |
 | `GET calls/:id/participants`, `events`, `cdr`, `quality` | `listCallParticipants`, `getCallEvents`, `getCallCdr`, `getCallQuality` | scope `calls:read` |
 | `GET calls/:id/summary` | `getCallSummary` | only when the owner enabled transcript access; AI generated (`transcript_not_available` otherwise) |
 | `GET recordings`, `GET recordings/:id`, `POST recordings/:id/access`, `GET recordings/:id/audio` | `listRecordings`, `getRecording`, `createRecordingAccess`, `getRecordingAudio` | scope `recordings:read`; the access route returns a short-lived URL (open it with a plain GET, no Authorization header, never store or log it) |
@@ -590,7 +598,7 @@ Owner session, CSRF, audit; step-up on sensitive writes. A non-Bizenly applicati
 | Entitlements | `GET entitlements`, `PUT entitlements` (step-up, `expectedVersion`) |
 | Agencies and workstations | `GET agencies`, `GET workstations`, `POST workstations` (step-up), `GET workstations/:workstationId` and `/detail`, `PATCH`, `POST .../suspend`, `.../reactivate` (step-up), `.../archive`, `.../decommission` (step-up), `GET .../resources`, `.../usage`, `.../voice-accounts`, `.../channels`, `PUT .../channels` |
 | Voice, SIP, WhatsApp, calls | `GET voice-accounts`, `GET sip-endpoints`, `GET whatsapp-sip`, `GET live-calls` |
-| DIDs | `GET dids`, `dids/summary`, `dids/export.csv`, `dids/assignments`, `dids/history`, `dids/invalid`, `dids/released`, `dids/:ref`, `PATCH dids/:ref` (step-up for provider status, sharing, offered applications), `POST dids/assign` (step-up), `dids/:ref/verify`, `recommend`, `replace` (step-up), `release` (step-up), `transfer` (step-up), `force-available` (step-up), `retire` (step-up). `:ref` is a DID uuid or the number |
+| DIDs | `GET dids`, `dids/summary`, `dids/export.csv`, `dids/assignments`, `dids/history`, `dids/invalid`, `dids/released`, `dids/:ref`, `PATCH dids/:ref` (step-up for provider status, sharing, offered applications), `POST dids/assign` (step-up), `dids/:ref/verify`, `recommend`, `replace` (step-up), `release` (step-up; runs the release workflow with reason `owner_released` and returns `{ job, operation }`), `release/:action` (step-up; `retry`, `force` or `cancel`), `maintenance` (step-up; `{ on, reason }`), `transfer` (step-up), `force-available` (step-up), `retire` (step-up). `:ref` is a DID uuid or the number |
 | Channels, usage | `GET channels`, `POST channels/release`, `GET usage` |
 | Sync | `GET sync`, `GET sync/logs`, `POST sync/reconcile`, `POST sync/resync` |
 | Logs and operations | `GET api-logs`, `GET webhooks`, `GET webhook-logs`, `GET operations`, `GET operations/:operationId` |

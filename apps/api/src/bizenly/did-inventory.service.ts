@@ -127,7 +127,7 @@ export class DidInventory implements DidInventoryService {
   /** Mongo filter of the DIDs an application may take: D4 visibility, pool, operators, regions (+ its own live reservations). */
   private async availableFilter(scope: BzScope): Promise<Filter[] | null> {
     const ent = await this.d.entitlements.get(scope.appId);
-    const and: Filter[] = [{ enabled: true, provider_status: 'active', sharing: { $ne: 'shared' }, operational_status: { $ne: 'maintenance' } }];
+    const and: Filter[] = [{ enabled: true, provider_status: 'active', sharing: { $ne: 'shared' }, owner_maintenance: { $ne: true } }];
     const mine = await this.d.store.col<DidReservationDoc>('did_reservations').find({ app_id: scope.appId, state: 'active', expires_at: { $gt: this.d.now() } }, { projection: { _id: 1 } }).toArray();
     and.push({ $or: [{ allocation_status: 'available' }, ...(mine.length ? [{ allocation_status: 'reserved', reservation_id: { $in: mine.map((r) => r._id) } }] : [])] });
     if (ent.did_pool !== 'all_available') and.push({ offered_app_ids: scope.appId });
@@ -220,7 +220,7 @@ export class DidInventory implements DidInventoryService {
     const agg = await this.d.store
       .col('call_sessions')
       .aggregate<{ _id: string | null; n: number; answered: number; talk: number }>([
-        { $match: { did: did._id, app_id: scope.appId, created_at: { $gte: start, $lt: end } } },
+        { $match: { did: did._id, app_id: scope.appId, ...tenantFilter(scope), created_at: { $gte: start, $lt: end } } },
         { $group: { _id: '$direction', n: { $sum: 1 }, answered: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$answered_at', null] }, null] }, 1, 0] } }, talk: { $sum: { $ifNull: ['$talk_seconds', 0] } } } },
       ])
       .toArray();
@@ -423,10 +423,9 @@ export class DidInventory implements DidInventoryService {
       const cur = (await this.dids().findOne({ _id: number }, { session: tx })) as BzDidDoc | null;
       if (!cur) throw new ApiError(404, 'not_found', 'DID not found');
       const now = this.d.now();
-      const status = (cur.operational_status ?? 'unknown') as string;
-      if (on && status === 'maintenance') return cur;
-      if (!on && status !== 'maintenance') return cur;
-      const set = { operational_status: on ? 'maintenance' : 'unknown', operational_status_at: now };
+      const flagged = cur.owner_maintenance === true;
+      if (on === flagged) return cur;
+      const set = { owner_maintenance: on, operational_status: on ? 'maintenance' : 'unknown', operational_status_at: now };
       return this.commitOwnerChange(tx, cur, set, actor, meta, on ? 'bizenly.did.maintenance_on' : 'bizenly.did.maintenance_off', ['operationalStatus', ...(reason ? ['reason'] : [])]);
     });
     const alloc = await this.allocations().findOne({ _id: number });

@@ -16,7 +16,7 @@ export interface UsageDelta {
 export const USAGE_FIELDS = ['sessions', 'audio_in_ms', 'audio_out_ms', 'input_tokens', 'output_tokens', 'tts_chars', 'stt_ms', 'translate_chars'] as const;
 export type UsageField = (typeof USAGE_FIELDS)[number];
 
-export interface UsageScope { appId?: string | null; agentId?: string | null; providerId?: string | null }
+export interface UsageScope { appId?: string | null; agentId?: string | null; providerId?: string | null; /** 0.9.0: the call's application tenant (workstation AI budget). */ tenantId?: string | null }
 
 /** Owner-entered rates (decimal strings in `currency`). They are used only for labelled estimates; nothing is built in. */
 export interface Rates {
@@ -67,6 +67,20 @@ export function estimateCost(c: Partial<Record<UsageField, number>>, r: Rates | 
 }
 
 export const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
+const tenantScope = (providerId: string, tenantId: string): string => `budget:${providerId}|tenant:${tenantId}`;
+
+/** Minor units per currency unit (ISO 4217 exponent; 2 unless listed). */
+const MINOR_EXPONENT: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, CLP: 0, ISK: 0, UGX: 0, XAF: 0, XOF: 0, BHD: 3, KWD: 3, OMR: 3, JOD: 3, TND: 3, IQD: 3, LYD: 3 };
+
+/** A decimal amount string (estimateCost) in minor units of the currency, rounded half-up. */
+export function toMinorUnits(amount: string, currency: string): number {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(amount);
+  if (!m) return 0;
+  const exp = MINOR_EXPONENT[currency] ?? 2;
+  const frac = (m[2] ?? '').padEnd(exp + 1, '0');
+  const minor = BigInt(m[1]!) * 10n ** BigInt(exp) + BigInt(frac.slice(0, exp) || '0') + (Number(frac[exp]) >= 5 ? 1n : 0n);
+  return Number(minor);
+}
 
 type Reservation = { release(): void };
 
@@ -78,7 +92,7 @@ type Reservation = { release(): void };
 export class UsageService {
   /** Batches whose bulkWrite is still running: budget reads must still count them. */
   private inflight = new Set<Map<string, { delta: Record<string, number> }>>();
-  private buf = new Map<string, { fields: { day: string; app_id: string | null; agent_id: string | null; provider_id: string | null }; delta: Record<string, number> }>();
+  private buf = new Map<string, { fields: { day: string; app_id: string | null; agent_id: string | null; provider_id: string | null; tenant_id?: string | null }; delta: Record<string, number> }>();
   private timer: NodeJS.Timeout | null = null;
   private readonly live = { global: new Map<'ai' | 'translation', number>(), agent: new Map<string, number>(), app: new Map<string, number>() };
 
@@ -191,6 +205,18 @@ export class UsageService {
     if (agent) scopes.push(`agent:${agent}`);
     if (prov) scopes.push(`provider:${prov}`);
     if (app && agent && prov) scopes.push(`app:${app}|agent:${agent}|provider:${prov}`);
+    // 0.9.0 (workstation AI budget): one row per tenant and provider. The id ends in "|tenant:<id>", so none of the report
+    // groupings (owner, app, agent, provider, detail) ever picks it up; app_id stays null on it for the same reason.
+    const tenant = s.tenantId ?? null;
+    if (tenant && prov) {
+      const key = `${day}|${tenantScope(prov, tenant)}`;
+      let e = this.buf.get(key);
+      if (!e) {
+        e = { fields: { day, app_id: null, agent_id: null, provider_id: prov, tenant_id: tenant }, delta: {} };
+        this.buf.set(key, e);
+      }
+      for (const [k, v] of Object.entries(d)) if (typeof v === 'number' && v) e.delta[k] = (e.delta[k] ?? 0) + v;
+    }
     for (const sc of scopes) {
       const key = `${day}|${sc}`;
       let e = this.buf.get(key);
@@ -200,6 +226,27 @@ export class UsageService {
       }
       for (const [k, v] of Object.entries(d)) if (typeof v === 'number' && v) e.delta[k] = (e.delta[k] ?? 0) + v;
     }
+  }
+
+  /**
+   * 0.9.0: a tenant's usage per provider since `fromDay` (YYYY-MM-DD, inclusive), persisted rows plus what is still buffered
+   * or being written (the workstation AI budget).
+   */
+  async tenantUsage(tenantId: string, fromDay: string): Promise<{ providerId: string; counters: Record<UsageField, number> }[]> {
+    const by = new Map<string, Record<UsageField, number>>();
+    const add = (prov: string, src: Record<string, unknown>) => {
+      const c = by.get(prov) ?? (Object.fromEntries(USAGE_FIELDS.map((f) => [f, 0])) as Record<UsageField, number>);
+      for (const f of USAGE_FIELDS) c[f] += Number(src[f] ?? 0);
+      by.set(prov, c);
+    };
+    const rows = await this.col().find({ tenant_id: tenantId, day: { $gte: fromDay } }, { limit: 5000 }).toArray();
+    for (const r of rows) if (typeof r.provider_id === 'string') add(r.provider_id, r);
+    const pending = (m: Map<string, { fields: { day: string; provider_id: string | null; tenant_id?: string | null }; delta: Record<string, number> }>) => {
+      for (const e of m.values()) if (e.fields.tenant_id === tenantId && e.fields.provider_id && e.fields.day >= fromDay) add(e.fields.provider_id, e.delta);
+    };
+    pending(this.buf);
+    for (const batch of this.inflight) pending(batch as never);
+    return [...by].map(([providerId, counters]) => ({ providerId, counters }));
   }
 
   async flush(): Promise<void> {

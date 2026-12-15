@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type ActiveCallsResponse, type CallLegView, type CallSessionView, type CallState } from '../../../api';
+import { api, type RuntimeStatusView, type CallLegView, type CallSessionView, type CallState } from '../../../api';
+import { bizenlyApi } from '../../../api-bizenly';
 import { useStepUp } from '../../../StepUp';
 import { DataTable, FilterSelect, Pagination, SearchBox, useClientTable, type Column } from '../../../table';
 import { Badge, EmptyState, ErrorNote, Loading, LoadFailed, formatTime } from '../../../ui';
@@ -11,6 +12,12 @@ import { SectionHeader } from '../common';
 import type { SectionProps } from '../types';
 
 const POLL_MS = 3000;
+
+type ScopedCall = CallSessionView & { workstationId: string | null; agencyId: string | null };
+interface ScopedLiveCalls {
+  items: ScopedCall[];
+  runtime: RuntimeStatusView;
+}
 const TONE: Record<CallState, 'green' | 'blue' | 'amber' | 'red' | 'gray'> = {
   created: 'gray',
   routing: 'blue',
@@ -28,7 +35,7 @@ const TONE: Record<CallState, 'green' | 'blue' | 'amber' | 'red' | 'gray'> = {
 /** Active calls of this application with the owner's call controls (hang up, hold, mute, supervision, AI). */
 export default function LiveCalls({ appId }: SectionProps) {
   const withStepUp = useStepUp();
-  const [data, setData] = useState<ActiveCallsResponse | null>(null);
+  const [data, setData] = useState<ScopedLiveCalls | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [hangup, setHangup] = useState<CallSessionView | null>(null);
@@ -37,14 +44,14 @@ export default function LiveCalls({ appId }: SectionProps) {
 
   const load = useCallback(async (background: boolean) => {
     try {
-      const r = await api<ActiveCallsResponse>('GET', '/calls/active', undefined, { background });
+      const r = await bizenlyApi.get<ScopedLiveCalls>(appId, '/live-calls', { background });
       if (!alive.current) return;
       setData(r);
       setError(null);
     } catch (e) {
       if (alive.current) setError(e);
     }
-  }, []);
+  }, [appId]);
   useEffect(() => {
     alive.current = true;
     void load(false);
@@ -57,8 +64,8 @@ export default function LiveCalls({ appId }: SectionProps) {
     };
   }, [load]);
 
-  const mine = useMemo(() => (data?.sessions ?? []).filter((s) => s.applicationId === appId), [data, appId]);
-  const table = useClientTable<CallSessionView>(mine, {
+  const mine = useMemo(() => data?.items ?? [], [data]);
+  const table = useClientTable<ScopedCall>(mine, {
     search: (s) => `${s.from} ${s.to} ${s.did ?? ''} ${s.id}`,
     filters: { state: (s) => s.state, direction: (s) => s.direction },
     pageSize: 15,
@@ -68,6 +75,9 @@ export default function LiveCalls({ appId }: SectionProps) {
   const open = mine.find((s) => s.id === openId) ?? null;
 
   async function command(path: string, body?: unknown) {
+    // The owner-wide control routes take a bare call id, so only ids of this application's own list are ever sent.
+    const id = /^\/calls\/([^/]+)/.exec(path)?.[1];
+    if (!id || !mine.some((s) => encodeURIComponent(s.id) === id)) return false;
     const ok = await act.run(async () => {
       await withStepUp(() => api('POST', path, body));
       return true;
@@ -76,7 +86,7 @@ export default function LiveCalls({ appId }: SectionProps) {
     return ok;
   }
 
-  const columns: Column<CallSessionView>[] = [
+  const columns: Column<ScopedCall>[] = [
     { id: 'from', header: 'From', cell: (s) => <span className="font-mono text-xs">{s.from}</span> },
     { id: 'to', header: 'To', cell: (s) => <span className="font-mono text-xs">{s.to}</span> },
     { id: 'dir', header: 'Direction', hideBelow: 'sm', cell: (s) => s.direction },
@@ -92,7 +102,7 @@ export default function LiveCalls({ appId }: SectionProps) {
         </span>
       ),
     },
-    { id: 'tenant', header: 'Tenant', hideBelow: 'md', cell: (s) => <span className="font-mono text-xs">{s.tenantId ? s.tenantId.slice(0, 8) : '-'}</span> },
+    { id: 'tenant', header: 'Workstation', hideBelow: 'md', cell: (s) => <span className="font-mono text-xs">{s.workstationId ?? (s.tenantId ? s.tenantId.slice(0, 8) : '-')}</span> },
     { id: 'started', header: 'Started', sort: (s) => s.createdAt, cell: (s) => <span className="text-xs">{formatTime(s.createdAt)}</span> },
     {
       id: 'actions',

@@ -126,6 +126,8 @@ export const CreateVoiceAccountInput = z
     maxContacts: z.number().int().min(1).max(3).optional(),
     /** Browser/app endpoint (WebRTC over WSS). */
     webrtc: z.boolean().optional(),
+    /** PJSIP dtmf_mode; absent = rfc4733. WebRTC accounts only accept rfc4733. */
+    dtmfMode: z.enum(['rfc4733', 'inband', 'info', 'auto']).optional(),
     incomingMode: z.enum(['sip', 'claim']).optional(),
   })
   .strict();
@@ -136,6 +138,8 @@ export const UpdateVoiceAccountInput = z
     displayName: z.string().trim().regex(DISPLAY_RE, 'letters, digits, spaces and . , ( ) @ & \' + - only (max 40)').optional(),
     externalRef: ExternalRef.nullable().optional(),
     webrtc: z.boolean().optional(),
+    /** PJSIP dtmf_mode; absent = rfc4733. WebRTC accounts only accept rfc4733. */
+    dtmfMode: z.enum(['rfc4733', 'inband', 'info', 'auto']).optional(),
     incomingMode: z.enum(['sip', 'claim']).optional(),
   })
   .strict();
@@ -152,7 +156,7 @@ export function tenantView(t: TenantDoc, usability: TenantUsability) {
   return { id: t._id, name: t.name, externalRef: t.external_ref, agencyId: t.agency_id, status: t.status, usable: usability === 'ok' };
 }
 
-export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'username' | 'extension' | 'outbound_did' | 'allowed_prefixes' | 'outbound_trunk_id'> & { webrtc?: boolean }) {
+export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'username' | 'extension' | 'outbound_did' | 'allowed_prefixes' | 'outbound_trunk_id'> & { webrtc?: boolean; dtmf_mode?: 'rfc4733' | 'inband' | 'info' | 'auto' }) {
   return {
     id: v._id,
     tenantId: v.tenant_id,
@@ -163,6 +167,7 @@ export function voiceAccountView(v: VoiceAccountDoc, ep: Pick<EndpointDoc, 'user
     enabled: v.desired_enabled,
     sip: { username: ep.username, extension: ep.extension },
     webrtc: ep.webrtc === true,
+    dtmfMode: ep.dtmf_mode ?? ('rfc4733' as 'rfc4733' | 'inband' | 'info' | 'auto'),
     incomingMode: v.incoming_mode ?? ('sip' as 'sip' | 'claim'),
     agencyId: v.agency_id ?? null, // Phase 11
     workstationId: v.workstation_id ?? null, // Phase 11
@@ -215,6 +220,11 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     this.provisioning = p;
   }
 
+  /** Schedules the owner auto-apply of SIP config (no-op when auto-apply is off); for services that change rendered endpoint/DID data. */
+  touchProvisioning(): void {
+    this.provisioning?.touch();
+  }
+
   private profiles: AppProfileService | null = null;
   /** Phase 11: Bizenly profile (voice account limit, default incoming mode). */
   useProfiles(p: AppProfileService) {
@@ -225,6 +235,19 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   private didOwner: DidOwnerPort | null = null;
   useDidOwner(p: DidOwnerPort) {
     this.didOwner = p;
+  }
+
+  /** 0.9.0: told after an endpoint-visible change of a tenant (voice account update/enable/disable/delete/rotate, workstation cascade); best effort. */
+  private endpointChange: ((app: ApplicationDoc, tenantId: string | null) => Promise<unknown>) | null = null;
+  useEndpointChangeHook(fn: (app: ApplicationDoc, tenantId: string | null) => Promise<unknown>) {
+    this.endpointChange = fn;
+  }
+  private async endpointChanged(app: ApplicationDoc, tenantId: string | null): Promise<void> {
+    try {
+      await this.endpointChange?.(app, tenantId);
+    } catch {
+      /* the change feed is best effort; reconciliation repairs it */
+    }
   }
 
   private rtc: RtcProvider | null = null;
@@ -564,6 +587,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
             codecs: input.codecs ?? ['alaw', 'ulaw'],
             maxContacts: input.maxContacts ?? 1,
             ...(input.webrtc ? { webrtc: true } : {}),
+            ...(input.dtmfMode ? { dtmfMode: input.dtmfMode } : {}),
             enabled: true,
             outboundTrunkId,
             outboundDid,
@@ -627,12 +651,14 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     if (input.externalRef !== undefined) set.external_ref = input.externalRef;
     if (input.incomingMode !== undefined) set.incoming_mode = input.incomingMode;
     let epChanged = false;
-    if (input.webrtc !== undefined) {
+    if (input.webrtc !== undefined || input.dtmfMode !== undefined) {
       const ep = await this.endpoints().findOne({ _id: cur.endpoint_id });
-      if ((ep?.webrtc === true) !== input.webrtc) {
-        // A transport change is only live after the next apply (the voice account is pending until then).
+      const webrtcChanged = input.webrtc !== undefined && (ep?.webrtc === true) !== input.webrtc;
+      const dtmfChanged = input.dtmfMode !== undefined && input.dtmfMode !== (ep?.dtmf_mode ?? 'rfc4733');
+      if (webrtcChanged || dtmfChanged) {
+        // A transport or DTMF change is only live after the next apply (the voice account is pending until then).
         try {
-          await this.sip.updateEndpoint(cur.endpoint_id, { webrtc: input.webrtc }, actor.id, meta, actor.type);
+          await this.sip.updateEndpoint(cur.endpoint_id, { ...(webrtcChanged ? { webrtc: input.webrtc } : {}), ...(dtmfChanged ? { dtmfMode: input.dtmfMode } : {}) }, actor.id, meta, actor.type);
         } catch (err) {
           fromSip(err);
         }
@@ -659,6 +685,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     }
     await this.log(actor, meta, 'voice_account.updated', 'voice_account', id, { appId: app._id, fields: Object.keys(input) });
     if (set.display_name || epChanged) this.provisioning?.touch();
+    await this.endpointChanged(app, cur.tenant_id);
     return this.view({ ...cur, ...set } as VoiceAccountDoc);
   }
 
@@ -683,6 +710,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     await this.accounts().updateOne({ _id: id, app_id: app._id }, { $set: { credentials_pending: true, state: 'pending_apply', changed_at: now, updated_at: now } });
     await this.log(actor, meta, 'voice_account.rotated', 'voice_account', id, { appId: app._id });
     this.provisioning?.touch();
+    await this.endpointChanged(app, cur.tenant_id);
     const next = { ...cur, credentials_pending: true, state: 'pending_apply', changed_at: now, updated_at: now } as VoiceAccountDoc;
     const ep = await this.endpoints().findOne({ _id: cur.endpoint_id });
     const conn = await this.connectionDetails(ep?.webrtc === true);
@@ -710,6 +738,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     await this.log(actor, meta, enabled ? 'voice_account.enabled' : 'voice_account.disabled', 'voice_account', id, { appId: app._id });
     if (!enabled) await this.ticketRevoker?.({ voiceAccountId: id }).catch(() => undefined);
     this.provisioning?.touch();
+    await this.endpointChanged(app, cur.tenant_id);
     return this.view({ ...cur, desired_enabled: enabled, state: 'pending_apply', changed_at: now, updated_at: now });
   }
 
@@ -728,6 +757,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     await this.ticketRevoker?.({ voiceAccountId: id }).catch(() => undefined);
     await this.log(actor, meta, 'voice_account.deleted', 'voice_account', id, { appId: app._id });
     this.provisioning?.touch();
+    await this.endpointChanged(app, cur.tenant_id);
   }
 
   // ------------------------------------------------------------------------ DID allocation
@@ -958,7 +988,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       await this.ticketRevoker?.({ voiceAccountId: va._id }).catch(() => undefined);
       done.push(va._id);
     }
-    if (done.length) this.provisioning?.touch();
+    if (done.length) {
+      this.provisioning?.touch();
+      await this.endpointChanged(app, tenantId);
+    }
     return done;
   }
 
@@ -977,7 +1010,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       await this.log(actor, meta, 'voice_account.enabled', 'voice_account', va._id, { appId: app._id, by: 'workstation' });
       done.push(va._id);
     }
-    if (done.length) this.provisioning?.touch();
+    if (done.length) {
+      this.provisioning?.touch();
+      await this.endpointChanged(app, tenantId);
+    }
     return done;
   }
 
@@ -1001,6 +1037,7 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
       await this.accounts().updateOne({ _id: va._id, app_id: app._id }, { $set: { credentials_pending: true, state: 'pending_apply', changed_at: now, updated_at: now } });
     }
     if (rows.length) this.provisioning?.touch();
+    if (rows.length) await this.endpointChanged(app, tenantId);
     return { accounts: rows.length, rotated };
   }
 

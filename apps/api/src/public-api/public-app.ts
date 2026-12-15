@@ -224,6 +224,7 @@ export async function createPublicApp(
   server.use(`/${PUBLIC_PREFIX}`, apiLog.middleware());
   server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? DEFAULT_GENERAL_RATE_PER_MINUTE, 60_000).middleware('v1'));
   server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? DEFAULT_TOKEN_RATE_PER_MINUTE, 60_000).middleware('token'));
+  server.use(`/${PUBLIC_PREFIX}/ivr/prompts`, express.raw({ type: ['audio/wav', 'audio/x-wav', 'audio/wave'], limit: '6mb' })); // prompt audio upload (raw WAV)
   server.use([`/${PUBLIC_PREFIX}/ivr`, `/${PUBLIC_PREFIX}/ai`], express.json({ limit: '256kb', strict: true, type: 'application/json' })); // Phase 10
   server.use(`/${PUBLIC_PREFIX}/integrations/meta/webhook`, express.raw({ type: () => true, limit: '1mb' })); // Phase 11: raw bytes for X-Hub-Signature-256
   server.use(`/${PUBLIC_PREFIX}/integrations/meta/webhook-relay`, express.json({ limit: '768kb', strict: true, type: 'application/json' })); // Phase 11

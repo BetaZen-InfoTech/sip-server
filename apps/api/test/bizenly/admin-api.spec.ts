@@ -144,6 +144,8 @@ describe('Bizenly owner admin API', () => {
     await denied(auth(a().post(`${base}/dids/${number}/release`)).send({}));
     await denied(auth(a().post(`${base}/dids/${number}/force-available`)).send({ confirm: true }));
     await denied(auth(a().post(`${base}/dids/${number}/retire`)).send({ confirm: true }));
+    await denied(auth(a().post(`${base}/dids/${number}/maintenance`)).send({ on: true }));
+    for (const act of ['retry', 'force', 'cancel']) await denied(auth(a().post(`${base}/dids/${number}/release/${act}`)).send({}));
     await denied(auth(a().put(`${base}/docs/access`)).send({ mode: 'basic' }));
     await denied(auth(a().patch(`${base}/dids/${number}`)).send({ providerStatus: 'suspended' }));
     // reads and protective actions stay available
@@ -354,6 +356,22 @@ describe('Bizenly owner admin API', () => {
     expect(invalid.items[0]).toMatchObject({ number: '+911140000301', health: { state: 'invalid', failureClass: 'operator_suspension' }, providerStatus: 'suspended' });
     expect(invalid.items[0].affectedWorkstations.map((w: { workstationId: string; reason: string }) => `${w.workstationId}:${w.reason}`).sort()).toEqual(['wsA1:assigned', 'wsA2:default_outgoing']);
     expect(JSON.stringify(invalid)).not.toContain('+911140000302');
+  });
+
+  it('owner release goes through the D8 workflow: operation, owner_released reason, never straight to available', async () => {
+    const app = await bizenly();
+    const base = `${P}/${app._id}`;
+    const t = await trunk();
+    const tenant = (await ctx.tenancy.listTenants(app)).find((x) => x.externalRef === 'wsA1')!;
+    await did('+911140000351', t);
+    await assign(app._id, '+911140000351', tenant.id, 'wsA1');
+    const r = (await auth(a().post(`${base}/dids/${encodeURIComponent('+911140000351')}/release`)).send({ activeCalls: 'wait' }).expect(202)).body;
+    expect(r.operation).not.toBeNull();
+    const job = await db.col('did_release_jobs').findOne({ did: '+911140000351' } as never) as unknown as { reason: string; active_calls: string; operation_id: string | null; state: string } | null;
+    expect(job).toMatchObject({ reason: 'owner_released', active_calls: 'wait' });
+    expect(job!.operation_id).toBeTruthy();
+    const doc = await db.col('did_numbers').findOne({ _id: '+911140000351' } as never) as unknown as { allocation_status: string };
+    expect(['release_pending', 'quarantined']).toContain(doc.allocation_status);
   });
 
   it('released and quarantined DIDs: list, force available and retire with audit and the change feed', async () => {

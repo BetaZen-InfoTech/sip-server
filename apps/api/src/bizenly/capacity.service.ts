@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDuplicateKey, type Tx } from '../database/mongo';
 import { ApiError } from '../http/http-support';
 import type { BzChannelsUsageView, BzWorkstationChannelsView } from '../public-api/bizenly-int-contract';
@@ -39,6 +40,12 @@ function invalid(issues: { path: PropertyKey[]; message: string }[]): ApiError {
   );
 }
 
+interface ResolvedSessions {
+  aiSessions: number | null;
+  translationSessions: number | null;
+  conferenceLegs: number | null;
+}
+
 export class Capacity implements CapacityService {
   private readonly chains = new Map<string, Promise<unknown>>();
 
@@ -46,6 +53,18 @@ export class Capacity implements CapacityService {
 
   private allocs() {
     return this.d.store.col<ChannelAllocationDoc>('channel_allocations');
+  }
+
+  /**
+   * Append-only record of how many channels a workstation held, and when (spec 32 recurring channel charges). Written in the same
+   * transaction as the allocation: a change of the channel count closes the open period and opens a new one; a release closes it.
+   */
+  private async recordPeriod(tx: Tx, p: { appId: string; tenantId: string; workstationId: string | null; agencyId: string | null; channels: number | null; at: Date }): Promise<void> {
+    const col = this.d.store.col<{ _id: string; app_id: string; tenant_id: string; workstation_id: string | null; agency_id: string | null; channels: number; started_at: Date; ended_at: Date | null }>('channel_allocation_history');
+    await col.updateMany({ app_id: p.appId, tenant_id: p.tenantId, ended_at: null } as never, { $set: { ended_at: p.at } }, { session: tx });
+    if (p.channels !== null && p.channels > 0) {
+      await col.insertOne({ _id: randomUUID(), app_id: p.appId, tenant_id: p.tenantId, workstation_id: p.workstationId, agency_id: p.agencyId, channels: p.channels, started_at: p.at, ended_at: null }, { session: tx });
+    }
   }
 
   private serial<T>(appId: string, fn: () => Promise<T>): Promise<T> {
@@ -57,6 +76,22 @@ export class Capacity implements CapacityService {
     };
     next.then(cleanup, cleanup);
     return next;
+  }
+
+  /**
+   * Allocation writes run on the live gate's per-application chain (admissions and releases of the same application):
+   * a new allocation seeds its counters from the live reservations, which must not change meanwhile (write skew: a
+   * DID-only admission or a release does not touch the allocation document, so the transactions would not conflict).
+   */
+  private chain<T>(appId: string, fn: () => Promise<T>): Promise<T> {
+    type Chained = { serialFor?: <U>(appId: string, fn: () => Promise<U>) => Promise<U> };
+    let gate: Chained | null = null;
+    try {
+      gate = this.d.services().capacityGate as unknown as Chained;
+    } catch {
+      gate = null; // services still being built (never at request time)
+    }
+    return gate?.serialFor ? gate.serialFor(appId, fn) : this.serial(appId, fn);
   }
 
   /** `enforced` in controlled runtime mode; direct mode cannot see inbound calls (only trunk limits apply there). */
@@ -184,7 +219,7 @@ export class Capacity implements CapacityService {
       if (typeof v === 'number' && v > input.channels + input.burst) throw invalid([{ path: [k], message: `cannot be more than channels + burst (${input.channels + input.burst})` }]);
     }
     const appId = scope.appId;
-    const view = await this.serial(appId, () =>
+    const view = await this.chain(appId, () =>
       this.d.store.transaction(async (tx) => {
         const now = this.d.now();
         const ent = await this.d.entitlements.get(appId, tx);
@@ -197,7 +232,20 @@ export class Capacity implements CapacityService {
         const next = { mode: input.mode, channels: input.channels };
         const delta = committedOf(next) - (cur ? committedOf(cur) : 0);
         if (delta !== 0) await this.d.entitlements.commitChannels(appId, delta, tx);
-        await this.checkSessionTotals(appId, tenantId, cur, input, ent, tx);
+        // Shared channels and burst are drawn from the application's shared remainder (channels_total - channels_committed).
+        // Without one, such an allocation could never admit a call: every call of the workstation would be refused busy.
+        const fromPool = input.burst > 0 || (input.mode === 'shared' && input.channels > 0);
+        const remainder = ent.channels_total - ((ent.channels_committed ?? 0) + delta);
+        if (fromPool && remainder <= 0) {
+          throw new ApiError(
+            409,
+            'capacity_exceeded',
+            `${input.mode === 'shared' ? 'shared channels' : 'burst'} need a shared remainder, but all ${ent.channels_total} channels of the application are committed to dedicated workstations`,
+            { field: input.mode === 'shared' ? 'channels' : 'burst', total: ent.channels_total, allocated: (ent.channels_committed ?? 0) + delta, requested: input.mode === 'shared' ? input.channels : input.burst },
+          );
+        }
+        const sessions = this.resolveSessions(cur, input);
+        await this.checkSessionTotals(appId, tenantId, cur, sessions, ent, tx);
         const version = curVersion + 1;
         const fields = {
           workstation_id: ws.workstation_id,
@@ -211,9 +259,9 @@ export class Capacity implements CapacityService {
           max_call_duration_sec: input.maxCallDurationSec ?? null,
           daily_minutes: input.dailyMinutes ?? null,
           monthly_minutes: input.monthlyMinutes ?? null,
-          ai_sessions: input.aiSessions,
-          translation_sessions: input.translationSessions,
-          conference_legs: input.conferenceLegs,
+          ai_sessions: sessions.aiSessions,
+          translation_sessions: sessions.translationSessions,
+          conference_legs: sessions.conferenceLegs,
           ai_budget_minor: input.aiBudgetMinor ?? null,
           version,
           updated_at: now,
@@ -232,6 +280,7 @@ export class Capacity implements CapacityService {
             throw err;
           }
         }
+        if (!cur || cur.channels !== input.channels) await this.recordPeriod(tx, { appId, tenantId, workstationId: ws.workstation_id, agencyId: ws.agency_id, channels: input.channels, at: now });
         const doc = (await this.allocs().findOne({ _id: tenantId }, { session: tx }))!;
         const v = allocationView(doc);
         await this.d.audit.append(
@@ -265,12 +314,26 @@ export class Capacity implements CapacityService {
     return { workstationId: ws.workstation_id, allocation: view, enforcement: await this.enforcement() };
   }
 
+  /**
+   * The session limits this write stores. An omitted field keeps the current value; on a new allocation it is null, which means the
+   * workstation sets no limit of its own (exactly as before it had an allocation). So allocating channels never silently turns AI,
+   * translation or conferencing off, and no workstation takes the application's whole total by default. A stored 0 refuses.
+   */
+  private resolveSessions(cur: ChannelAllocationDoc | null, input: SetChannelAllocationInput): ResolvedSessions {
+    const pick = (given: number | null | undefined, current: number | null | undefined): number | null => (given !== undefined ? given : cur ? (current ?? null) : null);
+    return {
+      aiSessions: pick(input.aiSessions, cur?.ai_sessions),
+      translationSessions: pick(input.translationSessions, cur?.translation_sessions),
+      conferenceLegs: pick(input.conferenceLegs, cur?.conference_legs),
+    };
+  }
+
   /** AI / translation / conference sessions of all workstations stay within the application totals (only increases are checked). */
   private async checkSessionTotals(
     appId: string,
     tenantId: string,
     cur: ChannelAllocationDoc | null,
-    input: SetChannelAllocationInput,
+    input: ResolvedSessions,
     ent: { ai_sessions_total: number; translation_sessions_total: number; conference_legs_total: number },
     tx: Tx,
   ): Promise<void> {
@@ -279,13 +342,14 @@ export class Capacity implements CapacityService {
       { key: 'translationSessions', field: 'translation_sessions', total: ent.translation_sessions_total, want: input.translationSessions },
       { key: 'conferenceLegs', field: 'conference_legs', total: ent.conference_legs_total, want: input.conferenceLegs },
     ] as const;
-    const grows = checks.filter((c) => c.want > ((cur?.[c.field] as number | undefined) ?? 0));
+    // null (no workstation limit) reserves nothing of the application total: the totals bound the explicit limits only
+    const grows = checks.filter((c): c is typeof c & { want: number } => c.want !== null && c.want > ((cur?.[c.field] as number | null | undefined) ?? 0));
     if (!grows.length) return;
     const others = await this.allocs()
       .find({ app_id: appId, _id: { $ne: tenantId } }, { session: tx, projection: { ai_sessions: 1, translation_sessions: 1, conference_legs: 1 } })
       .toArray();
     for (const c of grows) {
-      const used = others.reduce((s, a) => s + ((a[c.field] as number | undefined) ?? 0), 0);
+      const used = others.reduce((s, a) => s + ((a[c.field] as number | null | undefined) ?? 0), 0);
       if (used + c.want > c.total) {
         throw new ApiError(409, 'capacity_exceeded', `${c.key} ${c.want} would pass the application total of ${c.total} (${used} allocated to other workstations)`, { field: c.key, total: c.total, allocated: used, requested: c.want });
       }
@@ -310,7 +374,7 @@ export class Capacity implements CapacityService {
     const tenantId = ws.tenant_id;
     // Any workstation status: decommissioning releases the channels of a workstation that is no longer active.
     if (tenantId) {
-      await this.serial(appId, () =>
+      await this.chain(appId, () =>
         this.d.store.transaction(async (tx) => {
           const cur = await this.allocs().findOne({ _id: tenantId, app_id: appId }, { session: tx });
           if (!cur) {
@@ -324,6 +388,7 @@ export class Capacity implements CapacityService {
           if (committed > 0) await this.d.entitlements.commitChannels(appId, -committed, tx);
           const r = await this.allocs().deleteOne({ _id: tenantId, app_id: appId, version: cur.version }, { session: tx });
           if (r.deletedCount !== 1) throw new ApiError(409, 'version_conflict', 'the channel allocation changed meanwhile', { currentVersion: cur.version });
+          await this.recordPeriod(tx, { appId, tenantId, workstationId: ws.workstation_id, agencyId: ws.agency_id, channels: null, at: this.d.now() });
           const version = cur.version + 1;
           await this.d.audit.append(
             {

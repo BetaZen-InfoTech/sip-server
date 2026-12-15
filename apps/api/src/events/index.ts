@@ -29,7 +29,7 @@ export interface EventsModuleDeps {
 
 export interface EventsModule {
   bus: EventBus;
-  router: CallEventSink;
+  router: CallEventSink & Pick<CallEventRouter, 'useDidOutcomes'>;
   worker: { start(): void; stop(): Promise<void>; deliverNow(dispatchId: string): Promise<void>; status(): Promise<WorkerStatus> };
   stream: { attach(server: import('node:http').Server): void; close(): Promise<void>; status(): { connections: number; byApp: Record<string, number> } };
   admin: EventsAdminService;

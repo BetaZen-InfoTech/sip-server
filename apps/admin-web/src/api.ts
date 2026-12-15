@@ -338,6 +338,8 @@ export interface SipEndpoint {
   appId?: string | null;
   /** Phase 9: the endpoint accepts WebRTC (WSS, DTLS-SRTP, ICE). */
   webrtc?: boolean;
+  /** DTMF transport; missing = rfc4733. */
+  dtmfMode?: 'rfc4733' | 'inband' | 'info' | 'auto';
 }
 
 export interface SipTrunk {

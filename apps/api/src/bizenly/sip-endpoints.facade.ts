@@ -24,8 +24,8 @@ import { sipEndpointView } from './sync-views';
  *   - revoke = disable + the SIP password replaced by one nobody receives + the account's devices revoked.
  *
  * Secrets appear only in the create/rotate response (`sip.password`, redacted from idempotent replays by the interceptor).
- * Not supported (reported by capabilities, never faked): per-endpoint DTMF mode (the Asterisk renderer fixes rfc4733),
- * `sip.endpoint.registered|unregistered` events (the runtime receives no registration events from Asterisk).
+ * Per-endpoint DTMF mode (`dtmfMode`: rfc4733 | inband | info | auto; WebRTC endpoints are always rfc4733) is stored on the endpoint.
+ * (`sip.endpoint.registered|unregistered` ARE emitted, by bizenly/sip-presence.ts, from polled live state.)
  */
 
 const NOTICE_ROTATE = 'Store the new password now: it is not shown again. The previous password keeps working until the SIP configuration is applied (credentialsPending).';
@@ -174,6 +174,7 @@ export class SipEndpointsFacade {
         ...(input.codecs ? { codecs: input.codecs } : {}),
         ...(input.maxContacts !== undefined ? { maxContacts: input.maxContacts } : {}),
         ...(input.webrtc !== undefined ? { webrtc: input.webrtc } : {}),
+        ...(input.dtmfMode !== undefined ? { dtmfMode: input.dtmfMode } : {}),
         ...(input.incomingMode ? { incomingMode: input.incomingMode } : {}),
       },
       this.actor(scope),

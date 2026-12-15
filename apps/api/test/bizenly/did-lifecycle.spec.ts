@@ -65,7 +65,9 @@ describe('DID reserve / assign (D5)', () => {
     }
     const out = await Promise.all(jobs);
     expect(out.filter((x) => x === 'ok')).toHaveLength(1);
-    expect(out.filter((x) => x === '409:did_not_available')).toHaveLength(19);
+    // the holder's other workstations learn the number is taken (409); other applications cannot tell it exists (404)
+    expect(out.filter((x) => x === '409:did_not_available').length + out.filter((x) => x === '404:not_found').length).toBe(19);
+    expect(out.filter((x) => x === '404:not_found').length).toBeGreaterThanOrEqual(15);
     expect(await col('did_allocations').countDocuments({ _id: '+911140000102' })).toBe(1);
     expect(await col('did_assignment_history').countDocuments({ did: '+911140000102', ended_at: null })).toBe(1);
     expect(await col('did_numbers').findOne({ _id: '+911140000102' })).toMatchObject({ allocation_status: 'assigned' });
@@ -99,9 +101,10 @@ describe('DID reserve / assign (D5)', () => {
     await e.workstation(B, 'w1');
     const id = await e.did('+911140000104');
     const r = await bz().didLifecycle.reserve(e.scope(A), { didId: id });
-    expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: id, workstationId: 'w1' }))).toBe('409:did_not_available');
-    expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: id, reservationId: r.id, workstationId: 'w1' }))).toBe('409:did_not_available');
-    expect(await code(bz().didLifecycle.reserve(e.scope(B), { didId: id }))).toBe('409:did_not_available');
+    // a number reserved by another application is indistinguishable from an unknown one
+    expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: id, workstationId: 'w1' }))).toBe('404:not_found');
+    expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: id, reservationId: r.id, workstationId: 'w1' }))).toBe('404:not_found');
+    expect(await code(bz().didLifecycle.reserve(e.scope(B), { didId: id }))).toBe('404:not_found');
     expect(await code(bz().didLifecycle.cancelReservation(e.scope(B), r.id))).toBe('404:not_found');
     expect(await col('did_allocations').findOne({ _id: '+911140000104' })).toBeNull();
     // the owner of the reservation can cancel it: the DID is available again
@@ -141,7 +144,7 @@ describe('DID reserve / assign (D5)', () => {
     expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: off, workstationId: 'w1' }))).toBe('409:did_not_eligible');
     expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: maint, workstationId: 'w1' }))).toBe('409:did_not_eligible');
     // offered_only: not offered to O -> not eligible; offered by the owner -> assignable
-    expect(await code(bz().didLifecycle.assign(e.scope(O), { didId: pool, workstationId: 'w1' }))).toBe('409:did_not_eligible');
+    expect(await code(bz().didLifecycle.assign(e.scope(O), { didId: pool, workstationId: 'w1' }))).toBe('404:not_found'); // not offered = not visible
     await bz().didInventory.ownerUpdate('+911140000110', { offeredAppIds: [O._id] }, OWNER_ACTOR, {});
     expect(await code(bz().didLifecycle.assign(e.scope(O), { didId: pool, workstationId: 'w1' }))).toBe('ok');
   });
@@ -155,8 +158,8 @@ describe('DID reserve / assign (D5)', () => {
     await bz().didInventory.ownerUpdate('+911140000112', { region: 'Delhi' }, OWNER_ACTOR, {});
     await bz().didInventory.ownerUpdate('+911140000113', { region: 'Mumbai' }, OWNER_ACTOR, {});
     await bz().didInventory.ownerUpdate('+911140000111', { region: 'Delhi' }, OWNER_ACTOR, {});
-    expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: jio, workstationId: 'w1' }))).toBe('409:did_not_eligible');
-    expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: airtelMumbai, workstationId: 'w1' }))).toBe('409:did_not_eligible');
+    expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: jio, workstationId: 'w1' }))).toBe('404:not_found'); // outside the allowed operators: not visible
+    expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: airtelMumbai, workstationId: 'w1' }))).toBe('404:not_found'); // outside the allowed regions
     expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: airtelDelhi, workstationId: 'w1' }))).toBe('ok');
   });
 
@@ -175,7 +178,7 @@ describe('DID reserve / assign (D5)', () => {
     expect(await code(bz().didLifecycle.assign(bound2, { didId: id, workstationId: 'w2' }))).toBe('403:binding_mismatch');
     // another application: the number does not exist; assigning a workstation of another application is a 404
     expect(await code(bz().didInventory.get(e.scope(B), id))).toBe('404:not_found');
-    expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: id, workstationId: 'wb' }))).toBe('409:did_not_available');
+    expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: id, workstationId: 'wb' }))).toBe('404:not_found'); // held by A: B cannot tell
     const free = await e.did('+911140000115');
     expect(await code(bz().didLifecycle.assign(e.scope(B), { didId: free, workstationId: 'w1' }))).toBe('404:not_found');
     void w1;
@@ -293,7 +296,7 @@ describe('owner paths: TenancyService.allocateDid / releaseDid', () => {
     await col('did_routing').insertOne({ _id: '+911140000130', schedule: null, fallback: null, updated_at: new Date(), updated_by: 'x' });
     await e.h.ctx.tenancy.releaseDid(A, '+911140000130', OWNER_ACTOR);
     expect(await col('did_allocations').findOne({ _id: '+911140000130' })).toBeNull();
-    expect(await col('did_routing').findOne({ _id: '+911140000130' })).toBeNull();
+    expect(await col('did_routing').findOne({ _id: '+911140000130' })).not.toBeNull(); // owner hours/fallback survive a release (0.8 behaviour)
     expect(await col('did_numbers').findOne({ _id: '+911140000130' })).toMatchObject({ allocation_status: 'available' });
     expect(await col('did_assignment_history').findOne({ did: '+911140000130' })).toMatchObject({ end_reason: 'owner_released' });
     expect(await col('did_release_jobs').findOne({ did: '+911140000130' })).toMatchObject({ state: 'completed', reason: 'owner_released' });
@@ -317,5 +320,101 @@ describe('owner paths: TenancyService.allocateDid / releaseDid', () => {
     await col('did_numbers').updateOne({ _id: '+911140000132' }, { $set: { allocation_status: 'quarantined' } });
     await expect(e.h.ctx.tenancy.allocateDid(A, { number: '+911140000132' }, OWNER_ACTOR)).rejects.toMatchObject({ status: 409, code: 'in_use' });
     void q;
+  });
+});
+
+describe('fixer: did area hardening', () => {
+  it('another application learns nothing: reserve and assign answer 404 for numbers it may not see; its own numbers keep the details', async () => {
+    const A = await e.app('A', ['w1'], SELF);
+    await e.workstation(A, 'w1');
+    const B = await e.app('B', ['wb'], SELF);
+    await e.workstation(B, 'wb');
+    const taken = await e.did('+911140000140');
+    const susp = await e.did('+911140000141');
+    await bz().didLifecycle.assign(e.scope(A), { didId: taken, workstationId: 'w1' });
+    await bz().didInventory.ownerUpdate('+911140000141', { providerStatus: 'suspended' }, OWNER_ACTOR, {});
+    expect(await code(bz().didLifecycle.reserve(e.scope(B), { number: '+911140000140' }))).toBe('404:not_found');
+    expect(await code(bz().didLifecycle.assign(e.scope(B), { number: '+911140000140', workstationId: 'wb' }))).toBe('404:not_found');
+    expect(await code(bz().didLifecycle.reserve(e.scope(B), { number: '+919999999998' }))).toBe('404:not_found');
+    // a visible number keeps its reason
+    expect(await code(bz().didLifecycle.reserve(e.scope(B), { number: '+911140000141' }))).toBe('409:did_not_eligible');
+  });
+
+  it('an owner release supersedes an open D8 release job: the job never resumes against the next holder', async () => {
+    const A = await e.app('A', ['w1'], SELF);
+    const B = await e.app('B', ['w1'], SELF);
+    const wa = await e.workstation(A, 'w1');
+    const wb = await e.workstation(B, 'w1');
+    const id = await e.did('+911140000142');
+    await e.h.ctx.tenancy.allocateDid(A, { number: '+911140000142', tenantId: wa.tenantId }, OWNER_ACTOR);
+    const sid = randomUUID();
+    await col('call_sessions').insertOne({ _id: sid, state: 'active', direction: 'inbound', a_channel_id: `ch-${sid}`, legs: [], created_at: new Date(), version: 1, app_id: A._id, did: '+911140000142', talk_seconds: null } as any);
+    const job = await bz().didRelease.start({ appId: A._id, number: '+911140000142', reason: 'released', activeCalls: 'wait', actor: { type: 'application', id: A._id }, meta: {} });
+    await bz().didRelease.advance(job._id);
+    expect(await col('did_release_jobs').findOne({ _id: job._id })).toMatchObject({ state: 'waiting_calls' });
+    await bz().didLifecycle.ownerRelease(A._id, '+911140000142', {}, OWNER_ACTOR, {});
+    expect(await col('did_release_jobs').findOne({ _id: job._id })).toMatchObject({ state: 'cancelled' });
+    await e.h.ctx.tenancy.allocateDid(B, { number: '+911140000142', tenantId: wb.tenantId }, OWNER_ACTOR);
+    await col('did_routes').insertOne({ _id: '+911140000142', app_id: B._id, target: { kind: 'ivr', flow_id: 'f' }, updated_at: new Date(), updated_by: 'x' } as any);
+    await col('call_sessions').updateOne({ _id: sid }, { $set: { state: 'completed' } });
+    await bz().didRelease.tick();
+    expect(await col('did_numbers').findOne({ _id: '+911140000142' })).toMatchObject({ allocation_status: 'assigned' });
+    expect(await col('did_allocations').findOne({ _id: '+911140000142' })).toMatchObject({ app_id: B._id });
+    expect(await col('did_routes').findOne({ _id: '+911140000142' })).not.toBeNull();
+    expect(await col('did_assignment_history').findOne({ did: '+911140000142', app_id: B._id, ended_at: null })).not.toBeNull();
+    void id;
+  });
+
+  it('a release leaves no route behind (also one the owner saved while the number was unallocated) and a new holder starts clean', async () => {
+    const A = await e.app('A', ['w1'], SELF);
+    const B = await e.app('B', ['w1'], SELF);
+    const wa = await e.workstation(A, 'w1');
+    await e.workstation(B, 'w1');
+    const id = await e.did('+911140000143');
+    await col('did_routes').insertOne({ _id: '+911140000143', app_id: null, target: { kind: 'ivr', flow_id: 'old' }, updated_at: new Date(), updated_by: 'x' } as any);
+    await bz().didLifecycle.assign(e.scope(A), { didId: id, workstationId: 'w1' });
+    expect(await col('did_routes').findOne({ _id: '+911140000143' })).toBeNull(); // not carried over to the holder
+    await col('did_routes').insertOne({ _id: '+911140000143', app_id: null, target: { kind: 'ivr', flow_id: 'x' }, updated_at: new Date(), updated_by: 'x' } as any);
+    await bz().didLifecycle.ownerRelease(A._id, '+911140000143', {}, OWNER_ACTOR, {});
+    expect(await col('did_routes').findOne({ _id: '+911140000143' })).toBeNull();
+    void wa;
+  });
+
+  it('an owner allocation refuses a disabled number and one whose operator status is not active', async () => {
+    const A = await e.app('A', ['w1'], SELF);
+    await e.did('+911140000144', { enabled: false });
+    await e.did('+911140000145');
+    await bz().didInventory.ownerUpdate('+911140000145', { providerStatus: 'disconnected' }, OWNER_ACTOR, {});
+    await expect(e.h.ctx.tenancy.allocateDid(A, { number: '+911140000144' }, OWNER_ACTOR)).rejects.toMatchObject({ status: 409 });
+    await expect(e.h.ctx.tenancy.allocateDid(A, { number: '+911140000145' }, OWNER_ACTOR)).rejects.toMatchObject({ status: 409 });
+    expect(await col('did_allocations').countDocuments({})).toBe(0);
+  });
+
+  it('a transfer is refused while an OUTBOUND call presents the number, and the maintenance flag keeps a number out of reserve/assign', async () => {
+    const A = await e.app('A', ['w1', 'w2'], SELF);
+    await e.workstation(A, 'w1');
+    await e.workstation(A, 'w2');
+    const id = await e.did('+911140000146');
+    await bz().didLifecycle.assign(e.scope(A), { didId: id, workstationId: 'w1' });
+    const sid = randomUUID();
+    await col('call_sessions').insertOne({ _id: sid, state: 'active', direction: 'outbound', from: '+911140000146', a_channel_id: `ch-${sid}`, legs: [], created_at: new Date(), version: 1, app_id: A._id, did: null, talk_seconds: null } as any);
+    expect(await code(bz().didLifecycle.transfer(e.scope(A), id, { toWorkstationId: 'w2', activeCalls: 'refuse' }))).toBe('409:did_busy');
+    const free = await e.did('+911140000147');
+    await bz().didInventory.ownerSetMaintenance('+911140000147', true, null, OWNER_ACTOR, {});
+    expect(await col('did_numbers').findOne({ _id: '+911140000147' })).toMatchObject({ owner_maintenance: true });
+    expect(await code(bz().didLifecycle.reserve(e.scope(A), { didId: free }))).toBe('409:did_not_eligible');
+    // the health tick does not lift the flag
+    await bz().didHealth.tick();
+    expect(await col('did_numbers').findOne({ _id: '+911140000147' })).toMatchObject({ owner_maintenance: true, operational_status: 'maintenance' });
+  });
+
+  it('the number being replaced does not count against max_dids while its replacement is assigned', async () => {
+    const A = await e.app('A', ['w1'], { ...SELF, maxDids: 1 });
+    await e.workstation(A, 'w1');
+    const a = await e.did('+911140000148');
+    const b = await e.did('+911140000149');
+    await bz().didLifecycle.assign(e.scope(A), { didId: a, workstationId: 'w1' });
+    expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: b, workstationId: 'w1' }))).toBe('403:entitlement_exceeded');
+    expect(await code(bz().didLifecycle.assign(e.scope(A), { didId: b, workstationId: 'w1' }, { replacing: '+911140000148' }))).toBe('ok');
   });
 });

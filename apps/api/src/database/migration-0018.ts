@@ -77,6 +77,7 @@ export const DID_NUMBERS_SCHEMA_0018: Document = {
     allocation_status: { enum: ALLOCATION_STATUSES },
     operational_status: { enum: OPERATIONAL_STATUSES },
     operational_status_at: nullable('date'),
+    owner_maintenance: bool,
     health,
     country: { bsonType: ['string', 'null'], pattern: '^[A-Z]{2}$' },
     region: { bsonType: ['string', 'null'], maxLength: 60 },
@@ -326,9 +327,9 @@ export async function up0018(db: MongoDatabase): Promise<void> {
       max_call_duration_sec: { bsonType: [...INT, 'null'], minimum: 1 },
       daily_minutes: { bsonType: [...INT, 'null'], minimum: 0 },
       monthly_minutes: { bsonType: [...INT, 'null'], minimum: 0 },
-      ai_sessions: nonNeg,
-      translation_sessions: nonNeg,
-      conference_legs: nonNeg,
+      ai_sessions: { ...nullable(INT), minimum: 0 },
+      translation_sessions: { ...nullable(INT), minimum: 0 },
+      conference_legs: { ...nullable(INT), minimum: 0 },
       ai_budget_minor: { bsonType: [...INT, 'null'], minimum: 0 },
       in_use: nonNeg,
       in_use_inbound: nonNeg,
@@ -346,7 +347,9 @@ export async function up0018(db: MongoDatabase): Promise<void> {
     required: ['_id', 'kind', 'app_id', 'tenant_id', 'session_id', 'created_at'],
     properties: {
       _id: str,
-      kind: { enum: ['call', 'ai', 'translation'] },
+      kind: { enum: ['call', 'ai', 'translation', 'conference_leg'] },
+      token: { bsonType: 'string' },
+      leg_id: { bsonType: ['string', 'null'] },
       app_id: str,
       tenant_id: str,
       did: { bsonType: ['string', 'null'], pattern: E164 },
@@ -488,6 +491,29 @@ export async function up0018(db: MongoDatabase): Promise<void> {
   const bizenlyApps = (await col('applications').find({ kind: 'bizenly' }, { projection: { _id: 1 } }).toArray()).map((a) => String(a._id));
   await backfillEntitlements(db, bizenlyApps, now);
   await backfillWorkstations(db, bizenlyApps, now);
+  await settleBackfillRace(db, now);
+}
+
+/**
+ * The migration runs while the previous release may still be serving: an allocation released meanwhile leaves a DID marked 'assigned'
+ * (backfillDids) or an open history row (backfillHistory) with no allocation behind it. Re-check at the very end and settle both.
+ */
+async function settleBackfillRace(db: MongoDatabase, now: Date): Promise<void> {
+  const allocations = db.collection('did_allocations');
+  const history = db.collection('did_assignment_history');
+  const dids = db.collection('did_numbers');
+  const stale: string[] = [];
+  for await (const d of dids.find({ allocation_status: 'assigned' }, { projection: { _id: 1 } })) {
+    if (!(await allocations.findOne({ _id: d._id }, { projection: { _id: 1 } }))) stale.push(String(d._id));
+  }
+  for (const id of stale) {
+    if (await allocations.findOne({ _id: id as never }, { projection: { _id: 1 } })) continue;
+    await dids.updateOne({ _id: id as never, allocation_status: 'assigned' }, { $set: { allocation_status: 'available', updated_at: now } });
+  }
+  for await (const h of history.find({ ended_at: null, source: 'migration' }, { projection: { _id: 1, did: 1 } })) {
+    if (await allocations.findOne({ _id: h.did as never }, { projection: { _id: 1 } })) continue;
+    await history.updateOne({ _id: h._id, ended_at: null }, { $set: { ended_at: now, ended_by: { type: 'system', id: 'migration-0018' }, end_reason: 'released' } });
+  }
 }
 
 /** D4: lifecycle fields of every DID, each set only where it is missing. */

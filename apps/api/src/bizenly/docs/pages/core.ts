@@ -1,7 +1,7 @@
 import { DEFAULT_POLICY } from '../../../apps/policy.service';
 import { TokenBucketLimiter } from '../../../apps/rate-limit';
 import { DEFAULT_GENERAL_RATE_PER_MINUTE, DEFAULT_TOKEN_RATE_PER_MINUTE } from '../../../public-api/rate-defaults';
-import { DOC_BASE_URL, PH, fence, table, type Gen } from './gen';
+import { PH, fence, table, type Gen } from './gen';
 
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
@@ -34,7 +34,7 @@ This documentation is generated from the live contract of the SIP Controller: ev
 | --- | --- |
 | API version | \`${g.version.api}\` |
 | Integration version | \`${g.version.integration}\` (send it as \`X-Bizenly-Integration-Version\`) |
-| API base URL | \`${DOC_BASE_URL}\` (use the API host the owner gave you) |
+| API base URL | \`${g.baseUrl}\` (use the API host the owner gave you) |
 | Integration routes | ${nsCount} under \`/v1/integrations/bizenly/*\`, plus the common \`/v1\` routes for calls, IVR, AI, WebRTC, devices and billing |
 
 ## Overview
@@ -124,7 +124,7 @@ TypeScript:
 ${fence('ts', `import { BetaZenClient } from './sdk/typescript/src/index.ts';
 
 const client = new BetaZenClient({
-  baseUrl: process.env.SIP_API_URL!, // ${DOC_BASE_URL}
+  baseUrl: process.env.SIP_API_URL!, // ${g.baseUrl}
   clientId: process.env.SIP_CLIENT_ID!,
   clientSecret: process.env.SIP_CLIENT_SECRET!,
 });`)}
@@ -162,6 +162,8 @@ ${g.samples('bzAssignDid', { body: { number: PH.e164, workstationId: PH.ws } })}
 ## 5. Create an agent endpoint
 
 ${g.samples('bzCreateSipEndpoint', { body: { workstationId: PH.ws, displayName: 'Agent Asha', webrtc: true } })}
+
+Creating a workstation provisions its tenant (the isolation container) only; the workstation's voiceAccountId is the first endpoint you create here (it is null until then), and services is descriptive metadata that provisions nothing. Credentials are shown only once, so they are never created inside the idempotent workstation call.
 
 The SIP password is shown once in this answer. Store it in your secret store immediately; it is never returned again and is not replayed from the idempotency cache.
 
@@ -266,7 +268,7 @@ Store these in Bizenly's own encrypted settings, never in client code and never 
 ${table(
   ['Setting', 'Value'],
   [
-    ['SIP API base URL', `The API host the owner gives you, for example \`${DOC_BASE_URL}\``],
+    ['SIP API base URL', `The API host the owner gives you, for example \`${g.baseUrl}\``],
     ['Client id', 'Issued by the owner (placeholder `<CLIENT_ID>` in this documentation).'],
     ['Client secret', 'Issued by the owner (placeholder `<CLIENT_SECRET>`); encrypt at rest.'],
     ['Webhook signing secret', 'Returned once when the webhook is created (placeholder `<WEBHOOK_SECRET>`); keep the previous one while the owner rotates.'],

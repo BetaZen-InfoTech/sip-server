@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { signWebhook } from '../../src/apps/webhook.service';
 import type { DispatchDoc } from '../../src/events/event-bus';
 import { cert, makeApp, makeEnv, startReceiver, until, type Env, type Receiver, type Received } from '../events/support';
@@ -11,6 +14,17 @@ import { cert, makeApp, makeEnv, startReceiver, until, type Env, type Receiver, 
  */
 
 const WINDOW_SEC = 300;
+
+/** Runs the SHIPPED verifier (sdk/typescript/src/webhooks.ts) in a child process (it is outside this package's TypeScript root). */
+function sdkVerify(r: Pick<Received, 'headers' | 'body'>, secrets: string[], nowMs: number): { ok: true; eventId: string } | { ok: false; reason: string } {
+  const url = pathToFileURL(join(__dirname, '../../../../sdk/typescript/src/webhooks.ts')).href;
+  const script = `import { verifyWebhook } from '${url}';
+const input = JSON.parse(process.env.IN);
+try { const e = verifyWebhook({ rawBody: input.body, headers: input.headers, secrets: input.secrets, now: () => input.now }); console.log(JSON.stringify({ ok: true, eventId: e.eventId })); }
+catch (e) { console.log(JSON.stringify({ ok: false, reason: e.reason ?? String(e) })); }`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, IN: JSON.stringify({ body: r.body, headers: r.headers, secrets, now: nowMs }) }, encoding: 'utf8' });
+  return JSON.parse(out.trim().split('\n').pop()!);
+}
 
 class ReferenceReceiver {
   private readonly seen = new Set<string>();
@@ -109,6 +123,29 @@ class ReferenceReceiver {
     expect(receiver.handle(second)).toBe('duplicate');
     // an attacker re-sending the captured first request is a duplicate too
     expect(receiver.handle(first)).toBe('duplicate');
+  });
+
+  it('the shipped SDK verifier accepts the bytes the API delivered, refuses stale and tampered ones, and a replay verifies again with the same event id', async () => {
+    const { app, secret } = await setup();
+    const e = (await publish(app._id))!;
+    env.events.worker.start();
+    await delivered(e.eventId);
+    const first = rx.received[0]!;
+    const at = Number(first.headers['x-betazen-timestamp']) * 1000;
+    const v = sdkVerify(first, [secret], at + 1000);
+    expect(v).toEqual({ ok: true, eventId: e.eventId });
+    expect(sdkVerify(first, [secret], at + 301_000)).toEqual({ ok: false, reason: 'stale_timestamp' });
+    expect(sdkVerify(first, [secret], at - 301_000)).toEqual({ ok: false, reason: 'stale_timestamp' });
+    expect(sdkVerify({ ...first, body: first.body.replace('c1', 'c2') }, [secret], at)).toEqual({ ok: false, reason: 'bad_signature' });
+    expect(sdkVerify(first, ['whsec_wrong'], at)).toEqual({ ok: false, reason: 'bad_signature' });
+    // a replay is a second valid delivery of the same event: the verifier is stateless, the receiver deduplicates on eventId
+    const d = (await dispatches().findOne({ event_id: e.eventId }))!;
+    await new Promise((r) => setTimeout(r, 1100));
+    await env.events.admin.replay(app._id, d._id, 'o', { ip: '127.0.0.1', requestId: 'r-replay-sdk' });
+    await until(() => rx.received.length >= 2);
+    const second = rx.received[1]!;
+    const again = sdkVerify(second, [secret], Number(second.headers['x-betazen-timestamp']) * 1000);
+    expect(again).toEqual({ ok: true, eventId: e.eventId });
   });
 
   it('an owner replay is audited, and an old capture never becomes valid again because of it', async () => {

@@ -88,4 +88,17 @@ describe('Bizenly docs portal (HTTP)', () => {
     await h.v1().get('/docs/bizenly').set('Authorization', `Basic ${Buffer.from('bizenly-docs:').toString('base64')}`).expect(401);
     await h.v1().get('/docs/bizenly').expect(401);
   });
+
+  it('groups the IPv6 sources of one /64 for the failure lockout and accepts the right password from another network', async () => {
+    const app = await h.ctx.apps.create({ name: 'Bz docs 3', kind: 'bizenly', mapping: { bizenlyApplicationId: 'bz-docs3', agencies: [{ agencyId: 'ag-A', workstationIds: ['wsA1'] }] }, scopes: ['integration:read'] }, 'owner-1');
+    const password = 'Docs-Pass-For-Test-2';
+    await setBasic(app._id, hashDocsPassword(password));
+    const basic = (u: string, p: string) => `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
+    // trust proxy is loopback, so X-Forwarded-For is the client address; every wrong try comes from a NEW address of the same /64
+    for (let i = 0; i < 10; i++) await h.v1().get('/docs/bizenly').set('X-Forwarded-For', `2001:db8:1:2::${i + 1}`).set('Authorization', basic('bizenly-docs', `bad${i}`)).expect(401);
+    await h.v1().get('/docs/bizenly').set('X-Forwarded-For', '2001:db8:1:2::ffff').set('Authorization', basic('bizenly-docs', password)).expect(429);
+    // another network is unaffected; the same valid header is then accepted from a second address (cached verification)
+    await h.v1().get('/docs/bizenly').set('X-Forwarded-For', '2001:db8:9:9::1').set('Authorization', basic('bizenly-docs', password)).expect(200);
+    await h.v1().get('/docs/bizenly').set('X-Forwarded-For', '2001:db8:9:9::2').set('Authorization', basic('bizenly-docs', password)).expect(200);
+  });
 });

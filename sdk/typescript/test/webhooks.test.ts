@@ -49,3 +49,27 @@ test('rejects tampering, wrong secrets, stale and malformed timestamps, missing 
   assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: base, secrets: [v.secret, ''], now })), 'no_secret');
   assert.equal(reason(() => verifyWebhook({ rawBody: v.body, headers: { ...base, 'x-betazen-signature': signWebhook('', Number(base['x-betazen-timestamp']), v.body) }, secrets: [''], now })), 'no_secret');
 });
+
+test('a replayed delivery verifies again with the same eventId: the verifier is stateless, so a receiver deduplicates on eventId', () => {
+  const v = vectors[0]!;
+  const headers = { 'x-betazen-signature': v.signature, 'x-betazen-timestamp': String(v.timestamp) };
+  const now = () => v.timestamp * 1000 + 1000;
+  const seen = new Set<string>();
+  const receive = (): 'processed' | 'duplicate' => {
+    const e = verifyWebhook({ rawBody: v.body, headers, secrets: [v.secret], now });
+    if (seen.has(e.eventId)) return 'duplicate';
+    seen.add(e.eventId);
+    return 'processed';
+  };
+  assert.equal(receive(), 'processed');
+  assert.equal(receive(), 'duplicate');
+});
+
+test('a captured request is refused after the window in both directions, also with the previous signature header', () => {
+  const [a, b] = vectors as [(typeof vectors)[0], (typeof vectors)[0]];
+  const headers = { 'x-betazen-signature': signWebhook(b.secret, a.timestamp, a.body), 'x-betazen-signature-previous': a.signature, 'x-betazen-timestamp': String(a.timestamp) };
+  const at = a.timestamp * 1000;
+  for (const now of [at + 301_000, at - 301_000]) {
+    assert.throws(() => verifyWebhook({ rawBody: a.body, headers, secrets: [a.secret], now: () => now }), (e: unknown) => (e as WebhookVerificationError).reason === 'stale_timestamp');
+  }
+});

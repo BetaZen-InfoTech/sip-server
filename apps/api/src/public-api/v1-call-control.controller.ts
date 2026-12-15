@@ -26,6 +26,7 @@ function serviceOf(ctx: AppContext): CallControlService {
       tenancy: () => ctx.tenancy,
       cdr: () => ctx.cdr,
       ai: () => ctx.ai,
+      capacityGate: () => ctx.bz.capacityGate,
       application: async (id) => {
         try {
           return await ctx.apps.get(id);

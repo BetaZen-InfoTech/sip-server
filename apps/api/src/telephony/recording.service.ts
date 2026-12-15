@@ -43,6 +43,8 @@ export interface RecordingServiceOptions {
   statfs?: (path: string) => Promise<{ bavail: number | bigint; bsize: number | bigint; blocks: number | bigint }>;
   tokenTtlMs?: number;
   maxConcurrentDownloads?: number;
+  /** Total time an application's audio stream may hold its slot (default 30 minutes). */
+  appStreamMaxMs?: number;
   /** ADR-123. Absent: recordings stay as Asterisk wrote them. */
   encryption?: RecordingEncryptionOptions;
 }
@@ -115,6 +117,7 @@ export class RecordingService {
       statfs: opts.statfs ?? ((p) => statfs(p, { bigint: false })),
       tokenTtlMs: opts.tokenTtlMs ?? PLAYBACK_TTL_MS,
       maxConcurrentDownloads: opts.maxConcurrentDownloads ?? 2,
+      appStreamMaxMs: opts.appStreamMaxMs ?? 30 * 60_000,
     };
     this.encryption = opts.encryption ? new RecordingEncryptionService(store, audit, now, getAri, { statfs: this.opts.statfs, ...opts.encryption }) : null;
   }
@@ -437,6 +440,11 @@ export class RecordingService {
   private async control(sessionId: string, action: 'pause' | 'resume' | 'stop', actorId: string, meta: RequestMeta, actorType: 'owner' | 'application' = 'owner'): Promise<RecordingDoc> {
     const rec = await this.activeFor(sessionId);
     if (!rec) throw new CallError('call_state_changed', 'this call is not being recorded');
+    // A recording the owner's policy made mandatory is not the application's to pause or stop.
+    if (actorType === 'application' && (action === 'pause' || action === 'stop') && (rec.started_by === 'policy' || (await this.rawPolicy()).mode === 'always')) {
+      await this.audit.append({ actorType, actorId, action: `recording.${action}`, targetType: 'recording', targetId: rec._id, result: 'denied', ip: meta.ip, requestId: meta.requestId, details: { sessionId, reason: 'mandatory_by_policy' } });
+      throw new CallError('conflict', 'this recording is required by the owner recording policy and cannot be paused or stopped by an application');
+    }
     if (action === 'pause' && rec.state === 'paused') {
       await this.controlTracks(sessionId, action);
       return rec;
@@ -731,11 +739,17 @@ export class RecordingService {
     }
     const rec = await this.get(recordingId);
     if (rec.state !== 'completed') throw new CallError('not_found', 'recording not found');
-    const full = () => (this.downloads.get(adminSessionId) ?? 0) >= this.opts.maxConcurrentDownloads;
+    // Owner: one counter per admin session. Application: one counter per token (a leaked URL only blocks itself) and a larger
+    // cap per workstation grant key, so one slow reader cannot starve every agent of the workstation.
+    const slots: Array<[string, number]> =
+      actorType === 'application'
+        ? [[`tok:${createHash('sha256').update(token).digest('hex').slice(0, 24)}`, this.opts.maxConcurrentDownloads], [adminSessionId, this.opts.maxConcurrentDownloads * 8]]
+        : [[adminSessionId, this.opts.maxConcurrentDownloads]];
+    const full = () => slots.some(([k, cap]) => (this.downloads.get(k) ?? 0) >= cap);
     // Seeking opens the next range while the browser is still closing the previous one.
     for (let i = 0; range && full() && i < 20; i++) await new Promise((r) => setTimeout(r, 50));
     if (full()) throw new CallError('conflict', 'too many recordings are being played at once');
-    this.downloads.set(adminSessionId, (this.downloads.get(adminSessionId) ?? 0) + 1);
+    for (const [k] of slots) this.downloads.set(k, (this.downloads.get(k) ?? 0) + 1);
     let res: Response;
     let audio: StoredAudio | null = null;
     try {
@@ -746,7 +760,7 @@ export class RecordingService {
       res = new Response(Readable.toWeb(Readable.from(audio.body, { objectMode: false })) as never, { status: audio.range ? 206 : 200, headers });
     } catch (err) {
       if (!(err instanceof RangeNotSatisfiable)) {
-        this.releaseSlot(adminSessionId);
+        for (const [k] of slots) this.releaseSlot(k);
         throw err;
       }
       res = new Response(null, { status: 416, headers: { 'accept-ranges': 'bytes', 'content-range': `bytes */${err.size}` } });
@@ -768,17 +782,21 @@ export class RecordingService {
       });
     }
     let released = false;
-    return {
-      res,
-      rec,
-      release: () => {
-        if (!released) {
-          released = true;
-          this.releaseSlot(adminSessionId);
-          void audio?.close().catch(() => undefined);
-        }
-      },
+    let cap: NodeJS.Timeout | null = null;
+    const release = () => {
+      if (!released) {
+        released = true;
+        if (cap) clearTimeout(cap);
+        for (const [k] of slots) this.releaseSlot(k);
+        void audio?.close().catch(() => undefined);
+      }
     };
+    // An application stream has a total time limit: a reader that never finishes cannot hold its slot forever.
+    if (actorType === 'application') {
+      cap = setTimeout(release, this.opts.appStreamMaxMs);
+      cap.unref?.();
+    }
+    return { res, rec, release };
   }
 
   private releaseSlot(adminSessionId: string): void {

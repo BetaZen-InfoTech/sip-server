@@ -164,6 +164,8 @@ export interface WorkstationService {
   reactivate(scope: BzScope, workstationId: string, input: ReactivateWorkstationInput): Promise<BzWorkstationView>;
   archive(scope: BzScope, workstationId: string, input: ArchiveWorkstationInput): Promise<BzWorkstationView>;
   decommission(scope: BzScope, workstationId: string, input: DecommissionWorkstationInput): Promise<OperationAccepted>;
+  /** Owner enabled/disabled a Bizenly tenant: moves the workstation row with it (suspend/reactivate), so the reconciler and the DID gate never undo the owner's choice. */
+  syncOwnerTenantStatus(appId: string, tenantId: string, status: 'active' | 'disabled', actor: Actor, meta: RequestMeta): Promise<void>;
   /** Resumes interrupted decommission operations (sweeper). */
   tick(): Promise<void>;
   listAgencies(scope: BzScope, query: ListAgenciesQuery): Promise<Page<BzAgencyView>>;
@@ -271,7 +273,8 @@ export interface DidUsageView {
 export interface DidLifecycleService {
   reserve(scope: BzScope, input: ReserveDidInput): Promise<BzDidReservationView>;
   cancelReservation(scope: BzScope, reservationId: string): Promise<BzDidReservationView>;
-  assign(scope: BzScope, input: AssignDidInput): Promise<BzDidResultView>;
+  /** `replacing`: the number this assignment replaces (D10); it does not count against max_dids while the replacement is taken. */
+  assign(scope: BzScope, input: AssignDidInput, opts?: { replacing?: string }): Promise<BzDidResultView>;
   bulkAssign(scope: BzScope, input: BulkAssignDidsInput): Promise<BzBulkAssignResultView>;
   transfer(scope: BzScope, didId: string, input: TransferDidInput): Promise<BzDidResultView>;
   /**
@@ -387,16 +390,23 @@ export interface AdmitInput {
   direction: CallDirection;
 }
 export type AdmitResult =
-  | { ok: true; reserved: boolean }
-  | { ok: false; limit: 'workstation_channels' | 'did_concurrency' | 'direction' | 'cps' | 'minutes' | 'ai_sessions' | 'translation_sessions'; reason: string };
+  | { ok: true; reserved: boolean; /** admitAi: identifies this admission for releaseAi (capacity-runtime fix). */ token?: string }
+  | { ok: false; limit: 'workstation_channels' | 'did_concurrency' | 'direction' | 'cps' | 'minutes' | 'ai_sessions' | 'translation_sessions' | 'conference_legs'; reason: string };
 
 export interface CapacityGate {
   /** Atomic admission of a new call session (no allocation row = not limited, `reserved: false`). */
   admit(input: AdmitInput): Promise<AdmitResult>;
   /** Session ended: deletes the reservation and decrements (idempotent). */
   release(sessionId: string): Promise<void>;
-  admitAi(input: { id: string; kind: Exclude<ChannelReservationKind, 'call'>; appId: string | null; tenantId: string | null }): Promise<AdmitResult>;
-  releaseAi(id: string, kind: Exclude<ChannelReservationKind, 'call'>): Promise<void>;
+  admitAi(input: { id: string; kind: 'ai' | 'translation'; appId: string | null; tenantId: string | null }): Promise<AdmitResult>;
+  /** With `token`: only while that admission still holds the slot (a newer admission of the same call keeps it). */
+  releaseAi(id: string, kind: 'ai' | 'translation', token?: string): Promise<void>;
+  /** One conference leg of a call, admitted before it is rung (no allocation row = not limited). The result `token` identifies the slot. */
+  admitConference(input: { sessionId: string; appId: string | null; tenantId: string | null }): Promise<AdmitResult>;
+  /** The call leg that now holds the slot: the reconciler frees the slot once that leg is gone. */
+  attachConferenceLeg(sessionId: string, token: string, legId: string): Promise<void>;
+  releaseConferenceLeg(sessionId: string, token: string): Promise<void>;
+  releaseConferenceLegOf(sessionId: string, legId: string): Promise<void>;
   /** Reconciler (30 s): stale reservations, counter drift, max call duration. */
   tick(): Promise<void>;
 }
@@ -478,9 +488,10 @@ export interface BizenlyDocsService {
   /** Rendered HTML of a page for the public portal (strict CSP; `nonce` for the inline script). */
   renderPage(name: string, nonce: string): string | null;
   searchIndex(): DocsSearchEntry[];
-  packageFiles(): DocsPackageFile[];
-  zip(): Buffer;
-  prompt(): string;
+  /** `baseUrl`: public API origin (https://host) shown in samples and files; default is the documented host. */
+  packageFiles(baseUrl?: string): DocsPackageFile[];
+  zip(baseUrl?: string): Buffer;
+  prompt(baseUrl?: string): string;
 }
 
 /**

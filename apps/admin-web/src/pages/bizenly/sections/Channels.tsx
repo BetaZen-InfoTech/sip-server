@@ -49,9 +49,9 @@ function Editor({
     maxCallDurationSec: a?.maxCallDurationSec?.toString() ?? '',
     dailyMinutes: a?.dailyMinutes?.toString() ?? '',
     monthlyMinutes: a?.monthlyMinutes?.toString() ?? '',
-    aiSessions: String(a?.aiSessions ?? 0),
-    translationSessions: String(a?.translationSessions ?? 0),
-    conferenceLegs: String(a?.conferenceLegs ?? 0),
+    aiSessions: a && a.aiSessions !== null ? String(a.aiSessions) : '',
+    translationSessions: a && a.translationSessions !== null ? String(a.translationSessions) : '',
+    conferenceLegs: a && a.conferenceLegs !== null ? String(a.conferenceLegs) : '',
     aiBudgetMinor: a?.aiBudgetMinor?.toString() ?? '',
   });
   const [touched, setTouched] = useState(false);
@@ -65,9 +65,9 @@ function Editor({
   const dur = optInt(f.maxCallDurationSec, 30, 86400, 'Maximum call duration');
   const daily = optInt(f.dailyMinutes, 0, 10_000_000, 'Daily minutes');
   const monthly = optInt(f.monthlyMinutes, 0, 100_000_000, 'Monthly minutes');
-  const ai = reqInt(f.aiSessions, 'AI sessions');
-  const tr = reqInt(f.translationSessions, 'Translation sessions');
-  const conf = reqInt(f.conferenceLegs, 'Conference legs');
+  const ai = optInt(f.aiSessions, 0, 1000, 'AI sessions');
+  const tr = optInt(f.translationSessions, 0, 1000, 'Translation sessions');
+  const conf = optInt(f.conferenceLegs, 0, 1000, 'Conference legs');
   const budget = optInt(f.aiBudgetMinor, 0, 1_000_000_000, 'AI budget');
 
   const othersDedicated = ov.allocations.filter((x) => x.workstationId !== workstationId && x.mode === 'dedicated').reduce((s, x) => s + x.channels, 0);
@@ -90,6 +90,7 @@ function Editor({
       maxCallDurationSec: dur.v,
       dailyMinutes: daily.v,
       monthlyMinutes: monthly.v,
+      // blank = null = no limit of the workstation's own (sent explicitly, so clearing a field on an edit removes the limit)
       aiSessions: ai.v,
       translationSessions: tr.v,
       conferenceLegs: conf.v,
@@ -149,13 +150,13 @@ function Editor({
         <Field label="Monthly minutes">
           <input className="input" inputMode="numeric" value={f.monthlyMinutes} onChange={set('monthlyMinutes')} />
         </Field>
-        <Field label="AI sessions">
+        <Field label="AI sessions" hint="Allowed at the same time. Blank: no limit of the workstation's own. 0: none.">
           <input className="input" inputMode="numeric" value={f.aiSessions} onChange={set('aiSessions')} />
         </Field>
-        <Field label="Translation sessions">
+        <Field label="Translation sessions" hint="Allowed at the same time. Blank: no limit of the workstation's own. 0: none.">
           <input className="input" inputMode="numeric" value={f.translationSessions} onChange={set('translationSessions')} />
         </Field>
-        <Field label="Conference legs">
+        <Field label="Conference legs" hint="Allowed at the same time. Blank: no limit of the workstation's own. 0: none.">
           <input className="input" inputMode="numeric" value={f.conferenceLegs} onChange={set('conferenceLegs')} />
         </Field>
         <Field label="AI budget (minor units)" hint="For example paise or cents.">
@@ -236,7 +237,7 @@ export default function Channels({ appId }: SectionProps) {
         );
       },
     },
-    { id: 'ai', header: 'AI / translation / conf.', hideBelow: 'md', cell: (a) => `${a.aiInUse}/${a.aiSessions} · ${a.translationInUse}/${a.translationSessions} · ${a.conferenceLegs}` },
+    { id: 'ai', header: 'AI / translation / conf.', hideBelow: 'md', cell: (a) => `${a.aiInUse}/${a.aiSessions ?? 'no limit'} · ${a.translationInUse}/${a.translationSessions ?? 'no limit'} · ${a.conferenceLegs ?? 'no limit'}` },
     { id: 'updated', header: 'Updated', hideBelow: 'md', cell: (a) => <span className="text-xs">{formatTime(a.updatedAt)}</span> },
     {
       id: 'actions',
