@@ -15,6 +15,7 @@ import type { MetaSipProfile, MetaTrunkSubdoc } from './meta-sip'; // Phase 11
 import type { HandoffDoc } from '../network/hardware/handoff-model'; // WP2
 import { prefillFromHandoff, TrunkFromHandoffInput } from './trunk-from-handoff';
 import { csvCell, DidImportInput, normaliseNumber, rowsFromCsv, validLabel, type ImportRowInput } from './did-import';
+import { newDidLifecycleFields } from '../bizenly/did-defaults';
 
 export type SipErrorCode = 'not_found' | 'conflict' | 'in_use' | 'invalid' | 'secret_missing' | 'too_many_networks';
 
@@ -677,7 +678,7 @@ export class SipService {
     const input = DidInput.parse(raw);
     await this.checkDidRefs(input);
     const now = this.now();
-    const doc: DidDoc = { _id: input.number, trunk_id: input.trunkId, route_endpoint_id: input.routeEndpointId, label: input.label, enabled: input.enabled, created_at: now, updated_at: now };
+    const doc: DidDoc = { _id: input.number, trunk_id: input.trunkId, route_endpoint_id: input.routeEndpointId, label: input.label, enabled: input.enabled, created_at: now, updated_at: now, ...newDidLifecycleFields(now, input.enabled) } as DidDoc; // 0.9.0: D4 lifecycle defaults
     try {
       await this.dids().insertOne(doc);
     } catch (err) {
@@ -700,7 +701,7 @@ export class SipService {
       if (users) throw new SipError('in_use', `${users} endpoint(s) use this DID as caller ID; change them first`);
     }
     const set = { trunk_id: input.trunkId, route_endpoint_id: input.routeEndpointId, label: input.label, enabled: input.enabled, updated_at: this.now() };
-    await this.dids().updateOne({ _id: number }, { $set: set });
+    await this.dids().updateOne({ _id: number }, { $set: set, $inc: { version: 1 } }); // 0.9.0: DID version (optimistic concurrency of the integration)
     await this.log(actorId, meta, { action: 'sip.did.updated', targetType: 'did_number', targetId: number, details: { changed: changedKeys(cur, set) } });
     return { did: didView({ ...cur, ...set }) };
   }
@@ -773,7 +774,7 @@ export class SipService {
       }
       if (await this.didAllocations().findOne({ _id: n })) { results.push({ ...base, status: 'conflict', message: 'allocated to an application' }); continue; }
       results.push({ ...base, status: 'create', message: null });
-      toCreate.push({ _id: n, trunk_id: trunk._id, route_endpoint_id: ep?._id ?? null, label, enabled: true, created_at: now, updated_at: now });
+      toCreate.push({ _id: n, trunk_id: trunk._id, route_endpoint_id: ep?._id ?? null, label, enabled: true, created_at: now, updated_at: now, ...newDidLifecycleFields(now, true) } as DidDoc);
     }
     const counts = { total: rows.length, create: 0, exists_same_trunk: 0, conflict: 0, duplicate_in_file: 0, invalid: 0 } as Record<string, number>;
     for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1;

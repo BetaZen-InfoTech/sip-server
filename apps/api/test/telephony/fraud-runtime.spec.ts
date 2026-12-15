@@ -3,8 +3,11 @@ import { makeHarness, until, OWNER, type Harness } from '../support/call-harness
 /** The call runtime with the real FraudGuardService attached (app-context wires it). A simulated carrier: the ARI stub. */
 describe('call runtime with SIP fraud protection', () => {
   let h: Harness;
+  // The clock follows real time unless a test freezes it: "inside one second" must not depend on how loaded the machine is.
+  const clock: { frozenAt: number | null } = { frozenAt: null };
   beforeEach(async () => {
-    h = await makeHarness();
+    clock.frozenAt = null;
+    h = await makeHarness({ appOpts: { now: () => new Date(clock.frozenAt ?? Date.now()) } });
     // alice may dial +91 and a blocked range, so only the fraud policy can refuse it
     await h.ctx.sip.updateEndpoint(h.ids.alice, { allowedPrefixes: ['+91', '+979', '+44'] }, OWNER);
   });
@@ -31,6 +34,7 @@ describe('call runtime with SIP fraud protection', () => {
   });
 
   it('the second call of an endpoint inside one second is refused (default 1 call per second)', async () => {
+    clock.frozenAt = Date.now(); // both calls happen in the same instant
     const first = await out('+919876543210');
     expect((await h.session(first.sid))!.state).not.toBe('failed');
     const second = await out('+919876543211');

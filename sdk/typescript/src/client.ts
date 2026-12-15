@@ -40,6 +40,7 @@ import type {
   VoiceAccount,
   VoiceAccountCreated,
 } from './types.gen.ts';
+import { AiApi, BillingApi, BizenlyApi, CallControlApi, IvrApi, MetaApi, RecordingsApi, DidRoutesApi } from './bizenly.ts';
 
 export interface ClientOptions {
   /** API base URL, e.g. https://sip-api.example.com (no trailing path). */
@@ -56,12 +57,17 @@ export interface ClientOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Replace the clock (tests). */
   now?: () => number;
+  /** Sent as X-Bizenly-Integration-Version on every request (pins the /v1/integrations/bizenly contract). Default: the version of this SDK. */
+  integrationVersion?: string;
 }
 
 export interface RequestOptions {
   /** Used for the Idempotency-Key header of a POST; generated when omitted. */
   idempotencyKey?: string;
 }
+
+/** The Bizenly integration contract version this SDK was written against. */
+export const BIZENLY_INTEGRATION_VERSION = '2026-12-01';
 
 /** Any non-2xx answer from the API. */
 export class BetaZenApiError extends Error {
@@ -103,6 +109,7 @@ export class BetaZenClient {
   readonly #maxRetries: number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #now: () => number;
+  readonly #integrationVersion: string;
   #token: { value: string; expiresAt: number } | null = null;
   #tokenInFlight: Promise<string> | null = null;
 
@@ -115,6 +122,7 @@ export class BetaZenClient {
     this.#maxRetries = o.maxRetries ?? 2;
     this.#sleep = o.sleep ?? defaultSleep;
     this.#now = o.now ?? Date.now;
+    this.#integrationVersion = o.integrationVersion ?? BIZENLY_INTEGRATION_VERSION;
   }
 
   // ------------------------------------------------------------------ token
@@ -142,14 +150,14 @@ export class BetaZenClient {
 
   // ------------------------------------------------------------------ transport
 
-  async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, o: { query?: object; body?: unknown; idempotencyKey?: string } = {}): Promise<T> {
+  async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, o: { query?: object; body?: unknown; idempotencyKey?: string; noIdempotency?: boolean } = {}): Promise<T> {
     const url = `${this.#baseUrl}/v1/${path}${queryString(o.query)}`;
     // One key per logical request: retries reuse it, so a retried POST never acts twice.
-    const key = method === 'POST' ? (o.idempotencyKey ?? crypto.randomUUID()) : undefined;
+    const key = method === 'POST' && !o.noIdempotency ? (o.idempotencyKey ?? crypto.randomUUID()) : undefined;
     let tokenRetried = false;
     for (let attempt = 0; ; attempt++) {
       const token = await this.getAccessToken();
-      const headers: Record<string, string> = { authorization: `Bearer ${token}`, accept: 'application/json' };
+      const headers: Record<string, string> = { authorization: `Bearer ${token}`, accept: 'application/json', 'x-bizenly-integration-version': this.#integrationVersion };
       if (o.body !== undefined) headers['content-type'] = 'application/json';
       if (key) headers['idempotency-key'] = key;
       const res = await this.#fetch(url, { method, headers, ...(o.body !== undefined ? { body: JSON.stringify(o.body) } : {}) });
@@ -237,4 +245,17 @@ export class BetaZenClient {
   readonly webhooks = {
     list: (): Promise<ListWebhooksResponse> => this.request('GET', 'webhooks'),
   };
+
+  // ------------------------------------------------------------------ 0.9.0 wrappers (hand-written, see bizenly.ts)
+
+  /** `/v1/integrations/bizenly/*`: workstations, DIDs, channels, SIP endpoints, WhatsApp SIP, webhooks, sync, operations. */
+  readonly bizenly = new BizenlyApi(this);
+  /** Hold, mute, transfer, park, merge, conference, DTMF, participants, call data and live recording control. */
+  readonly callControl = new CallControlApi(this);
+  readonly recordings = new RecordingsApi(this);
+  readonly ivr = new IvrApi(this);
+  readonly ai = new AiApi(this);
+  readonly billing = new BillingApi(this);
+  readonly meta = new MetaApi(this);
+  readonly didRoutes = new DidRoutesApi(this);
 }

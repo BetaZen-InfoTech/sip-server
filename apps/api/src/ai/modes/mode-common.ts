@@ -27,6 +27,42 @@ export interface TrackRecorder {
   stopTracks(sessionId: string): Promise<void>;
 }
 
+/** 0.9.0 (design D7): workstation AI / translation session limits (the Bizenly capacity gate). */
+export interface AiCapacityGate {
+  admitAi(input: { id: string; kind: 'ai' | 'translation'; appId: string | null; tenantId: string | null }): Promise<{ ok: true } | { ok: false; limit: string; reason: string }>;
+  releaseAi(id: string, kind: 'ai' | 'translation'): Promise<void>;
+}
+
+/**
+ * D7: takes the workstation's AI / translation session slot (keyed by the call session) after the in-process reservation
+ * `res`. Refused: `res` is released and ai_capacity (429) thrown. The returned reservation gives both back. Without a
+ * gate, or for a call without an application tenant, `res` is returned unchanged; a gate failure never blocks a session.
+ */
+export async function admitWorkstationSession(d: ModeDeps, kind: 'ai' | 'translation', info: { sessionId: string; appId: string | null; tenantId: string | null }, res: { release(): void }): Promise<{ release(): void }> {
+  const gate = d.capacityGate;
+  if (!gate || !info.appId || !info.tenantId) return res;
+  let r: Awaited<ReturnType<AiCapacityGate['admitAi']>>;
+  try {
+    r = await gate.admitAi({ id: info.sessionId, kind, appId: info.appId, tenantId: info.tenantId });
+  } catch (e) {
+    d.log('warn', `workstation session admission failed, session admitted: ${String(e).slice(0, 120)}`);
+    return res;
+  }
+  if (!r.ok) {
+    res.release();
+    throw new AiError('ai_capacity', r.reason);
+  }
+  let released = false;
+  return {
+    release: () => {
+      res.release();
+      if (released) return;
+      released = true;
+      void gate.releaseAi(info.sessionId, kind).catch((e) => d.log('warn', `workstation session release failed: ${String(e).slice(0, 120)}`));
+    },
+  };
+}
+
 export interface ModeDeps {
   store: Store;
   audit: AuditLog;
@@ -46,6 +82,8 @@ export interface ModeDeps {
   recordings?: TrackRecorder;
   testing?: { origins?: Partial<Record<string, string>>; ca?: string };
   log: (level: 'warn' | 'error', msg: string) => void;
+  /** 0.9.0 (D7): workstation AI / translation session limits. Absent: no change. Set once by AiModuleImpl.setCapacityGate. */
+  capacityGate?: AiCapacityGate;
 }
 
 /** Persists transcript segments in order without blocking the audio path. */

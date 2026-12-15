@@ -73,3 +73,14 @@ The step-by-step setup is [runbook: WAapi](runbooks/waapi.md). The connection ch
 | WhatsApp calling on a real official number | **BLOCKED** (no Meta account or WAapi credentials available) |
 | Meta webhook relay, connection lifecycle follow-ups (apply pending, binding of events) | IMPLEMENTED, targeted specs passed in the Phase 11 reports (`test/meta`, `test/apps/binding.spec.ts`) |
 | WAapi's own backend | No credentials or endpoints exist; nothing was run against a real WAapi |
+
+## Release 0.9.0: messaging stays separate from SIP calling
+
+The Bizenly upgrade changes nothing for WAapi. Two rules apply to both Bizenly and WAapi, and the integration enforces them by design:
+
+1. **WhatsApp messaging is not part of this server.** Messages, templates, chatbots and automation use WAapi's or Bizenly's own messaging providers and credentials. This server neither sends nor receives WhatsApp messages and stores no messaging API credential. SIP credentials (SIP username and password, the Meta SIP password in the vault) are not messaging credentials and must never be used as such.
+2. **Only the official Meta path can carry a call.** The QR-linked WhatsApp session of a messaging connection cannot place or receive calls here. The facade `/v1/integrations/bizenly/whatsapp-sip/*` and the Meta routes of this document apply only to official WhatsApp Business Calling.
+
+For post-call messaging, missed-call follow-up and approved automation the server only provides **hooks**: signed events (`call.missed`, `call.completed`, `call.rejected`, `summary.ready`, `transcript.ready`, `callback.requested`, `voicemail.ready`, and for WhatsApp calls the `whatsapp.sip.*` events) and the call data routes. The application decides whether and what to send through its own messaging provider.
+
+The new namespace `/v1/integrations/bizenly/*` is for applications of kind `bizenly` only; WAapi applications keep the routes listed above (`422 app_not_eligible` otherwise). A WAapi application that needs workstation-level resource management has no equivalent namespace in 0.9.0. Status of the 0.9.0 additions for WAapi: none; nothing was run against a real WAapi installation.

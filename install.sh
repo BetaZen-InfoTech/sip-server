@@ -2086,6 +2086,21 @@ location = /v1/auth/token {
     proxy_set_header Connection "";
     proxy_read_timeout 30s;
 }
+# Bizenly integration documentation portal (0.9.0). The application sends its own Content-Security-Policy with a
+# per-response nonce, so betazen-headers.conf (a second, stricter CSP) is deliberately NOT included here; only HSTS is.
+# Optional HTTP Basic protection is enforced by the application (owner setting docs_access).
+location ^~ /docs/bizenly {
+    limit_req zone=betazen_api burst=20 nodelay;
+    include snippets/betazen-hsts.conf;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+}
 EOF
   # SIP over secure WebSocket for WebRTC clients -> Asterisk (loopback). Only this exact path; /ari is never proxied.
   write_managed /etc/nginx/snippets/betazen-rtc-ws.conf root:root 0644 <<'EOF'

@@ -192,6 +192,7 @@ export const BINDING_RULES: Record<string, BindingRule> = {
   bzAllocateChannels: unboundOnly,
   bzReleaseChannels: unboundOnly,
   bzChannelsUsage: { unbound: 'allow', handlerFilter: true }, // per-workstation rows filtered by the binding scope
+  bzGetUsageReport: { unbound: 'allow', handlerFilter: true }, // Resources.usageReport: tenantFilter(scope) + workstationInScope on a named workstation
   bzCreateSipEndpoint: mgmt({ unbound: 'allow', handlerFilter: true }), // body workstationId -> BizenlyAccess.workstation
   bzListSipEndpoints: { unbound: 'allow', handlerFilter: true },
   bzRotateSipEndpoint: mgmt({ unbound: 'allow', params: { id: 'voice_account' } }),

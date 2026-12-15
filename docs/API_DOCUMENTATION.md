@@ -507,3 +507,95 @@ Errors use the usual envelope. Network error codes include `cidr_overlap` (409),
 | `GET /ivr/callbacks` | call-back requests of the IVR call-back node (503 when the service is not wired) |
 
 Headers (API-03): `Idempotency-Key` on job-starting mutations (a repeat returns the first response with `Idempotent-Replayed: true`; the same key with another request gives 422 `idempotency_key_reused`; if the first request started a job and then failed, for example because its audit entry could not be written, it answers 500, and a repeat starts nothing and returns `{ job, jobId, warning: { code: "request_incomplete" } }`); `If-Match` with the `ETag` of `GET /config/sets/asterisk.generated` on its apply (a stale value gives 412 `precondition_failed`).
+
+## Release 0.9.0: the Bizenly namespace, call control and recordings
+
+Everything in this section is **additive**: no existing route, response shape, scope, error code, token format or webhook field name changed. The OpenAPI document (`GET /v1/openapi.json`) and the SDKs describe all of it; the Bizenly documentation portal (`/docs/bizenly`) renders the same registry for Bizenly. The guide for the integration is [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md).
+
+### Bizenly integration namespace (`/v1/integrations/bizenly`, tag "Bizenly integration")
+
+56 routes, only for applications of kind `bizenly` (`422 app_not_eligible` otherwise). The complete table with scopes is in [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section 21. Groups: capabilities, health, resources, entitlements and agencies (read); workstations (create, list, get, update, suspend, reactivate, archive, decommission, resources, usage, DIDs, channels); DIDs (list, available, invalid, get, history, replacement candidates, reserve, cancel a reservation, assign, bulk assign, release, transfer, replace, verify); channels (allocate, release, usage) and the usage report; SIP endpoints (create, list, rotate, revoke); WhatsApp SIP (provision, list, verify, disconnect); webhooks (create, list, test, deliveries, redeliver, disable); sync (snapshot, changes, status, resync); operations (list, get).
+
+Conventions of this namespace:
+
+- **Path ids.** The workstation `:id` is Bizenly's external `workstationId` (a string); every other `:id` is a uuid. A DID is addressed by its `did_id`, never by its number.
+- **Version header.** Optional `X-Bizenly-Integration-Version`. The only supported value is `2026-12-01` (`INTEGRATION_VERSION`); an unknown value answers `400 integration_version_unsupported`. `GET capabilities` returns `apiVersion` (the package version), `integrationVersion` and the supported list.
+- **Optimistic concurrency.** Mutable resources carry `version`; `PATCH` takes `expectedVersion` (`409 version_conflict` with `currentVersion`). Controller-owned fields in a `PATCH` answer `422 field_not_writable`.
+- **Asynchronous operations.** Release, replace, decommission and resync answer `202` with `{ operation }`. Poll `GET operations/:id` (another application's id is `404 operation_not_found`). Do not treat the work as done until `state` is `succeeded`.
+- **Idempotency.** Every write has `Idempotency-Key` support except webhook creation (the signing secret is returned once and never replayed). A replay of a SIP endpoint create or rotate returns `sip.password: null`.
+- **Binding.** Reads accept workstation-bound tokens (filtered to their tenants, `403 binding_mismatch` outside); management writes need an unbound token (`403 binding_not_allowed` for a bound one), except SIP endpoint create, rotate and revoke and the WhatsApp provision, verify and disconnect routes.
+- **Isolation.** A DID or workstation of another application is `404`, never `403`.
+- **Paging.** Lists answer `{ items, nextCursor }` (keyset cursor); the owner panel's DID lists use offset cursors with a total.
+
+Examples:
+
+```js
+// assign a DID (after listing GET dids/available)
+await fetch(`${BASE}/v1/integrations/bizenly/dids/assign`, { method: 'POST',
+  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+  body: JSON.stringify({ didId, workstationId: 'ws_001' }) });
+
+// release it: 202 { operation }, then poll
+const { operation } = await (await fetch(`${BASE}/v1/integrations/bizenly/dids/${didId}/release`, { method: 'POST',
+  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key2 },
+  body: JSON.stringify({ activeCalls: 'wait' }) })).json();
+```
+
+### Call control (common `/v1`, scope `calls:control`, wave 0 of 0.9.0)
+
+All are `POST`, idempotent and validate the call state, ownership and capability; a call whose state changed answers `409 call_state_changed`; an unsupported operation answers `422 capability_not_supported`; AI, IVR and translation calls answer `409 mode_conflict` for human-only operations. Events follow the existing call events (`call.held`, `call.resumed`, `call.transferred`, `call.consult_started`, `call.transfer_failed`, `call.parked`, `call.park_retrieved`, `call.park_timeout`, `call.merged`).
+
+| Route | Operation id | Notes |
+|---|---|---|
+| `calls/:id/hold`, `resume`, `mute`, `unmute` | `holdCall`, `resumeCall`, `muteCall`, `unmuteCall` | one named party (`LegBody`) |
+| `calls/:id/dtmf` | `sendCallDtmf` | digits `0-9 * # A-D`, at most 32; not on WhatsApp calls |
+| `calls/:id/play` | `playCallAudio` | answers `422 capability_not_supported` for human calls: the runtime has no safe playback command (prompts are played by IVR and AI) |
+| `calls/:id/transfer` | `transferCall` | blind transfer to an internal voice account |
+| `calls/:id/transfer/attended`, `transfer/complete`, `transfer/cancel` | `startAttendedTransfer`, `completeAttendedTransfer`, `cancelAttendedTransfer` | attended transfer inside the one call session |
+| `calls/:id/forward` | `forwardCall` | a blind transfer of an established inbound call; forwarding while ringing is not supported |
+| `calls/:id/park`, `retrieve` | `parkCall`, `retrieveCall` | park with ring-back once at the expiry |
+| `calls/:id/merge` | `mergeCalls` | two established human calls of the same workstation into one conference |
+| `calls/:id/conference`, `participants`, `participants/:legId/remove` | `createCallConference`, `addCallParticipant`, `removeCallParticipant` | internal voice accounts only |
+| `calls/:id/recording/start`, `pause`, `resume`, `stop` | `startCallRecording`, `pauseCallRecording`, `resumeCallRecording`, `stopCallRecording` | start honours the recording policy, consent notice and free disk space (`recording_disabled`, `consent_prompt_missing`, `insufficient_storage`, `media_unavailable`) |
+| `GET calls/:id/participants`, `events`, `cdr`, `quality` | `listCallParticipants`, `getCallEvents`, `getCallCdr`, `getCallQuality` | scope `calls:read` |
+| `GET calls/:id/summary` | `getCallSummary` | only when the owner enabled transcript access; AI generated (`transcript_not_available` otherwise) |
+| `GET recordings`, `GET recordings/:id`, `POST recordings/:id/access`, `GET recordings/:id/audio` | `listRecordings`, `getRecording`, `createRecordingAccess`, `getRecordingAudio` | scope `recordings:read`; the access route returns a short-lived URL (open it with a plain GET, no Authorization header, never store or log it) |
+
+AI activation, translation activation and human handover use the existing Phase 10 routes (`/v1/ai/*`), see below. Call origination and hangup are the existing `POST /v1/calls` and `POST /v1/calls/:id/hangup`.
+
+### New scopes, error codes, events
+
+- Scopes: `integration:read`, `workstations:manage`, `numbers:manage`, `channels:manage`. They are in `DEFAULT_SCOPES` for newly created Bizenly applications; existing applications keep their scopes until the owner grants them (step-up).
+- Error codes: `version_conflict` (409), `field_not_writable` (422), `workstation_decommissioned` (409), `workstation_not_active` (409), `did_not_available` (409), `did_not_eligible` (409), `did_busy` (409), `did_not_assigned` (409), `reservation_expired` (409), `entitlement_exceeded` (403), `self_service_disabled` (403), `capacity_exceeded` (409), `cursor_expired` (410), `ip_not_allowed` (403), `webhook_host_not_allowed` (422), `operation_not_found` (404), `integration_version_unsupported` (400). Others used by the namespace already existed (`not_found`, `binding_mismatch`, `workstation_not_mapped`, `agency_not_mapped`, `app_not_eligible`, `quota_exceeded`, `conflict`, `meta_not_ready`).
+- Events: see [WEBHOOK_DOCUMENTATION.md](WEBHOOK_DOCUMENTATION.md).
+- Request limits: 1200 requests a minute per client address on all `/v1` routes and 30 a minute on `POST /v1/auth/token` (constants in `public-api/rate-defaults.ts`, also read by the generated portal). A refused request is `429 rate_limited` with `Retry-After`.
+
+### Application security routes (owner, `/admin/v1/applications/:id`)
+
+| Route | Purpose |
+|---|---|
+| `GET security`, `PATCH security` (step-up) | the application's IP allow-list (`allowedCidrs`, at most 50, IPv4 or IPv6 CIDR; empty means no restriction) and token lifetime (`tokenTtlSeconds`, 300 to 86400) |
+| `POST credentials/:cid/rotate` (step-up) | a new credential now; the old one is revoked after `overlapHours` (0 to 168, default 24; 0 revokes at once) |
+| `GET api-logs` | the application's request log (metadata only: method, operation id, path template, status, duration, tenant, workstation, address, request id, error code, token id) |
+
+A request from an address outside the allow-list is `403 ip_not_allowed`, both at token issue and on every bearer request and for the event stream; the refusal is audited at most once a minute per key.
+
+### Owner admin API for the integration (`/admin/v1/bizenly/:appId/...`)
+
+Owner session, CSRF, audit; step-up on sensitive writes. A non-Bizenly application id answers `422 app_not_eligible`, an unknown or malformed one `404`. The panel calls only these.
+
+| Area | Routes |
+|---|---|
+| Overview and setup | `GET overview`, `GET setup`, `POST setup/verify-webhook`, `POST setup/activate` (step-up; `409 activation_blocked` unless `acknowledgeIncomplete`), `POST setup/suspend` |
+| Entitlements | `GET entitlements`, `PUT entitlements` (step-up, `expectedVersion`) |
+| Agencies and workstations | `GET agencies`, `GET workstations`, `POST workstations` (step-up), `GET workstations/:workstationId` and `/detail`, `PATCH`, `POST .../suspend`, `.../reactivate` (step-up), `.../archive`, `.../decommission` (step-up), `GET .../resources`, `.../usage`, `.../voice-accounts`, `.../channels`, `PUT .../channels` |
+| Voice, SIP, WhatsApp, calls | `GET voice-accounts`, `GET sip-endpoints`, `GET whatsapp-sip`, `GET live-calls` |
+| DIDs | `GET dids`, `dids/summary`, `dids/export.csv`, `dids/assignments`, `dids/history`, `dids/invalid`, `dids/released`, `dids/:ref`, `PATCH dids/:ref` (step-up for provider status, sharing, offered applications), `POST dids/assign` (step-up), `dids/:ref/verify`, `recommend`, `replace` (step-up), `release` (step-up), `transfer` (step-up), `force-available` (step-up), `retire` (step-up). `:ref` is a DID uuid or the number |
+| Channels, usage | `GET channels`, `POST channels/release`, `GET usage` |
+| Sync | `GET sync`, `GET sync/logs`, `POST sync/reconcile`, `POST sync/resync` |
+| Logs and operations | `GET api-logs`, `GET webhooks`, `GET webhook-logs`, `GET operations`, `GET operations/:operationId` |
+| Documentation and package | `GET docs`, `docs/access`, `PUT docs/access` (step-up), `docs/search-index`, `docs/pages/:name`, `GET package`, `package/files/:name`, `package.zip`, `GET prompt` (each download audited) |
+
+### Public documentation portal
+
+`GET /docs/bizenly`, `/docs/bizenly/<page>`, `/docs/bizenly/search-index.json` (GET and HEAD only, outside the `v1` prefix). Contract-only content; optional HTTP Basic (user `bizenly-docs`) when the owner sets `docsAccess: basic`. See [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section 17 and [SECURITY.md](SECURITY.md) section 17.

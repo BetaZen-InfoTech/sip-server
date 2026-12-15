@@ -28,6 +28,8 @@ import { V1BzIntDidsController } from './v1-bzint-dids.controller'; // 0.9.0 Biz
 import { V1BzIntResourcesController } from './v1-bzint-resources.controller'; // 0.9.0 Bizenly integration
 import { BindingError } from '../apps/binding'; // Phase 11
 import { ApiRequestLog } from './api-log'; // D13
+import { DEFAULT_GENERAL_RATE_PER_MINUTE, DEFAULT_TOKEN_RATE_PER_MINUTE } from './rate-defaults'; // 0.9.0 docs read the same values
+import { createDocsPortal } from '../bizenly/docs/portal'; // 0.9.0 Bizenly documentation portal
 
 export { AppTokenGuard, RequireScope };
 export type { PublicRequest };
@@ -216,11 +218,12 @@ export async function createPublicApp(
   const filter = new ApiExceptionFilter();
   server.use(requestIdMiddleware as express.RequestHandler);
   server.use(securityHeadersMiddleware);
+  server.use('/docs/bizenly', createDocsPortal(ctx)); // 0.9.0: public docs portal, outside the v1 prefix (own CSP with nonce)
   const apiLog = new ApiRequestLog(ctx.store); // D13: one metadata row per authenticated request, written in batches
   apiLog.start();
   server.use(`/${PUBLIC_PREFIX}`, apiLog.middleware());
-  server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? 1200, 60_000).middleware('v1'));
-  server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? 30, 60_000).middleware('token'));
+  server.use(`/${PUBLIC_PREFIX}`, new RateLimiter(opts.generalRatePerMinute ?? DEFAULT_GENERAL_RATE_PER_MINUTE, 60_000).middleware('v1'));
+  server.use(`/${PUBLIC_PREFIX}/auth/token`, new RateLimiter(opts.tokenRatePerMinute ?? DEFAULT_TOKEN_RATE_PER_MINUTE, 60_000).middleware('token'));
   server.use([`/${PUBLIC_PREFIX}/ivr`, `/${PUBLIC_PREFIX}/ai`], express.json({ limit: '256kb', strict: true, type: 'application/json' })); // Phase 10
   server.use(`/${PUBLIC_PREFIX}/integrations/meta/webhook`, express.raw({ type: () => true, limit: '1mb' })); // Phase 11: raw bytes for X-Hub-Signature-256
   server.use(`/${PUBLIC_PREFIX}/integrations/meta/webhook-relay`, express.json({ limit: '768kb', strict: true, type: 'application/json' })); // Phase 11

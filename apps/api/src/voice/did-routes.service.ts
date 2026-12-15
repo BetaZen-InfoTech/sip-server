@@ -5,6 +5,7 @@ import type { DidDoc, TrunkDoc } from '../telephony/sip.service';
 import type { Actor, RouteDecision } from './contracts';
 import { E164_STRICT } from './contracts';
 import { VoiceError } from './errors';
+import { DID_BLOCKED_ALLOCATION } from '../bizenly/model';
 import { isOpen } from './hours';
 import type { FlowScope } from './ivr.service';
 import {
@@ -60,7 +61,7 @@ const CACHE_MS = 10_000;
 export class DidRoutesService implements DidPolicy {
   private routeCache: { at: number; map: Map<string, DidRouteDoc> } | null = null;
   private routingCache: { at: number; map: Map<string, DidRoutingDoc> } | null = null;
-  private trunkCache = new Map<string, { at: number; forms: Map<string, string> }>();
+  private trunkCache = new Map<string, { at: number; forms: Map<string, string>; blocked: Set<string> }>();
   private readonly warned = new Set<string>();
 
   constructor(
@@ -116,11 +117,42 @@ export class DidRoutesService implements DidPolicy {
     if (!c || t - c.at > CACHE_MS) {
       const trunk = await this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunkName });
       const forms = new Map<string, string>();
-      if (trunk) for (const d of await this.store.col<DidDoc>('did_numbers').find({ trunk_id: trunk._id, enabled: true }).toArray()) for (const f of inboundForms(d._id)) if (!forms.has(f)) forms.set(f, d._id);
-      c = { at: t, forms };
+      const blocked = new Set<string>();
+      if (trunk) {
+        const dids = await this.store.col<DidDoc & { allocation_status?: string }>('did_numbers').find({ trunk_id: trunk._id, enabled: true }).toArray();
+        for (const d of dids) for (const f of inboundForms(d._id)) if (!forms.has(f)) forms.set(f, d._id);
+        for (const id of await this.blockedAmong(dids)) blocked.add(id);
+      }
+      c = { at: t, forms, blocked };
       this.trunkCache.set(trunkName, c);
     }
     return c.forms.get(exten) ?? (E164_STRICT.test(exten) ? (c.forms.get(exten) ?? null) : null);
+  }
+
+  /**
+   * 0.9.0 (design D9): numbers that take no new inbound calls. Either the allocation status says so (release_pending, quarantined,
+   * released, retired; documents without the field never match) or the number is assigned to a workstation that is not `active`
+   * (suspended, archived, decommissioning, decommissioned). Cached with the trunk forms (10 s); every state change calls invalidate().
+   */
+  private async blockedAmong(dids: ReadonlyArray<{ _id: string; allocation_status?: string }>): Promise<string[]> {
+    const out = new Set<string>();
+    for (const d of dids) if (d.allocation_status && (DID_BLOCKED_ALLOCATION as readonly string[]).includes(d.allocation_status)) out.add(d._id);
+    const rest = dids.filter((d) => !out.has(d._id)).map((d) => d._id);
+    if (rest.length) {
+      const allocs = await this.store.col<{ _id: string; tenant_id?: string | null }>('did_allocations').find({ _id: { $in: rest } }, { projection: { tenant_id: 1 } }).toArray();
+      const tenants = [...new Set(allocs.flatMap((a) => (a.tenant_id ? [a.tenant_id] : [])))];
+      if (tenants.length) {
+        const off = new Set((await this.store.col<{ tenant_id: string }>('external_workstations').find({ tenant_id: { $in: tenants }, status: { $ne: 'active' } }, { projection: { tenant_id: 1 } }).toArray()).map((w) => w.tenant_id));
+        for (const a of allocs) if (a.tenant_id && off.has(a.tenant_id)) out.add(a._id);
+      }
+    }
+    return [...out];
+  }
+
+  /** True when the number must not take a new inbound call (see blockedAmong). Unknown trunks and numbers are not blocked. */
+  private async isBlocked(trunkName: string, did: string): Promise<boolean> {
+    await this.resolveDid(trunkName, did); // fills the cache
+    return this.trunkCache.get(trunkName)?.blocked.has(did) ?? false;
   }
 
   /** Phase 7 routing is used (null) unless the number routes to a published, unarchived flow or agent. */
@@ -128,6 +160,7 @@ export class DidRoutesService implements DidPolicy {
     if (!trunk || !exten) return { decision: null, did: null };
     const did = await this.resolveDid(trunk, exten);
     if (!did) return { decision: null, did: null };
+    if (await this.isBlocked(trunk, did)) return { decision: null, did }; // D9: a released / suspended number never starts a flow or an agent
     // DID business hours (ADR-95): while closed, the closed target wins over every other route. An IVR target is decided here;
     // an endpoint, voice account or reject target is carried out by the runtime through admission().
     const rt = (await this.routingMap()).get(did);
@@ -194,6 +227,7 @@ export class DidRoutesService implements DidPolicy {
     try {
       const did = await this.resolveDid(q.trunk, q.exten ?? '');
       if (!did) return { action: 'continue', did: null, afterSec: null };
+      if (await this.isBlocked(q.trunk, did)) return { action: 'reject', did }; // D9: release pending / quarantined / retired, or the workstation is not active
       const rt = (await this.routingMap()).get(did);
       if (!rt) return { action: 'continue', did, afterSec: null };
       if (this.closedNow(rt)) {
@@ -222,6 +256,7 @@ export class DidRoutesService implements DidPolicy {
   async fallback(q: { trunk: string; exten: string | null; reason: FallbackReason }): Promise<ResolvedTarget | null> {
     try {
       const did = await this.resolveDid(q.trunk, q.exten ?? '');
+      if (did && (await this.isBlocked(q.trunk, did))) return null;
       const fb = did ? (await this.routingMap()).get(did)?.fallback : null;
       if (!fb) return null;
       const t = q.reason === 'busy' ? fb.on_busy : q.reason === 'no_answer' ? fb.on_no_answer : fb.on_offline;

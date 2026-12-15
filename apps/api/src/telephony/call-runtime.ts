@@ -89,6 +89,18 @@ interface Transfer {
   oldLeg: string;
 }
 
+/**
+ * 0.9.0 (design D7): workstation channel admission (the Bizenly capacity gate). Called after ownership is stamped on a
+ * new session and before it is inserted, rung or bridged; `release` when the session ends. Absent: no behaviour change.
+ */
+export interface CallCapacityGate {
+  admit(input: { sessionId: string; appId: string | null; tenantId: string | null; did: string | null; direction: 'inbound' | 'outbound' | 'internal' }): Promise<{ ok: true } | { ok: false; limit: string; reason: string }>;
+  release(sessionId: string): Promise<void>;
+}
+
+/** D9: DIDs in these allocation states present no caller ID (documents without the field are not matched by $nin). */
+const CALLER_ID_BLOCKED = ['release_pending', 'quarantined', 'released', 'retired'];
+
 export interface RuntimeCallEvent {
   sessionId: string;
   type: string;
@@ -187,6 +199,8 @@ export class CallRuntime extends EventEmitter {
   private readonly reservedMeta = new Map<string, { endpoint: string | null; appId: string | null }>();
   /** Phase 11: WhatsApp (Meta) calls. Without it no trunk is a WhatsApp trunk. */
   private meta: MetaCallHooks | undefined;
+  /** 0.9.0 (D7): workstation channel limits. Without it calls behave as before. */
+  private capacity: CallCapacityGate | undefined;
   private readonly o: Required<Omit<CallRuntimeOptions, 'log'>> & { log: NonNullable<CallRuntimeOptions['log']> };
 
   constructor(
@@ -225,6 +239,11 @@ export class CallRuntime extends EventEmitter {
   /** WP2: connects the DID routing policy (business hours and fallback). Without it calls behave as before. */
   attachDidPolicy(p: DidPolicy): void {
     this.didPolicy = p;
+  }
+
+  /** 0.9.0 (D7): connects the workstation channel gate (Bizenly capacity). Without it calls behave as before. */
+  setCapacityGate(g: CallCapacityGate | undefined): void {
+    this.capacity = g;
   }
 
   // ------------------------------------------------------------------------ collections and settings
@@ -999,6 +1018,45 @@ export class CallRuntime extends EventEmitter {
     await this.voice?.onCallEnded(sid, reason).catch(() => undefined);
   }
 
+  /** D7: the workstation's channel admission for a stamped session; the refusal reason, or null. A gate failure never blocks a call. */
+  private async capacityAdmit(doc: CallSessionDoc): Promise<string | null> {
+    if (!this.capacity || !doc.app_id || !doc.tenant_id) return null;
+    try {
+      const r = await this.capacity.admit({ sessionId: doc._id, appId: doc.app_id, tenantId: doc.tenant_id, did: doc.did, direction: doc.direction });
+      return r.ok ? null : r.reason;
+    } catch (err) {
+      this.o.log('warn', `capacity admission of ${doc._id} failed, call admitted: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /** D7: a call over its workstation's limits ends busy before anything is dialled (the gate published channel.limit.reached). */
+  private async capacityRefusal(doc: CallSessionDoc, ari: AriClient | null, why: string): Promise<void> {
+    const t = this.now();
+    doc.state = 'failed';
+    doc.ended_at = t;
+    doc.end_reason = 'busy';
+    doc.hangup_cause = 17;
+    doc.hangup_text = why.slice(0, 200);
+    for (const l of doc.legs) {
+      if (l.state === 'gone') continue;
+      l.state = 'gone';
+      l.left_at = t;
+      if (l.cause === null) l.cause = 17;
+    }
+    try {
+      await this.sessionsCol().insertOne(doc);
+    } catch (err) {
+      if (isDuplicateKey(err)) return;
+      throw err;
+    }
+    this.fraud?.release?.(doc._id);
+    await this.logEvent(doc, 'refused', doc.a_channel_id, { reason: 'busy', why });
+    if (!this.sessions.has(doc._id)) this.seqs.delete(doc._id);
+    await (ari ?? this.ariClient)?.hangup(doc.a_channel_id, 17).catch(() => undefined);
+    await this.voice?.onCallEnded(doc._id, 'busy').catch(() => undefined);
+  }
+
   private async cpsAllowed(trunk: string, globalLimit: number): Promise<boolean> {
     // WP2: a trunk may carry its own calls-per-second limit (from the carrier handoff).
     const limit = (await this.store.col<TrunkDoc>('sip_trunks').findOne({ name: trunk }, { projection: { max_cps: 1 } }))?.max_cps ?? globalLimit;
@@ -1456,7 +1514,7 @@ export class CallRuntime extends EventEmitter {
       if (!ok) return refuse('rejected', 21, 'the application, tenant or policy does not allow this call');
     }
     // The caller ID must be a DID of this very trunk (CALL-07): re-checked here, not trusted from the dialplan.
-    const did = await this.store.col<DidDoc>('did_numbers').findOne({ _id: ep.outbound_did, trunk_id: trunk._id, enabled: true });
+    const did = await this.store.col<DidDoc>('did_numbers').findOne({ _id: ep.outbound_did, trunk_id: trunk._id, enabled: true, allocation_status: { $nin: CALLER_ID_BLOCKED } });
     const callerWanted = did ? formatNumber(did._id, trunk.number_format) : null;
     if (!did || !callerWanted || caller !== callerWanted) return refuse('failed', 21, 'the caller ID is not a DID of this trunk');
     const dialNumber = formatNumber(dest, trunk.number_format);
@@ -1508,6 +1566,8 @@ export class CallRuntime extends EventEmitter {
   ): Promise<void> {
     doc.state = 'routing';
     if (!c.stamped) await this.stamp(doc, c.parties ?? { callerUsername: null, calleeUsername: c.calleeEndpoint });
+    const overCapacity = await this.capacityAdmit(doc); // D7
+    if (overCapacity) return this.capacityRefusal(doc, ari, overCapacity);
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
@@ -1548,6 +1608,8 @@ export class CallRuntime extends EventEmitter {
    */
   private async beginRing(doc: CallSessionDoc, ari: AriClient, policy: RingPolicySnapshot): Promise<void> {
     doc.state = 'routing';
+    const overCapacity = await this.capacityAdmit(doc); // D7
+    if (overCapacity) return this.capacityRefusal(doc, ari, overCapacity);
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
@@ -2119,6 +2181,7 @@ export class CallRuntime extends EventEmitter {
     for (const l of doc.legs) this.chan.delete(l.channel_id);
     this.chan.delete(doc.a_channel_id);
     this.sessions.delete(sid);
+    if (this.capacity) void this.capacity.release(sid).catch((e) => this.o.log('warn', `capacity release of ${sid}: ${String(e)}`)); // D7
     this.hints.delete(sid);
     this.didFallbackTried.delete(sid);
     this.transfers.delete(sid);
@@ -3034,6 +3097,8 @@ export class CallRuntime extends EventEmitter {
     doc.controller = 'voice';
     doc.mode = decision.kind === 'ivr' ? 'ivr' : 'human';
     await this.stamp(doc, parties);
+    const overCapacity = await this.capacityAdmit(doc); // D7
+    if (overCapacity) return this.capacityRefusal(doc, ari, overCapacity);
     try {
       await this.sessionsCol().insertOne(doc);
     } catch (err) {
@@ -3101,7 +3166,7 @@ export class CallRuntime extends EventEmitter {
     if (!E164_RE.test(destination)) throw new CallError('validation_failed', 'invalid destination');
     const [trunk, did] = await Promise.all([
       this.store.col<TrunkDoc>('sip_trunks').findOne({ _id: ep.outbound_trunk_id, enabled: true }),
-      this.store.col<DidDoc>('did_numbers').findOne({ _id: ep.outbound_did, trunk_id: ep.outbound_trunk_id, enabled: true }),
+      this.store.col<DidDoc>('did_numbers').findOne({ _id: ep.outbound_did, trunk_id: ep.outbound_trunk_id, enabled: true, allocation_status: { $nin: CALLER_ID_BLOCKED } }),
     ]);
     if (!trunk) throw new CallError('validation_failed', 'the trunk is not available');
     if (!ep.allowed_prefixes.some((p) => destination.startsWith(p))) throw new CallError('validation_failed', 'destination prefix is not allowed for this endpoint');
@@ -3193,6 +3258,8 @@ export class CallRuntime extends EventEmitter {
       doc.mode = spec.controller.kind === 'ivr' ? 'ivr' : 'human';
       if (spec.metadata) doc.app_metadata = spec.metadata;
       await this.stamp(doc, { callerUsername: spec.target.kind === 'external' ? ep.username : null, calleeUsername: spec.target.kind === 'endpoint' ? ep.username : null });
+      const overCapacity = await this.capacityAdmit(doc); // D7
+      if (overCapacity) throw this.releasedBy(sid, new CallError('conflict', overCapacity));
       try {
         await this.sessionsCol().insertOne(doc);
       } catch (err) {
@@ -3858,7 +3925,7 @@ export class CallRuntime extends EventEmitter {
       if (!E164_RE.test(target.number) || !prefixes.some((p) => target.number.startsWith(p))) throw new CallError('validation_failed', 'the number is not allowed for external transfers');
       const [trunk, did] = await Promise.all([
         this.store.col<TrunkDoc>('sip_trunks').findOne({ _id: target.trunkId, enabled: true }),
-        this.store.col<DidDoc>('did_numbers').findOne({ _id: target.callerDid, trunk_id: target.trunkId, enabled: true }),
+        this.store.col<DidDoc>('did_numbers').findOne({ _id: target.callerDid, trunk_id: target.trunkId, enabled: true, allocation_status: { $nin: CALLER_ID_BLOCKED } }),
       ]);
       if (!trunk || !did) throw new CallError('validation_failed', 'the trunk or the caller ID is not available');
       const dialNumber = formatNumber(target.number, trunk.number_format);

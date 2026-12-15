@@ -479,3 +479,80 @@ Recorded on the Windows build machine for release 0.8.0 (2026-12-13). The machin
 | 2026-12-14 | Fourth bug-hunt round covering the rest of the repo: call runtime (telephony/voice/rtc), the admin-web React frontend (52 pages), and the remaining backend modules (network, domains, billing, diagnostics, monitoring, notify, integrations, meta, setup, system) | rest-backend clean; 2 low-severity fixes: the in-panel docs TOC/anchor for repeated headings (`admin-web/src/docs/markdown.tsx`, CONFIRMED) and fail-closed ordering of the supervision barge notice (`telephony/supervision.service.ts`, consistency hardening). Typecheck (api + admin-web) clean; `public-api/openapi.spec` 6/6 for the SDK bump. 0.8.5 |
 | (pending) | Live checks on the dev server (sections 3 and the phase live checks) | only the three upgrades above; the checks themselves are not run |
 | 2026-12-13 | Helper tests that need `jq` and `flock` (Linux only) | run by GitHub Actions since `e8467da` (part of the jest run above) |
+
+## Release 0.9.0: Bizenly deep integration tests and live checks
+
+Status rule (ADR-121 applies): a row is TESTED only when a spec file exists and a targeted run of it was reported as passing; **no full-suite run, no five-browser run and no live run of 0.9.0 has been recorded**, so none of this is a recorded full-suite result, and nothing is VERIFIED. The numbers below are the test cases the builders reported for their last targeted run (one spec file at a time, from `apps/api`, with the real MongoDB of the test harness and stubs for ARI, Meta and the push providers).
+
+### Specs added or changed (API, jest)
+
+| Spec file | Covers | Last reported targeted run |
+|---|---|---|
+| `test/bizenly/foundation.spec.ts` | registries, model transitions and helpers, contract invariants, scopes and error codes | written (wave 0) |
+| `test/database/migration-0018.spec.ts` | the migration: collections, validators, indexes, backfills, idempotent re-run | written (wave 0) |
+| `test/public-api/app-security.spec.ts` | IP allow-list at token issue and per request, token lifetime, credential rotation with overlap, API request log (no bodies) | written (wave 0) |
+| `test/public-api/call-control.spec.ts` | call-control and recording routes: state checks, ownership, capability answers | written (wave 0) |
+| `test/public-api/openapi.spec.ts` | every route has a handler, SDK files are current, infra-word path check (changed to include the new controllers) | written |
+| `test/bizenly/workstations.spec.ts` | provision (owner and application modes, caps, concurrent duplicate creates), isolation, optimistic update, suspend, archive, reactivate, decommission (with MOCKED neighbour services) | 16 of 16 passed |
+| `test/bizenly/did-lifecycle.spec.ts`, `did-inventory.spec.ts` | reserve, expiry, assign, bulk assign, transfer, defaults, owner assign and release, sharing rule, lists, filters, history, usage, CSV | 14 of 14 and 8 of 8 passed |
+| `test/bizenly/did-release.spec.ts` | release flow, live calls (wait, terminate, deadline), crash resume after each step, concurrent workers, the D9 gate, quarantine end, isolation of the next holder | 22 passed |
+| `test/bizenly/did-health.spec.ts` | classification thresholds, trunk down, verify, recommend, replace (with minimal fake neighbour services), binding | 28 of 28 passed |
+| `test/bizenly/capacity.spec.ts` | allocation commit, gate admit and release, direction and per-DID limits, cps, minutes, AI sessions, tick repairs | 13 of 13 passed |
+| `test/bizenly/resources.spec.ts` | resource dashboard counts, usage report, `usage.updated`, `billing.reconciled`, rental by history (rater) | 7 of 7 passed |
+| `test/bizenly/sync.spec.ts`, `integration.spec.ts` | snapshot, changes, cursor expiry, reconciliation repairs, resync, capabilities, health transitions, bootstrap evidence | 10 of 10 and 6 of 6 passed |
+| `test/bizenly/api-core.spec.ts` | HTTP: authentication, version header, `app_not_eligible`, scope enforcement, contract-schema parsing, bound tokens, cross-application isolation, webhook self-service (SSRF, host allow-list, signature, redelivery, no secret replay) | 15 of 15 passed |
+| `test/bizenly/api-dids.spec.ts`, `api-resources.spec.ts` | HTTP: DID routes, channels, SIP endpoint facade (no password in any store), WhatsApp facade | 10 of 10 and 14 of 14 passed |
+| `test/bizenly/events-parity.spec.ts` | new event names and optional envelope fields, `call.rejected`, IVR and AI session events | 7 of 7 passed |
+| `test/events/call-event-router.spec.ts` | changed: two assertions now expect `call.rejected` as well | 14 of 14 passed |
+| `test/bizenly/docs-portal.spec.ts`, `docs-portal-http.spec.ts`, `docs-utils.spec.ts` | pages, package, prompt checked against the route registry in both directions, Basic auth, CSP nonce, markdown, YAML and zip helpers | 19, 5 passed; docs-utils written |
+| `test/bizenly/admin-api.spec.ts` | owner admin API: overview, setup evidence, entitlements, workstations, DIDs, channels, usage, sync, logs, docs wiring | about 20 of 21 at the builder's last run; the one red case needed the docs service, which was a stub then, and was not re-run in one go |
+| `test/apps/bizenly-mapping.spec.ts`, `test/apps/tenancy.spec.ts` | changed: agencies limit is 1000; tenancy keeps its contract with the lifecycle owner port | 44 passed with one then-known failure (the old 100-agency expectation), since updated |
+| `test/telephony/call-runtime.spec.ts`, `test/rtc/ring-runtime.spec.ts`, `test/voice/did-routes.spec.ts`, `did-routing.spec.ts`, `test/billing/rating.spec.ts`, `review-fixes.spec.ts`, `test/ai/translation-tracks.spec.ts` | existing specs re-run after the hooks (capacity gate, D9 gate, rater) | 40, 25, 7, 9, 6, 5, 6 passed |
+
+Known gaps in the specs: DID replace and workstation decommission were tested against **mocked neighbour services** (the real lifecycle, release and inventory services together are not exercised in one test); the Idempotency-Key HTTP layer for the DID routes is covered at service level (a repeated assign returns the same result and leaves one allocation); `GET dids/:ref/recommend`, `POST dids/:ref/verify`, `release` and `transfer` of the **owner admin API** are not tested separately; `test/http/public-v1.spec.ts` and the generated authorization-matrix, fuzz and secret-leak specs pick the new routes up automatically and were not run after the controllers were finished.
+
+### Coverage of the specification's mandatory tests (section 34)
+
+| Required test | Where |
+|---|---|
+| Application authentication, scope enforcement | `api-core.spec.ts`, `app-security.spec.ts` |
+| Workstation provisioning, cross-workstation access denial | `workstations.spec.ts`, `api-core.spec.ts`, `api-dids.spec.ts` |
+| DID allocation, concurrent DID assignment, reservation expiration | `did-lifecycle.spec.ts` |
+| DID release during active calls, quarantine, historical recording ownership | `did-release.spec.ts` (isolation of the next holder is checked on call history and recordings queries) |
+| Invalid DID replacement | `did-health.spec.ts` (fake neighbours) |
+| Channel capacity enforcement | `capacity.spec.ts` |
+| SIP endpoint provisioning, credential rotation | `api-resources.spec.ts`, `app-security.spec.ts` |
+| Webhook signatures, replay protection, duplicate event handling | existing `test/events/signing.spec.ts`, `webhook-worker.spec.ts` and `outbox.spec.ts`, `api-core.spec.ts` (signature, timestamp), `events-parity.spec.ts` |
+| Synchronization conflicts | `sync.spec.ts`, `workstations.spec.ts` (`version_conflict`) |
+| Incoming call routing, concurrent call acceptance | existing `test/rtc/ring-runtime.spec.ts`, `test/voice/ring-handover.spec.ts` and `test/telephony/call-runtime.spec.ts` |
+| IVR execution, AI session limits, translation session limits | existing IVR specs; `capacity.spec.ts` (AI and translation admission); `events-parity.spec.ts` |
+| WhatsApp SIP provisioning contracts | `api-resources.spec.ts` (stubbed Meta adapter) |
+| Billing idempotency | `resources.spec.ts`, `test/billing/rating.spec.ts` |
+| Application suspension, workstation decommissioning | existing `test/apps/app-suspension.spec.ts`, `workstations.spec.ts` |
+
+### Other suites
+
+- `sdk/typescript/test/bizenly.test.ts` (7 tests) and `sdk/dart/test/bizenly_test.dart` (3 tests): `node --test` passed 18 of 18 in the TypeScript package including the existing tests; `dart test` passed 11 of 11 and `dart analyze --fatal-infos` was clean. `examples/bizenly-backend-ts` was typechecked once; the Flutter example was **not** analysed.
+- Playwright (`e2e/bizenly-admin-sections.spec.ts` 3 tests, `e2e/bizenly-dids.spec.ts` 4 tests, `e2e/bizenly-resources.spec.ts` 5 tests): **written, never run.** They skip unless an already-enrolled owner is provided (`E2E_EMAIL`, `E2E_PASSWORD`, the TOTP secret variable, and for the DID spec `E2E_BIZENLY_APP_ID`); the specs do not use the same environment variable names for the TOTP secret. Typecheck of the panel and `vite build` passed for the Bizenly pages.
+- Typecheck: `tsc` of `apps/api` and `apps/admin-web` was reported clean at the last builder run; `bash -n install.sh` is clean; `shellcheck` is not installed here.
+
+### What is automated and what is pending live
+
+| Automated (stubs, real MongoDB) | Pending: needs real systems, none has been run |
+|---|---|
+| everything in the table above | A real Bizenly backend connecting, authenticating, receiving signed webhooks over the internet and running the 14 bootstrap steps |
+| the migration on a fresh and on an upgraded test database | The migration on a copy of the real production database (take the backup first, [DEPLOYMENT.md](DEPLOYMENT.md)) |
+| the capacity gate with the runtime stub | Channel enforcement with real calls on a real trunk, in controlled mode |
+| DID release, quarantine, replace with stubbed runtime hangup | A release with a live call on a real DID; the nginx `/docs/bizenly` location and its CSP behaviour through the real nginx |
+| WhatsApp facade with a stubbed Meta adapter | Provision, verify and disconnect against a real Meta account |
+| SDK against a local receiver | Flutter and push on real devices (FCM, APNs, PushKit, CallKit) |
+| docs portal HTTP behaviour in-process | The five-browser Playwright run of the new panel pages |
+
+### Live checks after deployment (dev server, none has run)
+
+1. Upgrade from 0.8.5 with the Update Center: pre-upgrade backup, migration 0018 applies, health checks pass, the old `/v1/bizenly/*` routes and every old test call still work.
+2. `curl https://<api-host>/docs/bizenly` returns the portal with a nonce CSP and HSTS; a second request has a different nonce; the quick-start page lists only routes that `GET /v1/openapi.json` also has.
+3. Create a Bizenly application, run the wizard to step 14 with a local receiver standing in for Bizenly (it proves the controller side, not Bizenly).
+4. Allocate a test DID, assign it, place a test call, release it, confirm the DID stays out of service for the quarantine period.
+5. Set a channel allocation of 1, place two simultaneous calls, confirm the second ends busy and `channel.limit.reached` arrives.
+6. Download the package and the prompt and check them for secrets (they must contain placeholders only).

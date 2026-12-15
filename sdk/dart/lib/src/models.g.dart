@@ -5,48 +5,124 @@
 /// Every operation: HTTP method, path, the OAuth scope it needs and whether it accepts an Idempotency-Key.
 const Map<String, Map<String, Object?>> operations = {
   "activeCalls": {'method': "get", 'path': "/v1/calls/active", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "addCallParticipant": {'method': "post", 'path': "/v1/calls/{id}/participants", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "addOptOut": {'method': "post", 'path': "/v1/compliance/opt-outs", 'scope': "compliance:write", 'idempotent': false, 'status': 201},
   "answerCall": {'method': "post", 'path': "/v1/calls/{id}/answer", 'scope': "calls:control", 'idempotent': false, 'status': 200},
   "billingSummary": {'method': "get", 'path': "/v1/billing/summary", 'scope': "billing:read", 'idempotent': false, 'status': 200},
+  "bzAllocateChannels": {'method': "post", 'path': "/v1/integrations/bizenly/channels/allocate", 'scope': "channels:manage", 'idempotent': true, 'status': 200},
+  "bzArchiveWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations/{id}/archive", 'scope': "workstations:manage", 'idempotent': true, 'status': 200},
+  "bzAssignDid": {'method': "post", 'path': "/v1/integrations/bizenly/dids/assign", 'scope': "numbers:manage", 'idempotent': true, 'status': 200},
+  "bzBulkAssignDids": {'method': "post", 'path': "/v1/integrations/bizenly/dids/bulk-assign", 'scope': "numbers:manage", 'idempotent': true, 'status': 200},
+  "bzCancelDidReservation": {'method': "post", 'path': "/v1/integrations/bizenly/dids/reservations/{id}/cancel", 'scope': "numbers:manage", 'idempotent': true, 'status': 200},
+  "bzChannelsUsage": {'method': "get", 'path': "/v1/integrations/bizenly/channels/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "bzCreateSipEndpoint": {'method': "post", 'path': "/v1/integrations/bizenly/sip/endpoints", 'scope': "sip:endpoints", 'idempotent': true, 'status': 201},
+  "bzCreateWebhook": {'method': "post", 'path': "/v1/integrations/bizenly/webhooks", 'scope': "webhooks:manage", 'idempotent': false, 'status': 201},
+  "bzCreateWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations", 'scope': "workstations:manage", 'idempotent': true, 'status': 201},
+  "bzDecommissionWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations/{id}/decommission", 'scope': "workstations:manage", 'idempotent': true, 'status': 202},
+  "bzDisableWebhook": {'method': "post", 'path': "/v1/integrations/bizenly/webhooks/{id}/disable", 'scope': "webhooks:manage", 'idempotent': true, 'status': 200},
+  "bzDisconnectWhatsappSip": {'method': "post", 'path': "/v1/integrations/bizenly/whatsapp-sip/{id}/disconnect", 'scope': "meta:provision", 'idempotent': true, 'status': 200},
+  "bzGetCapabilities": {'method': "get", 'path': "/v1/integrations/bizenly/capabilities", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetDid": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzGetDidHistory": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}/history", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzGetDidReplacementCandidates": {'method': "get", 'path': "/v1/integrations/bizenly/dids/{id}/replacement-candidates", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzGetEntitlements": {'method': "get", 'path': "/v1/integrations/bizenly/entitlements", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetHealth": {'method': "get", 'path': "/v1/integrations/bizenly/health", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetOperation": {'method': "get", 'path': "/v1/integrations/bizenly/operations/{id}", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetResources": {'method': "get", 'path': "/v1/integrations/bizenly/resources", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetUsageReport": {'method': "get", 'path': "/v1/integrations/bizenly/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "bzGetWorkstation": {'method': "get", 'path': "/v1/integrations/bizenly/workstations/{id}", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetWorkstationChannels": {'method': "get", 'path': "/v1/integrations/bizenly/workstations/{id}/channels", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "bzGetWorkstationResources": {'method': "get", 'path': "/v1/integrations/bizenly/workstations/{id}/resources", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzGetWorkstationUsage": {'method': "get", 'path': "/v1/integrations/bizenly/workstations/{id}/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "bzListAgencies": {'method': "get", 'path': "/v1/integrations/bizenly/agencies", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzListAvailableDids": {'method': "get", 'path': "/v1/integrations/bizenly/dids/available", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzListDids": {'method': "get", 'path': "/v1/integrations/bizenly/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzListInvalidDids": {'method': "get", 'path': "/v1/integrations/bizenly/dids/invalid", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzListOperations": {'method': "get", 'path': "/v1/integrations/bizenly/operations", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzListSipEndpoints": {'method': "get", 'path': "/v1/integrations/bizenly/sip/endpoints", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
+  "bzListWebhookDeliveries": {'method': "get", 'path': "/v1/integrations/bizenly/webhooks/{id}/deliveries", 'scope': "webhooks:manage", 'idempotent': false, 'status': 200},
+  "bzListWebhooks": {'method': "get", 'path': "/v1/integrations/bizenly/webhooks", 'scope': "webhooks:manage", 'idempotent': false, 'status': 200},
+  "bzListWhatsappSipAccounts": {'method': "get", 'path': "/v1/integrations/bizenly/whatsapp-sip/accounts", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
+  "bzListWorkstationDids": {'method': "get", 'path': "/v1/integrations/bizenly/workstations/{id}/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
+  "bzListWorkstations": {'method': "get", 'path': "/v1/integrations/bizenly/workstations", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzProvisionWhatsappSip": {'method': "post", 'path': "/v1/integrations/bizenly/whatsapp-sip/provision", 'scope': "meta:provision", 'idempotent': true, 'status': 201},
+  "bzReactivateWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations/{id}/reactivate", 'scope': "workstations:manage", 'idempotent': true, 'status': 200},
+  "bzRedeliverWebhook": {'method': "post", 'path': "/v1/integrations/bizenly/webhooks/{id}/redeliver", 'scope': "webhooks:manage", 'idempotent': true, 'status': 202},
+  "bzReleaseChannels": {'method': "post", 'path': "/v1/integrations/bizenly/channels/release", 'scope': "channels:manage", 'idempotent': true, 'status': 200},
+  "bzReleaseDid": {'method': "post", 'path': "/v1/integrations/bizenly/dids/{id}/release", 'scope': "numbers:manage", 'idempotent': true, 'status': 202},
+  "bzReplaceDid": {'method': "post", 'path': "/v1/integrations/bizenly/dids/{id}/replace", 'scope': "numbers:manage", 'idempotent': true, 'status': 202},
+  "bzReserveDid": {'method': "post", 'path': "/v1/integrations/bizenly/dids/reserve", 'scope': "numbers:manage", 'idempotent': true, 'status': 201},
+  "bzRevokeSipEndpoint": {'method': "post", 'path': "/v1/integrations/bizenly/sip/endpoints/{id}/revoke", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
+  "bzRotateSipEndpoint": {'method': "post", 'path': "/v1/integrations/bizenly/sip/endpoints/{id}/rotate", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
+  "bzSetWorkstationChannels": {'method': "patch", 'path': "/v1/integrations/bizenly/workstations/{id}/channels", 'scope': "channels:manage", 'idempotent': false, 'status': 200},
+  "bzSuspendWorkstation": {'method': "post", 'path': "/v1/integrations/bizenly/workstations/{id}/suspend", 'scope': "workstations:manage", 'idempotent': true, 'status': 200},
+  "bzSyncChanges": {'method': "get", 'path': "/v1/integrations/bizenly/sync/changes", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzSyncResync": {'method': "post", 'path': "/v1/integrations/bizenly/sync/resync", 'scope': "integration:read", 'idempotent': true, 'status': 202},
+  "bzSyncSnapshot": {'method': "get", 'path': "/v1/integrations/bizenly/sync/snapshot", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzSyncStatus": {'method': "get", 'path': "/v1/integrations/bizenly/sync/status", 'scope': "integration:read", 'idempotent': false, 'status': 200},
+  "bzTestWebhook": {'method': "post", 'path': "/v1/integrations/bizenly/webhooks/{id}/test", 'scope': "webhooks:manage", 'idempotent': true, 'status': 202},
+  "bzTransferDid": {'method': "post", 'path': "/v1/integrations/bizenly/dids/{id}/transfer", 'scope': "numbers:manage", 'idempotent': true, 'status': 200},
+  "bzUpdateWorkstation": {'method': "patch", 'path': "/v1/integrations/bizenly/workstations/{id}", 'scope': "workstations:manage", 'idempotent': false, 'status': 200},
+  "bzVerifyDid": {'method': "post", 'path': "/v1/integrations/bizenly/dids/{id}/verify", 'scope': "numbers:manage", 'idempotent': true, 'status': 200},
+  "bzVerifyWhatsappSip": {'method': "post", 'path': "/v1/integrations/bizenly/whatsapp-sip/{id}/verify", 'scope': "meta:provision", 'idempotent': true, 'status': 200},
+  "cancelAttendedTransfer": {'method': "post", 'path': "/v1/calls/{id}/transfer/cancel", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "channelsUsage": {'method': "get", 'path': "/v1/channels/usage", 'scope': "usage:read", 'idempotent': false, 'status': 200},
+  "completeAttendedTransfer": {'method': "post", 'path': "/v1/calls/{id}/transfer/complete", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "createAiAgent": {'method': "post", 'path': "/v1/ai/agents", 'scope': "ai:manage", 'idempotent': true, 'status': 200},
   "createCall": {'method': "post", 'path': "/v1/calls", 'scope': "calls:write", 'idempotent': true, 'status': 202},
+  "createCallConference": {'method': "post", 'path': "/v1/calls/{id}/conference", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "createIvrFlow": {'method': "post", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
+  "createRecordingAccess": {'method': "post", 'path': "/v1/recordings/{id}/access", 'scope': "recordings:read", 'idempotent': false, 'status': 200},
   "createVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': true, 'status': 201},
   "createWebrtcSession": {'method': "post", 'path': "/v1/webrtc/session", 'scope': "webrtc:session", 'idempotent': false, 'status': 200},
   "createWebrtcWsTicket": {'method': "post", 'path': "/v1/webrtc/ws-ticket", 'scope': "webrtc:session", 'idempotent': false, 'status': 200},
   "createWhatsAppCall": {'method': "post", 'path': "/v1/whatsapp/calls", 'scope': "calls:write", 'idempotent': true, 'status': 202},
   "disableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/disable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
   "enableVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/enable", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
+  "forwardCall": {'method': "post", 'path': "/v1/calls/{id}/forward", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "getAiAgent": {'method': "get", 'path': "/v1/ai/agents/{id}", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "getCall": {'method': "get", 'path': "/v1/calls/{id}", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "getCallCdr": {'method': "get", 'path': "/v1/calls/{id}/cdr", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "getCallEvents": {'method': "get", 'path': "/v1/calls/{id}/events", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "getCallPermission": {'method': "get", 'path': "/v1/integrations/meta/connections/{id}/permissions/{waId}", 'scope': "whatsapp:permissions", 'idempotent': false, 'status': 200},
+  "getCallQuality": {'method': "get", 'path': "/v1/calls/{id}/quality", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "getCallRing": {'method': "get", 'path': "/v1/calls/{id}/ring", 'scope': "calls:read", 'idempotent': false, 'status': 200},
+  "getCallSummary": {'method': "get", 'path': "/v1/calls/{id}/summary", 'scope': "transcripts:read", 'idempotent': false, 'status': 200},
   "getCallTranscript": {'method': "get", 'path': "/v1/calls/{id}/transcript", 'scope': "transcripts:read", 'idempotent': false, 'status': 200},
   "getDevice": {'method': "get", 'path': "/v1/devices/{id}", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "getIvrFlow": {'method': "get", 'path': "/v1/ivr/flows/{id}", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "getMetaConnection": {'method': "get", 'path': "/v1/integrations/meta/connections/{id}", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
   "getOptOut": {'method': "get", 'path': "/v1/compliance/opt-outs/{number}", 'scope': "compliance:write", 'idempotent': false, 'status': 200},
+  "getRecording": {'method': "get", 'path': "/v1/recordings/{id}", 'scope': "recordings:read", 'idempotent': false, 'status': 200},
+  "getRecordingAudio": {'method': "get", 'path': "/v1/recordings/{id}/audio", 'scope': null, 'idempotent': false, 'status': 200},
   "getStatement": {'method': "get", 'path': "/v1/billing/statements/{id}", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "getTenant": {'method': "get", 'path': "/v1/tenants/{id}", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "getVoiceAccount": {'method': "get", 'path': "/v1/voice-accounts/{id}", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "hangupCall": {'method': "post", 'path': "/v1/calls/{id}/hangup", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "health": {'method': "get", 'path': "/v1/health", 'scope': null, 'idempotent': false, 'status': 200},
+  "holdCall": {'method': "post", 'path': "/v1/calls/{id}/hold", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "listAiAgents": {'method': "get", 'path': "/v1/ai/agents", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "listAiDisclosureTemplates": {'method': "get", 'path': "/v1/ai/disclosure-templates", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "listBizenlyWorkstations": {'method': "get", 'path': "/v1/bizenly/workstations", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
+  "listCallParticipants": {'method': "get", 'path': "/v1/calls/{id}/participants", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "listCalls": {'method': "get", 'path': "/v1/calls", 'scope': "calls:read", 'idempotent': false, 'status': 200},
   "listDevices": {'method': "get", 'path': "/v1/devices", 'scope': "devices:write", 'idempotent': false, 'status': 200},
   "listDidRoutes": {'method': "get", 'path': "/v1/did-routes", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "listDids": {'method': "get", 'path': "/v1/dids", 'scope': "numbers:read", 'idempotent': false, 'status': 200},
   "listIvrFlows": {'method': "get", 'path': "/v1/ivr/flows", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
   "listMetaConnections": {'method': "get", 'path': "/v1/integrations/meta/connections", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
+  "listRecordings": {'method': "get", 'path': "/v1/recordings", 'scope': "recordings:read", 'idempotent': false, 'status': 200},
   "listStatements": {'method': "get", 'path': "/v1/billing/statements", 'scope': "billing:read", 'idempotent': false, 'status': 200},
   "listTenants": {'method': "get", 'path': "/v1/tenants", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
   "listVoiceAccounts": {'method': "get", 'path': "/v1/voice-accounts", 'scope': "sip:endpoints", 'idempotent': false, 'status': 200},
   "listWebhooks": {'method': "get", 'path': "/v1/webhooks", 'scope': "webhooks:manage", 'idempotent': false, 'status': 200},
   "me": {'method': "get", 'path': "/v1/me", 'scope': null, 'idempotent': false, 'status': 200},
+  "mergeCalls": {'method': "post", 'path': "/v1/calls/{id}/merge", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "muteCall": {'method': "post", 'path': "/v1/calls/{id}/mute", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "openapi": {'method': "get", 'path': "/v1/openapi.json", 'scope': null, 'idempotent': false, 'status': 200},
+  "parkCall": {'method': "post", 'path': "/v1/calls/{id}/park", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "pauseCallRecording": {'method': "post", 'path': "/v1/calls/{id}/recording/pause", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "playCallAudio": {'method': "post", 'path': "/v1/calls/{id}/play", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "provisionBizenlyWorkstation": {'method': "post", 'path': "/v1/bizenly/workstations/{workstationId}/provision", 'scope': "tenants:provision", 'idempotent': true, 'status': 200},
   "provisionMeta": {'method': "post", 'path': "/v1/integrations/meta/connections", 'scope': "meta:provision", 'idempotent': true, 'status': 200},
   "publishAiAgent": {'method': "post", 'path': "/v1/ai/agents/{id}/publish", 'scope': "ai:manage", 'idempotent': true, 'status': 200},
@@ -55,18 +131,28 @@ const Map<String, Map<String, Object?>> operations = {
   "rejectCall": {'method': "post", 'path': "/v1/calls/{id}/reject", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "rejoinCall": {'method': "post", 'path': "/v1/calls/{id}/rejoin", 'scope': "calls:control", 'idempotent': false, 'status': 200},
   "relayMetaWebhook": {'method': "post", 'path': "/v1/integrations/meta/webhook-relay", 'scope': "meta:provision", 'idempotent': false, 'status': 200},
+  "removeCallParticipant": {'method': "post", 'path': "/v1/calls/{id}/participants/{legId}/remove", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "requestCallPermission": {'method': "post", 'path': "/v1/integrations/meta/connections/{id}/permission-requests", 'scope': "whatsapp:permissions", 'idempotent': true, 'status': 200},
   "resolveBizenlyStorefront": {'method': "get", 'path': "/v1/bizenly/storefronts/resolve", 'scope': "tenants:read", 'idempotent': false, 'status': 200},
+  "resumeCall": {'method': "post", 'path': "/v1/calls/{id}/resume", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "resumeCallRecording": {'method': "post", 'path': "/v1/calls/{id}/recording/resume", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "retrieveCall": {'method': "post", 'path': "/v1/calls/{id}/retrieve", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "revokeDevice": {'method': "post", 'path': "/v1/devices/{id}/revoke", 'scope': "devices:write", 'idempotent': true, 'status': 200},
   "rollbackIvrFlow": {'method': "post", 'path': "/v1/ivr/flows/{id}/rollback", 'scope': "ivr:manage", 'idempotent': true, 'status': 200},
   "rotateVoiceAccount": {'method': "post", 'path': "/v1/voice-accounts/{id}/rotate", 'scope': "sip:endpoints", 'idempotent': true, 'status': 200},
+  "sendCallDtmf": {'method': "post", 'path': "/v1/calls/{id}/dtmf", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "setDidRoute": {'method': "post", 'path': "/v1/did-routes", 'scope': "numbers:route", 'idempotent': true, 'status': 200},
   "setMetaRoute": {'method': "patch", 'path': "/v1/integrations/meta/connections/{id}/route", 'scope': "numbers:route", 'idempotent': false, 'status': 200},
+  "startAttendedTransfer": {'method': "post", 'path': "/v1/calls/{id}/transfer/attended", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "startCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/start", 'scope': "ai:control", 'idempotent': true, 'status': 200},
+  "startCallRecording": {'method': "post", 'path': "/v1/calls/{id}/recording/start", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "startCallTranslation": {'method': "post", 'path': "/v1/calls/{id}/translation/start", 'scope': "ai:control", 'idempotent': true, 'status': 200},
   "stopCallAi": {'method': "post", 'path': "/v1/calls/{id}/ai/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
+  "stopCallRecording": {'method': "post", 'path': "/v1/calls/{id}/recording/stop", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "stopCallTranslation": {'method': "post", 'path': "/v1/calls/{id}/translation/stop", 'scope': "ai:control", 'idempotent': true, 'status': 200},
   "token": {'method': "post", 'path': "/v1/auth/token", 'scope': null, 'idempotent': false, 'status': 200},
+  "transferCall": {'method': "post", 'path': "/v1/calls/{id}/transfer", 'scope': "calls:control", 'idempotent': true, 'status': 200},
+  "unmuteCall": {'method': "post", 'path': "/v1/calls/{id}/unmute", 'scope': "calls:control", 'idempotent': true, 'status': 200},
   "updateAiAgentDraft": {'method': "patch", 'path': "/v1/ai/agents/{id}/draft", 'scope': "ai:manage", 'idempotent': false, 'status': 200},
   "updateDeviceToken": {'method': "post", 'path': "/v1/devices/{id}/token", 'scope': "devices:write", 'idempotent': true, 'status': 200},
   "updateIvrFlowDraft": {'method': "patch", 'path': "/v1/ivr/flows/{id}/draft", 'scope': "ivr:manage", 'idempotent': false, 'status': 200},
@@ -91,6 +177,22 @@ class ActiveCallsResponse {
       };
 }
 
+class AddCallParticipantRequest {
+  final String targetVoiceAccountId;
+
+  const AddCallParticipantRequest({
+    required this.targetVoiceAccountId,
+  });
+
+  factory AddCallParticipantRequest.fromJson(Map<String, dynamic> json) => AddCallParticipantRequest(
+        targetVoiceAccountId: json["targetVoiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "targetVoiceAccountId": targetVoiceAccountId,
+      };
+}
+
 class AddOptOutRequest {
   final String number;
   final String? scope;
@@ -112,6 +214,26 @@ class AddOptOutRequest {
         "number": number,
         if (scope != null) "scope": scope!,
         if (reason != null) "reason": reason!,
+      };
+}
+
+class AddedParticipant {
+  final bool ok;
+  final String? legId;
+
+  const AddedParticipant({
+    required this.ok,
+    this.legId,
+  });
+
+  factory AddedParticipant.fromJson(Map<String, dynamic> json) => AddedParticipant(
+        ok: json["ok"] as bool,
+        legId: json["legId"] == null ? null : json["legId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+        if (legId != null) "legId": legId!,
       };
 }
 
@@ -628,6 +750,4210 @@ class BizenlyWorkstation {
       };
 }
 
+class BzAgency {
+  final String agencyId;
+  final String? name;
+  final String status;
+  final int workstations;
+  final int version;
+  final String createdAt;
+  final String updatedAt;
+
+  const BzAgency({
+    required this.agencyId,
+    this.name,
+    required this.status,
+    required this.workstations,
+    required this.version,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory BzAgency.fromJson(Map<String, dynamic> json) => BzAgency(
+        agencyId: json["agencyId"] as String,
+        name: json["name"] == null ? null : json["name"] as String,
+        status: json["status"] as String,
+        workstations: (json["workstations"] as num).toInt(),
+        version: (json["version"] as num).toInt(),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "agencyId": agencyId,
+        if (name != null) "name": name!,
+        "status": status,
+        "workstations": workstations,
+        "version": version,
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+      };
+}
+
+class BzAllocateChannelsRequest {
+  final String? mode;
+  final int channels;
+  final int? burst;
+  final int? inboundMax;
+  final int? outboundMax;
+  final int? cps;
+  final int? maxCallDurationSec;
+  final int? dailyMinutes;
+  final int? monthlyMinutes;
+  final int? aiSessions;
+  final int? translationSessions;
+  final int? conferenceLegs;
+  final int? aiBudgetMinor;
+  final int? expectedVersion;
+  final String workstationId;
+
+  const BzAllocateChannelsRequest({
+    this.mode,
+    required this.channels,
+    this.burst,
+    this.inboundMax,
+    this.outboundMax,
+    this.cps,
+    this.maxCallDurationSec,
+    this.dailyMinutes,
+    this.monthlyMinutes,
+    this.aiSessions,
+    this.translationSessions,
+    this.conferenceLegs,
+    this.aiBudgetMinor,
+    this.expectedVersion,
+    required this.workstationId,
+  });
+
+  factory BzAllocateChannelsRequest.fromJson(Map<String, dynamic> json) => BzAllocateChannelsRequest(
+        mode: json["mode"] == null ? null : json["mode"] as String,
+        channels: (json["channels"] as num).toInt(),
+        burst: json["burst"] == null ? null : (json["burst"] as num).toInt(),
+        inboundMax: json["inboundMax"] == null ? null : (json["inboundMax"] as num).toInt(),
+        outboundMax: json["outboundMax"] == null ? null : (json["outboundMax"] as num).toInt(),
+        cps: json["cps"] == null ? null : (json["cps"] as num).toInt(),
+        maxCallDurationSec: json["maxCallDurationSec"] == null ? null : (json["maxCallDurationSec"] as num).toInt(),
+        dailyMinutes: json["dailyMinutes"] == null ? null : (json["dailyMinutes"] as num).toInt(),
+        monthlyMinutes: json["monthlyMinutes"] == null ? null : (json["monthlyMinutes"] as num).toInt(),
+        aiSessions: json["aiSessions"] == null ? null : (json["aiSessions"] as num).toInt(),
+        translationSessions: json["translationSessions"] == null ? null : (json["translationSessions"] as num).toInt(),
+        conferenceLegs: json["conferenceLegs"] == null ? null : (json["conferenceLegs"] as num).toInt(),
+        aiBudgetMinor: json["aiBudgetMinor"] == null ? null : (json["aiBudgetMinor"] as num).toInt(),
+        expectedVersion: json["expectedVersion"] == null ? null : (json["expectedVersion"] as num).toInt(),
+        workstationId: json["workstationId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (mode != null) "mode": mode!,
+        "channels": channels,
+        if (burst != null) "burst": burst!,
+        if (inboundMax != null) "inboundMax": inboundMax!,
+        if (outboundMax != null) "outboundMax": outboundMax!,
+        if (cps != null) "cps": cps!,
+        if (maxCallDurationSec != null) "maxCallDurationSec": maxCallDurationSec!,
+        if (dailyMinutes != null) "dailyMinutes": dailyMinutes!,
+        if (monthlyMinutes != null) "monthlyMinutes": monthlyMinutes!,
+        if (aiSessions != null) "aiSessions": aiSessions!,
+        if (translationSessions != null) "translationSessions": translationSessions!,
+        if (conferenceLegs != null) "conferenceLegs": conferenceLegs!,
+        if (aiBudgetMinor != null) "aiBudgetMinor": aiBudgetMinor!,
+        if (expectedVersion != null) "expectedVersion": expectedVersion!,
+        "workstationId": workstationId,
+      };
+}
+
+class BzArchiveWorkstationRequest {
+  final bool? endActiveCalls;
+  final String? reason;
+
+  const BzArchiveWorkstationRequest({
+    this.endActiveCalls,
+    this.reason,
+  });
+
+  factory BzArchiveWorkstationRequest.fromJson(Map<String, dynamic> json) => BzArchiveWorkstationRequest(
+        endActiveCalls: json["endActiveCalls"] == null ? null : json["endActiveCalls"] as bool,
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (endActiveCalls != null) "endActiveCalls": endActiveCalls!,
+        if (reason != null) "reason": reason!,
+      };
+}
+
+class BzAssignDidRequest {
+  final String? didId;
+  final String? number;
+  final String? reservationId;
+  final String workstationId;
+  final bool? setDefaultIncoming;
+  final bool? setDefaultOutgoing;
+  final String? note;
+
+  const BzAssignDidRequest({
+    this.didId,
+    this.number,
+    this.reservationId,
+    required this.workstationId,
+    this.setDefaultIncoming,
+    this.setDefaultOutgoing,
+    this.note,
+  });
+
+  factory BzAssignDidRequest.fromJson(Map<String, dynamic> json) => BzAssignDidRequest(
+        didId: json["didId"] == null ? null : json["didId"] as String,
+        number: json["number"] == null ? null : json["number"] as String,
+        reservationId: json["reservationId"] == null ? null : json["reservationId"] as String,
+        workstationId: json["workstationId"] as String,
+        setDefaultIncoming: json["setDefaultIncoming"] == null ? null : json["setDefaultIncoming"] as bool,
+        setDefaultOutgoing: json["setDefaultOutgoing"] == null ? null : json["setDefaultOutgoing"] as bool,
+        note: json["note"] == null ? null : json["note"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (didId != null) "didId": didId!,
+        if (number != null) "number": number!,
+        if (reservationId != null) "reservationId": reservationId!,
+        "workstationId": workstationId,
+        if (setDefaultIncoming != null) "setDefaultIncoming": setDefaultIncoming!,
+        if (setDefaultOutgoing != null) "setDefaultOutgoing": setDefaultOutgoing!,
+        if (note != null) "note": note!,
+      };
+}
+
+class BzBulkAssignDidsRequest {
+  final String workstationId;
+  final List<BzBulkAssignDidsRequestItemsItem> items;
+  final String? note;
+
+  const BzBulkAssignDidsRequest({
+    required this.workstationId,
+    required this.items,
+    this.note,
+  });
+
+  factory BzBulkAssignDidsRequest.fromJson(Map<String, dynamic> json) => BzBulkAssignDidsRequest(
+        workstationId: json["workstationId"] as String,
+        items: (json["items"] as List<dynamic>).map((e) => BzBulkAssignDidsRequestItemsItem.fromJson(e as Map<String, dynamic>)).toList(),
+        note: json["note"] == null ? null : json["note"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        "items": items.map((e) => e.toJson()).toList(),
+        if (note != null) "note": note!,
+      };
+}
+
+class BzBulkAssignDidsRequestItemsItem {
+  final String? didId;
+  final String? number;
+  final String? reservationId;
+
+  const BzBulkAssignDidsRequestItemsItem({
+    this.didId,
+    this.number,
+    this.reservationId,
+  });
+
+  factory BzBulkAssignDidsRequestItemsItem.fromJson(Map<String, dynamic> json) => BzBulkAssignDidsRequestItemsItem(
+        didId: json["didId"] == null ? null : json["didId"] as String,
+        number: json["number"] == null ? null : json["number"] as String,
+        reservationId: json["reservationId"] == null ? null : json["reservationId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (didId != null) "didId": didId!,
+        if (number != null) "number": number!,
+        if (reservationId != null) "reservationId": reservationId!,
+      };
+}
+
+/// Each item succeeds or fails on its own.
+class BzBulkAssignResult {
+  final String operationId;
+  final int succeeded;
+  final int failed;
+  final List<BzBulkAssignResultResultsItem> results;
+
+  const BzBulkAssignResult({
+    required this.operationId,
+    required this.succeeded,
+    required this.failed,
+    required this.results,
+  });
+
+  factory BzBulkAssignResult.fromJson(Map<String, dynamic> json) => BzBulkAssignResult(
+        operationId: json["operationId"] as String,
+        succeeded: (json["succeeded"] as num).toInt(),
+        failed: (json["failed"] as num).toInt(),
+        results: (json["results"] as List<dynamic>).map((e) => BzBulkAssignResultResultsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "operationId": operationId,
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzBulkAssignResultResultsItem {
+  final int index;
+  final String? didId;
+  final String? number;
+  final bool ok;
+  final BzDid? did;
+  final BzBulkAssignResultResultsItemError? error;
+
+  const BzBulkAssignResultResultsItem({
+    required this.index,
+    this.didId,
+    this.number,
+    required this.ok,
+    this.did,
+    this.error,
+  });
+
+  factory BzBulkAssignResultResultsItem.fromJson(Map<String, dynamic> json) => BzBulkAssignResultResultsItem(
+        index: (json["index"] as num).toInt(),
+        didId: json["didId"] == null ? null : json["didId"] as String,
+        number: json["number"] == null ? null : json["number"] as String,
+        ok: json["ok"] as bool,
+        did: json["did"] == null ? null : BzDid.fromJson(json["did"] as Map<String, dynamic>),
+        error: json["error"] == null ? null : BzBulkAssignResultResultsItemError.fromJson(json["error"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "index": index,
+        if (didId != null) "didId": didId!,
+        if (number != null) "number": number!,
+        "ok": ok,
+        if (did != null) "did": did!.toJson(),
+        if (error != null) "error": error!.toJson(),
+      };
+}
+
+class BzBulkAssignResultResultsItemError {
+  final String code;
+  final String message;
+
+  const BzBulkAssignResultResultsItemError({
+    required this.code,
+    required this.message,
+  });
+
+  factory BzBulkAssignResultResultsItemError.fromJson(Map<String, dynamic> json) => BzBulkAssignResultResultsItemError(
+        code: json["code"] as String,
+        message: json["message"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "code": code,
+        "message": message,
+      };
+}
+
+/// What this server and this application can do right now, computed from real state.
+class BzCapabilities {
+  final String applicationId;
+  final String apiVersion;
+  final String integrationVersion;
+  final List<String> supportedIntegrationVersions;
+  final String runtimeMode;
+  final BzCapabilitiesFeatures features;
+  final List<String> scopes;
+  final List<String> operations;
+  final List<BzCapabilitiesCommonOperationsItem> commonOperations;
+
+  const BzCapabilities({
+    required this.applicationId,
+    required this.apiVersion,
+    required this.integrationVersion,
+    required this.supportedIntegrationVersions,
+    required this.runtimeMode,
+    required this.features,
+    required this.scopes,
+    required this.operations,
+    required this.commonOperations,
+  });
+
+  factory BzCapabilities.fromJson(Map<String, dynamic> json) => BzCapabilities(
+        applicationId: json["applicationId"] as String,
+        apiVersion: json["apiVersion"] as String,
+        integrationVersion: json["integrationVersion"] as String,
+        supportedIntegrationVersions: (json["supportedIntegrationVersions"] as List<dynamic>).map((e) => e as String).toList(),
+        runtimeMode: json["runtimeMode"] as String,
+        features: BzCapabilitiesFeatures.fromJson(json["features"] as Map<String, dynamic>),
+        scopes: (json["scopes"] as List<dynamic>).map((e) => e as String).toList(),
+        operations: (json["operations"] as List<dynamic>).map((e) => e as String).toList(),
+        commonOperations: (json["commonOperations"] as List<dynamic>).map((e) => BzCapabilitiesCommonOperationsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "applicationId": applicationId,
+        "apiVersion": apiVersion,
+        "integrationVersion": integrationVersion,
+        "supportedIntegrationVersions": supportedIntegrationVersions.map((e) => e).toList(),
+        "runtimeMode": runtimeMode,
+        "features": features.toJson(),
+        "scopes": scopes.map((e) => e).toList(),
+        "operations": operations.map((e) => e).toList(),
+        "commonOperations": commonOperations.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzCapabilitiesCommonOperationsItem {
+  final String operationId;
+  final String method;
+  final String path;
+  final String? scope;
+  final bool available;
+
+  const BzCapabilitiesCommonOperationsItem({
+    required this.operationId,
+    required this.method,
+    required this.path,
+    this.scope,
+    required this.available,
+  });
+
+  factory BzCapabilitiesCommonOperationsItem.fromJson(Map<String, dynamic> json) => BzCapabilitiesCommonOperationsItem(
+        operationId: json["operationId"] as String,
+        method: json["method"] as String,
+        path: json["path"] as String,
+        scope: json["scope"] == null ? null : json["scope"] as String,
+        available: json["available"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "operationId": operationId,
+        "method": method,
+        "path": path,
+        if (scope != null) "scope": scope!,
+        "available": available,
+      };
+}
+
+class BzCapabilitiesFeatures {
+  final String workstationManagement;
+  final bool didSelfService;
+  final bool channelSelfService;
+  final bool webhookSelfService;
+  final String capacityEnforcement;
+  final String whatsappCalling;
+  final String ivr;
+  final String aiCalling;
+  final String translation;
+  final String recordings;
+  final String webrtc;
+  final String mobilePush;
+
+  const BzCapabilitiesFeatures({
+    required this.workstationManagement,
+    required this.didSelfService,
+    required this.channelSelfService,
+    required this.webhookSelfService,
+    required this.capacityEnforcement,
+    required this.whatsappCalling,
+    required this.ivr,
+    required this.aiCalling,
+    required this.translation,
+    required this.recordings,
+    required this.webrtc,
+    required this.mobilePush,
+  });
+
+  factory BzCapabilitiesFeatures.fromJson(Map<String, dynamic> json) => BzCapabilitiesFeatures(
+        workstationManagement: json["workstationManagement"] as String,
+        didSelfService: json["didSelfService"] as bool,
+        channelSelfService: json["channelSelfService"] as bool,
+        webhookSelfService: json["webhookSelfService"] as bool,
+        capacityEnforcement: json["capacityEnforcement"] as String,
+        whatsappCalling: json["whatsappCalling"] as String,
+        ivr: json["ivr"] as String,
+        aiCalling: json["aiCalling"] as String,
+        translation: json["translation"] as String,
+        recordings: json["recordings"] as String,
+        webrtc: json["webrtc"] as String,
+        mobilePush: json["mobilePush"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationManagement": workstationManagement,
+        "didSelfService": didSelfService,
+        "channelSelfService": channelSelfService,
+        "webhookSelfService": webhookSelfService,
+        "capacityEnforcement": capacityEnforcement,
+        "whatsappCalling": whatsappCalling,
+        "ivr": ivr,
+        "aiCalling": aiCalling,
+        "translation": translation,
+        "recordings": recordings,
+        "webrtc": webrtc,
+        "mobilePush": mobilePush,
+      };
+}
+
+class BzChange {
+  final int seq;
+  final String resourceType;
+  final String resourceId;
+  final int version;
+  final String op;
+  final String? workstationId;
+  final String at;
+  final Map<String, dynamic>? data;
+
+  const BzChange({
+    required this.seq,
+    required this.resourceType,
+    required this.resourceId,
+    required this.version,
+    required this.op,
+    this.workstationId,
+    required this.at,
+    this.data,
+  });
+
+  factory BzChange.fromJson(Map<String, dynamic> json) => BzChange(
+        seq: (json["seq"] as num).toInt(),
+        resourceType: json["resourceType"] as String,
+        resourceId: json["resourceId"] as String,
+        version: (json["version"] as num).toInt(),
+        op: json["op"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        at: json["at"] as String,
+        data: json["data"] == null ? null : json["data"] as Map<String, dynamic>,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "seq": seq,
+        "resourceType": resourceType,
+        "resourceId": resourceId,
+        "version": version,
+        "op": op,
+        if (workstationId != null) "workstationId": workstationId!,
+        "at": at,
+        if (data != null) "data": data!,
+      };
+}
+
+/// Ordered by seq. A cursor older than the 30-day retention answers 410 cursor_expired: take a new snapshot.
+class BzChanges {
+  final List<BzChange> items;
+  final String nextCursor;
+  final bool hasMore;
+  final int latestSeq;
+
+  const BzChanges({
+    required this.items,
+    required this.nextCursor,
+    required this.hasMore,
+    required this.latestSeq,
+  });
+
+  factory BzChanges.fromJson(Map<String, dynamic> json) => BzChanges(
+        items: (json["items"] as List<dynamic>).map((e) => BzChange.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] as String,
+        hasMore: json["hasMore"] as bool,
+        latestSeq: (json["latestSeq"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        "nextCursor": nextCursor,
+        "hasMore": hasMore,
+        "latestSeq": latestSeq,
+      };
+}
+
+/// Channel and session limits of one workstation and what is in use.
+class BzChannelAllocation {
+  final String? workstationId;
+  final String tenantId;
+  final String? agencyId;
+  final String mode;
+  final int channels;
+  final int burst;
+  final int? inboundMax;
+  final int? outboundMax;
+  final int? cps;
+  final int? maxCallDurationSec;
+  final int? dailyMinutes;
+  final int? monthlyMinutes;
+  final int aiSessions;
+  final int translationSessions;
+  final int conferenceLegs;
+  final int? aiBudgetMinor;
+  final int inUse;
+  final int inUseInbound;
+  final int inUseOutbound;
+  final int aiInUse;
+  final int translationInUse;
+  final int version;
+  final String updatedAt;
+
+  const BzChannelAllocation({
+    this.workstationId,
+    required this.tenantId,
+    this.agencyId,
+    required this.mode,
+    required this.channels,
+    required this.burst,
+    this.inboundMax,
+    this.outboundMax,
+    this.cps,
+    this.maxCallDurationSec,
+    this.dailyMinutes,
+    this.monthlyMinutes,
+    required this.aiSessions,
+    required this.translationSessions,
+    required this.conferenceLegs,
+    this.aiBudgetMinor,
+    required this.inUse,
+    required this.inUseInbound,
+    required this.inUseOutbound,
+    required this.aiInUse,
+    required this.translationInUse,
+    required this.version,
+    required this.updatedAt,
+  });
+
+  factory BzChannelAllocation.fromJson(Map<String, dynamic> json) => BzChannelAllocation(
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        tenantId: json["tenantId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        mode: json["mode"] as String,
+        channels: (json["channels"] as num).toInt(),
+        burst: (json["burst"] as num).toInt(),
+        inboundMax: json["inboundMax"] == null ? null : (json["inboundMax"] as num).toInt(),
+        outboundMax: json["outboundMax"] == null ? null : (json["outboundMax"] as num).toInt(),
+        cps: json["cps"] == null ? null : (json["cps"] as num).toInt(),
+        maxCallDurationSec: json["maxCallDurationSec"] == null ? null : (json["maxCallDurationSec"] as num).toInt(),
+        dailyMinutes: json["dailyMinutes"] == null ? null : (json["dailyMinutes"] as num).toInt(),
+        monthlyMinutes: json["monthlyMinutes"] == null ? null : (json["monthlyMinutes"] as num).toInt(),
+        aiSessions: (json["aiSessions"] as num).toInt(),
+        translationSessions: (json["translationSessions"] as num).toInt(),
+        conferenceLegs: (json["conferenceLegs"] as num).toInt(),
+        aiBudgetMinor: json["aiBudgetMinor"] == null ? null : (json["aiBudgetMinor"] as num).toInt(),
+        inUse: (json["inUse"] as num).toInt(),
+        inUseInbound: (json["inUseInbound"] as num).toInt(),
+        inUseOutbound: (json["inUseOutbound"] as num).toInt(),
+        aiInUse: (json["aiInUse"] as num).toInt(),
+        translationInUse: (json["translationInUse"] as num).toInt(),
+        version: (json["version"] as num).toInt(),
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (workstationId != null) "workstationId": workstationId!,
+        "tenantId": tenantId,
+        if (agencyId != null) "agencyId": agencyId!,
+        "mode": mode,
+        "channels": channels,
+        "burst": burst,
+        if (inboundMax != null) "inboundMax": inboundMax!,
+        if (outboundMax != null) "outboundMax": outboundMax!,
+        if (cps != null) "cps": cps!,
+        if (maxCallDurationSec != null) "maxCallDurationSec": maxCallDurationSec!,
+        if (dailyMinutes != null) "dailyMinutes": dailyMinutes!,
+        if (monthlyMinutes != null) "monthlyMinutes": monthlyMinutes!,
+        "aiSessions": aiSessions,
+        "translationSessions": translationSessions,
+        "conferenceLegs": conferenceLegs,
+        if (aiBudgetMinor != null) "aiBudgetMinor": aiBudgetMinor!,
+        "inUse": inUse,
+        "inUseInbound": inUseInbound,
+        "inUseOutbound": inUseOutbound,
+        "aiInUse": aiInUse,
+        "translationInUse": translationInUse,
+        "version": version,
+        "updatedAt": updatedAt,
+      };
+}
+
+class BzChannelsUsage {
+  final String applicationId;
+  final String at;
+  final int channelsTotal;
+  final int channelsCommitted;
+  final int inUse;
+  final List<BzChannelsUsageWorkstationsItem> workstations;
+
+  const BzChannelsUsage({
+    required this.applicationId,
+    required this.at,
+    required this.channelsTotal,
+    required this.channelsCommitted,
+    required this.inUse,
+    required this.workstations,
+  });
+
+  factory BzChannelsUsage.fromJson(Map<String, dynamic> json) => BzChannelsUsage(
+        applicationId: json["applicationId"] as String,
+        at: json["at"] as String,
+        channelsTotal: (json["channelsTotal"] as num).toInt(),
+        channelsCommitted: (json["channelsCommitted"] as num).toInt(),
+        inUse: (json["inUse"] as num).toInt(),
+        workstations: (json["workstations"] as List<dynamic>).map((e) => BzChannelsUsageWorkstationsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "applicationId": applicationId,
+        "at": at,
+        "channelsTotal": channelsTotal,
+        "channelsCommitted": channelsCommitted,
+        "inUse": inUse,
+        "workstations": workstations.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzChannelsUsageWorkstationsItem {
+  final String? workstationId;
+  final String tenantId;
+  final String mode;
+  final int channels;
+  final int burst;
+  final int inUse;
+  final int inUseInbound;
+  final int inUseOutbound;
+
+  const BzChannelsUsageWorkstationsItem({
+    this.workstationId,
+    required this.tenantId,
+    required this.mode,
+    required this.channels,
+    required this.burst,
+    required this.inUse,
+    required this.inUseInbound,
+    required this.inUseOutbound,
+  });
+
+  factory BzChannelsUsageWorkstationsItem.fromJson(Map<String, dynamic> json) => BzChannelsUsageWorkstationsItem(
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        tenantId: json["tenantId"] as String,
+        mode: json["mode"] as String,
+        channels: (json["channels"] as num).toInt(),
+        burst: (json["burst"] as num).toInt(),
+        inUse: (json["inUse"] as num).toInt(),
+        inUseInbound: (json["inUseInbound"] as num).toInt(),
+        inUseOutbound: (json["inUseOutbound"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (workstationId != null) "workstationId": workstationId!,
+        "tenantId": tenantId,
+        "mode": mode,
+        "channels": channels,
+        "burst": burst,
+        "inUse": inUse,
+        "inUseInbound": inUseInbound,
+        "inUseOutbound": inUseOutbound,
+      };
+}
+
+class BzCreateSipEndpointRequest {
+  final String workstationId;
+  final String displayName;
+  final String? externalRef;
+  final String? outboundDidId;
+  final List<String>? allowedPrefixes;
+  final List<String>? codecs;
+  final int? maxContacts;
+  final bool? webrtc;
+  final String? incomingMode;
+
+  const BzCreateSipEndpointRequest({
+    required this.workstationId,
+    required this.displayName,
+    this.externalRef,
+    this.outboundDidId,
+    this.allowedPrefixes,
+    this.codecs,
+    this.maxContacts,
+    this.webrtc,
+    this.incomingMode,
+  });
+
+  factory BzCreateSipEndpointRequest.fromJson(Map<String, dynamic> json) => BzCreateSipEndpointRequest(
+        workstationId: json["workstationId"] as String,
+        displayName: json["displayName"] as String,
+        externalRef: json["externalRef"] == null ? null : json["externalRef"] as String,
+        outboundDidId: json["outboundDidId"] == null ? null : json["outboundDidId"] as String,
+        allowedPrefixes: json["allowedPrefixes"] == null ? null : (json["allowedPrefixes"] as List<dynamic>).map((e) => e as String).toList(),
+        codecs: json["codecs"] == null ? null : (json["codecs"] as List<dynamic>).map((e) => e as String).toList(),
+        maxContacts: json["maxContacts"] == null ? null : (json["maxContacts"] as num).toInt(),
+        webrtc: json["webrtc"] == null ? null : json["webrtc"] as bool,
+        incomingMode: json["incomingMode"] == null ? null : json["incomingMode"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        "displayName": displayName,
+        if (externalRef != null) "externalRef": externalRef!,
+        if (outboundDidId != null) "outboundDidId": outboundDidId!,
+        if (allowedPrefixes != null) "allowedPrefixes": allowedPrefixes!.map((e) => e).toList(),
+        if (codecs != null) "codecs": codecs!.map((e) => e).toList(),
+        if (maxContacts != null) "maxContacts": maxContacts!,
+        if (webrtc != null) "webrtc": webrtc!,
+        if (incomingMode != null) "incomingMode": incomingMode!,
+      };
+}
+
+class BzCreateWebhookRequest {
+  final String url;
+  final List<String> events;
+  final String? description;
+
+  const BzCreateWebhookRequest({
+    required this.url,
+    required this.events,
+    this.description,
+  });
+
+  factory BzCreateWebhookRequest.fromJson(Map<String, dynamic> json) => BzCreateWebhookRequest(
+        url: json["url"] as String,
+        events: (json["events"] as List<dynamic>).map((e) => e as String).toList(),
+        description: json["description"] == null ? null : json["description"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "url": url,
+        "events": events.map((e) => e).toList(),
+        if (description != null) "description": description!,
+      };
+}
+
+class BzCreateWorkstationRequest {
+  final String workstationId;
+  final String? agencyId;
+  final String? displayName;
+  final String? agencyName;
+  final String? externalTenantId;
+  final String? subscriptionId;
+  final List<String>? services;
+  final Map<String, String>? metadata;
+
+  const BzCreateWorkstationRequest({
+    required this.workstationId,
+    this.agencyId,
+    this.displayName,
+    this.agencyName,
+    this.externalTenantId,
+    this.subscriptionId,
+    this.services,
+    this.metadata,
+  });
+
+  factory BzCreateWorkstationRequest.fromJson(Map<String, dynamic> json) => BzCreateWorkstationRequest(
+        workstationId: json["workstationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        displayName: json["displayName"] == null ? null : json["displayName"] as String,
+        agencyName: json["agencyName"] == null ? null : json["agencyName"] as String,
+        externalTenantId: json["externalTenantId"] == null ? null : json["externalTenantId"] as String,
+        subscriptionId: json["subscriptionId"] == null ? null : json["subscriptionId"] as String,
+        services: json["services"] == null ? null : (json["services"] as List<dynamic>).map((e) => e as String).toList(),
+        metadata: json["metadata"] == null ? null : (json["metadata"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        if (agencyId != null) "agencyId": agencyId!,
+        if (displayName != null) "displayName": displayName!,
+        if (agencyName != null) "agencyName": agencyName!,
+        if (externalTenantId != null) "externalTenantId": externalTenantId!,
+        if (subscriptionId != null) "subscriptionId": subscriptionId!,
+        if (services != null) "services": services!.map((e) => e).toList(),
+        if (metadata != null) "metadata": metadata!.map((k, v) => MapEntry(k, v)),
+      };
+}
+
+class BzDecommissionWorkstationRequest {
+  final String? activeCalls;
+  final String? reason;
+
+  const BzDecommissionWorkstationRequest({
+    this.activeCalls,
+    this.reason,
+  });
+
+  factory BzDecommissionWorkstationRequest.fromJson(Map<String, dynamic> json) => BzDecommissionWorkstationRequest(
+        activeCalls: json["activeCalls"] == null ? null : json["activeCalls"] as String,
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (activeCalls != null) "activeCalls": activeCalls!,
+        if (reason != null) "reason": reason!,
+      };
+}
+
+/// A DID with its three separate statuses (provider, allocation, operational) and health.
+class BzDid {
+  final String id;
+  final String number;
+  final String? operator;
+  final String? trunkRef;
+  final String? country;
+  final String? region;
+  final String numberType;
+  final BzDidCapabilities capabilities;
+  final String providerStatus;
+  final String allocationStatus;
+  final String operationalStatus;
+  final BzDidHealth health;
+  final String sharing;
+  final int? maxConcurrent;
+  final int activeCalls;
+  final BzDidMonthlyCost? monthlyCost;
+  final BzDidAssignment? assignment;
+  final BzDidReservation_? reservation;
+  final String? quarantineUntil;
+  final String? lastVerifiedAt;
+  final String? lastSuccessAt;
+  final String? channelPoolId;
+  final Map<String, String> meta;
+  final int version;
+  final String updatedAt;
+
+  const BzDid({
+    required this.id,
+    required this.number,
+    this.operator,
+    this.trunkRef,
+    this.country,
+    this.region,
+    required this.numberType,
+    required this.capabilities,
+    required this.providerStatus,
+    required this.allocationStatus,
+    required this.operationalStatus,
+    required this.health,
+    required this.sharing,
+    this.maxConcurrent,
+    required this.activeCalls,
+    this.monthlyCost,
+    this.assignment,
+    this.reservation,
+    this.quarantineUntil,
+    this.lastVerifiedAt,
+    this.lastSuccessAt,
+    this.channelPoolId,
+    required this.meta,
+    required this.version,
+    required this.updatedAt,
+  });
+
+  factory BzDid.fromJson(Map<String, dynamic> json) => BzDid(
+        id: json["id"] as String,
+        number: json["number"] as String,
+        operator: json["operator"] == null ? null : json["operator"] as String,
+        trunkRef: json["trunkRef"] == null ? null : json["trunkRef"] as String,
+        country: json["country"] == null ? null : json["country"] as String,
+        region: json["region"] == null ? null : json["region"] as String,
+        numberType: json["numberType"] as String,
+        capabilities: BzDidCapabilities.fromJson(json["capabilities"] as Map<String, dynamic>),
+        providerStatus: json["providerStatus"] as String,
+        allocationStatus: json["allocationStatus"] as String,
+        operationalStatus: json["operationalStatus"] as String,
+        health: BzDidHealth.fromJson(json["health"] as Map<String, dynamic>),
+        sharing: json["sharing"] as String,
+        maxConcurrent: json["maxConcurrent"] == null ? null : (json["maxConcurrent"] as num).toInt(),
+        activeCalls: (json["activeCalls"] as num).toInt(),
+        monthlyCost: json["monthlyCost"] == null ? null : BzDidMonthlyCost.fromJson(json["monthlyCost"] as Map<String, dynamic>),
+        assignment: json["assignment"] == null ? null : BzDidAssignment.fromJson(json["assignment"] as Map<String, dynamic>),
+        reservation: json["reservation"] == null ? null : BzDidReservation_.fromJson(json["reservation"] as Map<String, dynamic>),
+        quarantineUntil: json["quarantineUntil"] == null ? null : json["quarantineUntil"] as String,
+        lastVerifiedAt: json["lastVerifiedAt"] == null ? null : json["lastVerifiedAt"] as String,
+        lastSuccessAt: json["lastSuccessAt"] == null ? null : json["lastSuccessAt"] as String,
+        channelPoolId: json["channelPoolId"] == null ? null : json["channelPoolId"] as String,
+        meta: (json["meta"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+        version: (json["version"] as num).toInt(),
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "number": number,
+        if (operator != null) "operator": operator!,
+        if (trunkRef != null) "trunkRef": trunkRef!,
+        if (country != null) "country": country!,
+        if (region != null) "region": region!,
+        "numberType": numberType,
+        "capabilities": capabilities.toJson(),
+        "providerStatus": providerStatus,
+        "allocationStatus": allocationStatus,
+        "operationalStatus": operationalStatus,
+        "health": health.toJson(),
+        "sharing": sharing,
+        if (maxConcurrent != null) "maxConcurrent": maxConcurrent!,
+        "activeCalls": activeCalls,
+        if (monthlyCost != null) "monthlyCost": monthlyCost!.toJson(),
+        if (assignment != null) "assignment": assignment!.toJson(),
+        if (reservation != null) "reservation": reservation!.toJson(),
+        if (quarantineUntil != null) "quarantineUntil": quarantineUntil!,
+        if (lastVerifiedAt != null) "lastVerifiedAt": lastVerifiedAt!,
+        if (lastSuccessAt != null) "lastSuccessAt": lastSuccessAt!,
+        if (channelPoolId != null) "channelPoolId": channelPoolId!,
+        "meta": meta.map((k, v) => MapEntry(k, v)),
+        "version": version,
+        "updatedAt": updatedAt,
+      };
+}
+
+class BzDidAssignment {
+  final String? workstationId;
+  final String? agencyId;
+  final String? tenantId;
+  final String? inboundVoiceAccountId;
+  final String assignedAt;
+
+  const BzDidAssignment({
+    this.workstationId,
+    this.agencyId,
+    this.tenantId,
+    this.inboundVoiceAccountId,
+    required this.assignedAt,
+  });
+
+  factory BzDidAssignment.fromJson(Map<String, dynamic> json) => BzDidAssignment(
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        inboundVoiceAccountId: json["inboundVoiceAccountId"] == null ? null : json["inboundVoiceAccountId"] as String,
+        assignedAt: json["assignedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (workstationId != null) "workstationId": workstationId!,
+        if (agencyId != null) "agencyId": agencyId!,
+        if (tenantId != null) "tenantId": tenantId!,
+        if (inboundVoiceAccountId != null) "inboundVoiceAccountId": inboundVoiceAccountId!,
+        "assignedAt": assignedAt,
+      };
+}
+
+class BzDidCapabilities {
+  final bool inbound;
+  final bool outbound;
+  final bool callerId;
+
+  const BzDidCapabilities({
+    required this.inbound,
+    required this.outbound,
+    required this.callerId,
+  });
+
+  factory BzDidCapabilities.fromJson(Map<String, dynamic> json) => BzDidCapabilities(
+        inbound: json["inbound"] as bool,
+        outbound: json["outbound"] as bool,
+        callerId: json["callerId"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "inbound": inbound,
+        "outbound": outbound,
+        "callerId": callerId,
+      };
+}
+
+class BzDidHealth {
+  final String state;
+  final String? failureClass;
+  final String? failureReason;
+  final String? since;
+
+  const BzDidHealth({
+    required this.state,
+    this.failureClass,
+    this.failureReason,
+    this.since,
+  });
+
+  factory BzDidHealth.fromJson(Map<String, dynamic> json) => BzDidHealth(
+        state: json["state"] as String,
+        failureClass: json["failureClass"] == null ? null : json["failureClass"] as String,
+        failureReason: json["failureReason"] == null ? null : json["failureReason"] as String,
+        since: json["since"] == null ? null : json["since"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "state": state,
+        if (failureClass != null) "failureClass": failureClass!,
+        if (failureReason != null) "failureReason": failureReason!,
+        if (since != null) "since": since!,
+      };
+}
+
+/// Result of a DID verification. It does not place a call.
+class BzDidHealthCheck {
+  final String didId;
+  final String number;
+  final String at;
+  final BzDidHealthCheckResult result;
+  final String operationalStatus;
+  final List<BzDidHealthCheckChecksItem> checks;
+
+  const BzDidHealthCheck({
+    required this.didId,
+    required this.number,
+    required this.at,
+    required this.result,
+    required this.operationalStatus,
+    required this.checks,
+  });
+
+  factory BzDidHealthCheck.fromJson(Map<String, dynamic> json) => BzDidHealthCheck(
+        didId: json["didId"] as String,
+        number: json["number"] as String,
+        at: json["at"] as String,
+        result: BzDidHealthCheckResult.fromJson(json["result"] as Map<String, dynamic>),
+        operationalStatus: json["operationalStatus"] as String,
+        checks: (json["checks"] as List<dynamic>).map((e) => BzDidHealthCheckChecksItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "didId": didId,
+        "number": number,
+        "at": at,
+        "result": result.toJson(),
+        "operationalStatus": operationalStatus,
+        "checks": checks.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzDidHealthCheckChecksItem {
+  final String name;
+  final bool ok;
+  final String detail;
+
+  const BzDidHealthCheckChecksItem({
+    required this.name,
+    required this.ok,
+    required this.detail,
+  });
+
+  factory BzDidHealthCheckChecksItem.fromJson(Map<String, dynamic> json) => BzDidHealthCheckChecksItem(
+        name: json["name"] as String,
+        ok: json["ok"] as bool,
+        detail: json["detail"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "name": name,
+        "ok": ok,
+        "detail": detail,
+      };
+}
+
+class BzDidHealthCheckResult {
+  final String state;
+  final String? failureClass;
+  final String? failureReason;
+  final String? since;
+
+  const BzDidHealthCheckResult({
+    required this.state,
+    this.failureClass,
+    this.failureReason,
+    this.since,
+  });
+
+  factory BzDidHealthCheckResult.fromJson(Map<String, dynamic> json) => BzDidHealthCheckResult(
+        state: json["state"] as String,
+        failureClass: json["failureClass"] == null ? null : json["failureClass"] as String,
+        failureReason: json["failureReason"] == null ? null : json["failureReason"] as String,
+        since: json["since"] == null ? null : json["since"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "state": state,
+        if (failureClass != null) "failureClass": failureClass!,
+        if (failureReason != null) "failureReason": failureReason!,
+        if (since != null) "since": since!,
+      };
+}
+
+/// One assignment period of a DID within this application. Periods of other applications are never shown.
+class BzDidHistoryEntry {
+  final String id;
+  final String number;
+  final String? workstationId;
+  final String? agencyId;
+  final String startedAt;
+  final String? endedAt;
+  final String? endReason;
+  final String? replaces;
+  final String? replacedBy;
+
+  const BzDidHistoryEntry({
+    required this.id,
+    required this.number,
+    this.workstationId,
+    this.agencyId,
+    required this.startedAt,
+    this.endedAt,
+    this.endReason,
+    this.replaces,
+    this.replacedBy,
+  });
+
+  factory BzDidHistoryEntry.fromJson(Map<String, dynamic> json) => BzDidHistoryEntry(
+        id: json["id"] as String,
+        number: json["number"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        startedAt: json["startedAt"] as String,
+        endedAt: json["endedAt"] == null ? null : json["endedAt"] as String,
+        endReason: json["endReason"] == null ? null : json["endReason"] as String,
+        replaces: json["replaces"] == null ? null : json["replaces"] as String,
+        replacedBy: json["replacedBy"] == null ? null : json["replacedBy"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "number": number,
+        if (workstationId != null) "workstationId": workstationId!,
+        if (agencyId != null) "agencyId": agencyId!,
+        "startedAt": startedAt,
+        if (endedAt != null) "endedAt": endedAt!,
+        if (endReason != null) "endReason": endReason!,
+        if (replaces != null) "replaces": replaces!,
+        if (replacedBy != null) "replacedBy": replacedBy!,
+      };
+}
+
+class BzDidMonthlyCost {
+  final int amountMinor;
+  final String currency;
+
+  const BzDidMonthlyCost({
+    required this.amountMinor,
+    required this.currency,
+  });
+
+  factory BzDidMonthlyCost.fromJson(Map<String, dynamic> json) => BzDidMonthlyCost(
+        amountMinor: (json["amountMinor"] as num).toInt(),
+        currency: json["currency"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "amountMinor": amountMinor,
+        "currency": currency,
+      };
+}
+
+class BzDidReservation {
+  final String id;
+  final String didId;
+  final String number;
+  final String? workstationId;
+  final String state;
+  final String expiresAt;
+  final String createdAt;
+
+  const BzDidReservation({
+    required this.id,
+    required this.didId,
+    required this.number,
+    this.workstationId,
+    required this.state,
+    required this.expiresAt,
+    required this.createdAt,
+  });
+
+  factory BzDidReservation.fromJson(Map<String, dynamic> json) => BzDidReservation(
+        id: json["id"] as String,
+        didId: json["didId"] as String,
+        number: json["number"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        state: json["state"] as String,
+        expiresAt: json["expiresAt"] as String,
+        createdAt: json["createdAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "didId": didId,
+        "number": number,
+        if (workstationId != null) "workstationId": workstationId!,
+        "state": state,
+        "expiresAt": expiresAt,
+        "createdAt": createdAt,
+      };
+}
+
+class BzDidReservation_ {
+  final String id;
+  final String expiresAt;
+
+  const BzDidReservation_({
+    required this.id,
+    required this.expiresAt,
+  });
+
+  factory BzDidReservation_.fromJson(Map<String, dynamic> json) => BzDidReservation_(
+        id: json["id"] as String,
+        expiresAt: json["expiresAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "expiresAt": expiresAt,
+      };
+}
+
+class BzDidResult {
+  final BzDid did;
+
+  const BzDidResult({
+    required this.did,
+  });
+
+  factory BzDidResult.fromJson(Map<String, dynamic> json) => BzDidResult(
+        did: BzDid.fromJson(json["did"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "did": did.toJson(),
+      };
+}
+
+/// What the owner allows this application to manage by itself (all limits are set by the owner).
+class BzEntitlements {
+  final String applicationId;
+  final String workstationManagement;
+  final int maxWorkstations;
+  final int maxAgencies;
+  final bool didSelfService;
+  final String didPool;
+  final int maxDids;
+  final List<String> allowedOperators;
+  final List<String> allowedRegions;
+  final bool channelSelfService;
+  final int channelsTotal;
+  final int channelsCommitted;
+  final int aiSessionsTotal;
+  final int translationSessionsTotal;
+  final int conferenceLegsTotal;
+  final int reservationTtlSeconds;
+  final int quarantineDays;
+  final String releaseActiveCalls;
+  final bool allowCrossWorkstationInternalCalls;
+  final List<String> webhookAllowedHosts;
+  final bool webhookSelfService;
+  final String docsAccess;
+  final int version;
+  final String? updatedAt;
+
+  const BzEntitlements({
+    required this.applicationId,
+    required this.workstationManagement,
+    required this.maxWorkstations,
+    required this.maxAgencies,
+    required this.didSelfService,
+    required this.didPool,
+    required this.maxDids,
+    required this.allowedOperators,
+    required this.allowedRegions,
+    required this.channelSelfService,
+    required this.channelsTotal,
+    required this.channelsCommitted,
+    required this.aiSessionsTotal,
+    required this.translationSessionsTotal,
+    required this.conferenceLegsTotal,
+    required this.reservationTtlSeconds,
+    required this.quarantineDays,
+    required this.releaseActiveCalls,
+    required this.allowCrossWorkstationInternalCalls,
+    required this.webhookAllowedHosts,
+    required this.webhookSelfService,
+    required this.docsAccess,
+    required this.version,
+    this.updatedAt,
+  });
+
+  factory BzEntitlements.fromJson(Map<String, dynamic> json) => BzEntitlements(
+        applicationId: json["applicationId"] as String,
+        workstationManagement: json["workstationManagement"] as String,
+        maxWorkstations: (json["maxWorkstations"] as num).toInt(),
+        maxAgencies: (json["maxAgencies"] as num).toInt(),
+        didSelfService: json["didSelfService"] as bool,
+        didPool: json["didPool"] as String,
+        maxDids: (json["maxDids"] as num).toInt(),
+        allowedOperators: (json["allowedOperators"] as List<dynamic>).map((e) => e as String).toList(),
+        allowedRegions: (json["allowedRegions"] as List<dynamic>).map((e) => e as String).toList(),
+        channelSelfService: json["channelSelfService"] as bool,
+        channelsTotal: (json["channelsTotal"] as num).toInt(),
+        channelsCommitted: (json["channelsCommitted"] as num).toInt(),
+        aiSessionsTotal: (json["aiSessionsTotal"] as num).toInt(),
+        translationSessionsTotal: (json["translationSessionsTotal"] as num).toInt(),
+        conferenceLegsTotal: (json["conferenceLegsTotal"] as num).toInt(),
+        reservationTtlSeconds: (json["reservationTtlSeconds"] as num).toInt(),
+        quarantineDays: (json["quarantineDays"] as num).toInt(),
+        releaseActiveCalls: json["releaseActiveCalls"] as String,
+        allowCrossWorkstationInternalCalls: json["allowCrossWorkstationInternalCalls"] as bool,
+        webhookAllowedHosts: (json["webhookAllowedHosts"] as List<dynamic>).map((e) => e as String).toList(),
+        webhookSelfService: json["webhookSelfService"] as bool,
+        docsAccess: json["docsAccess"] as String,
+        version: (json["version"] as num).toInt(),
+        updatedAt: json["updatedAt"] == null ? null : json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "applicationId": applicationId,
+        "workstationManagement": workstationManagement,
+        "maxWorkstations": maxWorkstations,
+        "maxAgencies": maxAgencies,
+        "didSelfService": didSelfService,
+        "didPool": didPool,
+        "maxDids": maxDids,
+        "allowedOperators": allowedOperators.map((e) => e).toList(),
+        "allowedRegions": allowedRegions.map((e) => e).toList(),
+        "channelSelfService": channelSelfService,
+        "channelsTotal": channelsTotal,
+        "channelsCommitted": channelsCommitted,
+        "aiSessionsTotal": aiSessionsTotal,
+        "translationSessionsTotal": translationSessionsTotal,
+        "conferenceLegsTotal": conferenceLegsTotal,
+        "reservationTtlSeconds": reservationTtlSeconds,
+        "quarantineDays": quarantineDays,
+        "releaseActiveCalls": releaseActiveCalls,
+        "allowCrossWorkstationInternalCalls": allowCrossWorkstationInternalCalls,
+        "webhookAllowedHosts": webhookAllowedHosts.map((e) => e).toList(),
+        "webhookSelfService": webhookSelfService,
+        "docsAccess": docsAccess,
+        "version": version,
+        if (updatedAt != null) "updatedAt": updatedAt!,
+      };
+}
+
+class BzGetDidHistoryResponse {
+  final List<BzDidHistoryEntry> items;
+  final String? nextCursor;
+
+  const BzGetDidHistoryResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzGetDidHistoryResponse.fromJson(Map<String, dynamic> json) => BzGetDidHistoryResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzDidHistoryEntry.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzGetDidReplacementCandidatesResponse {
+  final List<BzDid> items;
+
+  const BzGetDidReplacementCandidatesResponse({
+    required this.items,
+  });
+
+  factory BzGetDidReplacementCandidatesResponse.fromJson(Map<String, dynamic> json) => BzGetDidReplacementCandidatesResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzDid.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+/// Integration health as this server sees it: webhook delivery, sync lag, runtime reachability, bootstrap evidence.
+class BzHealth {
+  final String status;
+  final String checkedAt;
+  final BzHealthApplication application;
+  final BzHealthWebhooks webhooks;
+  final BzHealthSync sync;
+  final BzHealthRuntime runtime;
+  final BzHealthBootstrap bootstrap;
+  final List<BzHealthIssuesItem> issues;
+
+  const BzHealth({
+    required this.status,
+    required this.checkedAt,
+    required this.application,
+    required this.webhooks,
+    required this.sync,
+    required this.runtime,
+    required this.bootstrap,
+    required this.issues,
+  });
+
+  factory BzHealth.fromJson(Map<String, dynamic> json) => BzHealth(
+        status: json["status"] as String,
+        checkedAt: json["checkedAt"] as String,
+        application: BzHealthApplication.fromJson(json["application"] as Map<String, dynamic>),
+        webhooks: BzHealthWebhooks.fromJson(json["webhooks"] as Map<String, dynamic>),
+        sync: BzHealthSync.fromJson(json["sync"] as Map<String, dynamic>),
+        runtime: BzHealthRuntime.fromJson(json["runtime"] as Map<String, dynamic>),
+        bootstrap: BzHealthBootstrap.fromJson(json["bootstrap"] as Map<String, dynamic>),
+        issues: (json["issues"] as List<dynamic>).map((e) => BzHealthIssuesItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "status": status,
+        "checkedAt": checkedAt,
+        "application": application.toJson(),
+        "webhooks": webhooks.toJson(),
+        "sync": sync.toJson(),
+        "runtime": runtime.toJson(),
+        "bootstrap": bootstrap.toJson(),
+        "issues": issues.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzHealthApplication {
+  final String status;
+  final String? lastTokenAt;
+
+  const BzHealthApplication({
+    required this.status,
+    this.lastTokenAt,
+  });
+
+  factory BzHealthApplication.fromJson(Map<String, dynamic> json) => BzHealthApplication(
+        status: json["status"] as String,
+        lastTokenAt: json["lastTokenAt"] == null ? null : json["lastTokenAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "status": status,
+        if (lastTokenAt != null) "lastTokenAt": lastTokenAt!,
+      };
+}
+
+class BzHealthBootstrap {
+  final String? firstTokenAt;
+  final String? firstCapabilitiesAt;
+  final String? webhookVerifiedAt;
+  final String? firstSnapshotAt;
+  final String? activatedAt;
+
+  const BzHealthBootstrap({
+    this.firstTokenAt,
+    this.firstCapabilitiesAt,
+    this.webhookVerifiedAt,
+    this.firstSnapshotAt,
+    this.activatedAt,
+  });
+
+  factory BzHealthBootstrap.fromJson(Map<String, dynamic> json) => BzHealthBootstrap(
+        firstTokenAt: json["firstTokenAt"] == null ? null : json["firstTokenAt"] as String,
+        firstCapabilitiesAt: json["firstCapabilitiesAt"] == null ? null : json["firstCapabilitiesAt"] as String,
+        webhookVerifiedAt: json["webhookVerifiedAt"] == null ? null : json["webhookVerifiedAt"] as String,
+        firstSnapshotAt: json["firstSnapshotAt"] == null ? null : json["firstSnapshotAt"] as String,
+        activatedAt: json["activatedAt"] == null ? null : json["activatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (firstTokenAt != null) "firstTokenAt": firstTokenAt!,
+        if (firstCapabilitiesAt != null) "firstCapabilitiesAt": firstCapabilitiesAt!,
+        if (webhookVerifiedAt != null) "webhookVerifiedAt": webhookVerifiedAt!,
+        if (firstSnapshotAt != null) "firstSnapshotAt": firstSnapshotAt!,
+        if (activatedAt != null) "activatedAt": activatedAt!,
+      };
+}
+
+class BzHealthIssuesItem {
+  final String code;
+  final String message;
+
+  const BzHealthIssuesItem({
+    required this.code,
+    required this.message,
+  });
+
+  factory BzHealthIssuesItem.fromJson(Map<String, dynamic> json) => BzHealthIssuesItem(
+        code: json["code"] as String,
+        message: json["message"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "code": code,
+        "message": message,
+      };
+}
+
+class BzHealthRuntime {
+  final bool reachable;
+  final String mode;
+
+  const BzHealthRuntime({
+    required this.reachable,
+    required this.mode,
+  });
+
+  factory BzHealthRuntime.fromJson(Map<String, dynamic> json) => BzHealthRuntime(
+        reachable: json["reachable"] as bool,
+        mode: json["mode"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "reachable": reachable,
+        "mode": mode,
+      };
+}
+
+class BzHealthSync {
+  final int latestSeq;
+  final int? lastCursor;
+  final int? lag;
+  final String? lastChangesAt;
+  final bool stale;
+
+  const BzHealthSync({
+    required this.latestSeq,
+    this.lastCursor,
+    this.lag,
+    this.lastChangesAt,
+    required this.stale,
+  });
+
+  factory BzHealthSync.fromJson(Map<String, dynamic> json) => BzHealthSync(
+        latestSeq: (json["latestSeq"] as num).toInt(),
+        lastCursor: json["lastCursor"] == null ? null : (json["lastCursor"] as num).toInt(),
+        lag: json["lag"] == null ? null : (json["lag"] as num).toInt(),
+        lastChangesAt: json["lastChangesAt"] == null ? null : json["lastChangesAt"] as String,
+        stale: json["stale"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "latestSeq": latestSeq,
+        if (lastCursor != null) "lastCursor": lastCursor!,
+        if (lag != null) "lag": lag!,
+        if (lastChangesAt != null) "lastChangesAt": lastChangesAt!,
+        "stale": stale,
+      };
+}
+
+class BzHealthWebhooks {
+  final int endpoints;
+  final int enabled;
+  final int failing;
+  final String? lastDeliveryAt;
+  final int deadLast24h;
+
+  const BzHealthWebhooks({
+    required this.endpoints,
+    required this.enabled,
+    required this.failing,
+    this.lastDeliveryAt,
+    required this.deadLast24h,
+  });
+
+  factory BzHealthWebhooks.fromJson(Map<String, dynamic> json) => BzHealthWebhooks(
+        endpoints: (json["endpoints"] as num).toInt(),
+        enabled: (json["enabled"] as num).toInt(),
+        failing: (json["failing"] as num).toInt(),
+        lastDeliveryAt: json["lastDeliveryAt"] == null ? null : json["lastDeliveryAt"] as String,
+        deadLast24h: (json["deadLast24h"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "endpoints": endpoints,
+        "enabled": enabled,
+        "failing": failing,
+        if (lastDeliveryAt != null) "lastDeliveryAt": lastDeliveryAt!,
+        "deadLast24h": deadLast24h,
+      };
+}
+
+class BzListAgenciesResponse {
+  final List<BzAgency> items;
+  final String? nextCursor;
+
+  const BzListAgenciesResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListAgenciesResponse.fromJson(Map<String, dynamic> json) => BzListAgenciesResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzAgency.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListAvailableDidsResponse {
+  final List<BzDid> items;
+  final String? nextCursor;
+
+  const BzListAvailableDidsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListAvailableDidsResponse.fromJson(Map<String, dynamic> json) => BzListAvailableDidsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzDid.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListDidsResponse {
+  final List<BzDid> items;
+  final String? nextCursor;
+
+  const BzListDidsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListDidsResponse.fromJson(Map<String, dynamic> json) => BzListDidsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzDid.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListInvalidDidsResponse {
+  final List<BzDid> items;
+  final String? nextCursor;
+
+  const BzListInvalidDidsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListInvalidDidsResponse.fromJson(Map<String, dynamic> json) => BzListInvalidDidsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzDid.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListOperationsResponse {
+  final List<BzOperation> items;
+  final String? nextCursor;
+
+  const BzListOperationsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListOperationsResponse.fromJson(Map<String, dynamic> json) => BzListOperationsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzOperation.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListSipEndpointsResponse {
+  final List<BzSipEndpoint> items;
+  final String? nextCursor;
+
+  const BzListSipEndpointsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListSipEndpointsResponse.fromJson(Map<String, dynamic> json) => BzListSipEndpointsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzSipEndpoint.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListWebhookDeliveriesResponse {
+  final List<BzWebhookDelivery> items;
+
+  const BzListWebhookDeliveriesResponse({
+    required this.items,
+  });
+
+  factory BzListWebhookDeliveriesResponse.fromJson(Map<String, dynamic> json) => BzListWebhookDeliveriesResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzWebhookDelivery.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzListWebhooksResponse {
+  final List<BzWebhook> items;
+
+  const BzListWebhooksResponse({
+    required this.items,
+  });
+
+  factory BzListWebhooksResponse.fromJson(Map<String, dynamic> json) => BzListWebhooksResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzWebhook.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+class BzListWhatsappSipAccountsResponse {
+  final List<BzWhatsappSipAccount> items;
+  final String? nextCursor;
+
+  const BzListWhatsappSipAccountsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListWhatsappSipAccountsResponse.fromJson(Map<String, dynamic> json) => BzListWhatsappSipAccountsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzWhatsappSipAccount.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListWorkstationDidsResponse {
+  final List<BzDid> items;
+  final String? nextCursor;
+
+  const BzListWorkstationDidsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListWorkstationDidsResponse.fromJson(Map<String, dynamic> json) => BzListWorkstationDidsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzDid.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+class BzListWorkstationsResponse {
+  final List<BzWorkstation> items;
+  final String? nextCursor;
+
+  const BzListWorkstationsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BzListWorkstationsResponse.fromJson(Map<String, dynamic> json) => BzListWorkstationsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => BzWorkstation.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+/// An asynchronous operation. `succeeded` only when the work is really done.
+class BzOperation {
+  final String id;
+  final String kind;
+  final String state;
+  final BzOperationResource resource;
+  final String? workstationId;
+  final List<BzOperationStepsItem> steps;
+  final Map<String, dynamic>? result;
+  final BzOperationError? error;
+  final String createdAt;
+  final String updatedAt;
+
+  const BzOperation({
+    required this.id,
+    required this.kind,
+    required this.state,
+    required this.resource,
+    this.workstationId,
+    required this.steps,
+    this.result,
+    this.error,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory BzOperation.fromJson(Map<String, dynamic> json) => BzOperation(
+        id: json["id"] as String,
+        kind: json["kind"] as String,
+        state: json["state"] as String,
+        resource: BzOperationResource.fromJson(json["resource"] as Map<String, dynamic>),
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        steps: (json["steps"] as List<dynamic>).map((e) => BzOperationStepsItem.fromJson(e as Map<String, dynamic>)).toList(),
+        result: json["result"] == null ? null : json["result"] as Map<String, dynamic>,
+        error: json["error"] == null ? null : BzOperationError.fromJson(json["error"] as Map<String, dynamic>),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "kind": kind,
+        "state": state,
+        "resource": resource.toJson(),
+        if (workstationId != null) "workstationId": workstationId!,
+        "steps": steps.map((e) => e.toJson()).toList(),
+        if (result != null) "result": result!,
+        if (error != null) "error": error!.toJson(),
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+      };
+}
+
+class BzOperationAccepted {
+  final BzOperation operation;
+
+  const BzOperationAccepted({
+    required this.operation,
+  });
+
+  factory BzOperationAccepted.fromJson(Map<String, dynamic> json) => BzOperationAccepted(
+        operation: BzOperation.fromJson(json["operation"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "operation": operation.toJson(),
+      };
+}
+
+class BzOperationError {
+  final String code;
+  final String message;
+
+  const BzOperationError({
+    required this.code,
+    required this.message,
+  });
+
+  factory BzOperationError.fromJson(Map<String, dynamic> json) => BzOperationError(
+        code: json["code"] as String,
+        message: json["message"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "code": code,
+        "message": message,
+      };
+}
+
+class BzOperationResource {
+  final String type_;
+  final String id;
+
+  const BzOperationResource({
+    required this.type_,
+    required this.id,
+  });
+
+  factory BzOperationResource.fromJson(Map<String, dynamic> json) => BzOperationResource(
+        type_: json["type"] as String,
+        id: json["id"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "type": type_,
+        "id": id,
+      };
+}
+
+class BzOperationStepsItem {
+  final String name;
+  final String state;
+  final String at;
+  final String? detail;
+
+  const BzOperationStepsItem({
+    required this.name,
+    required this.state,
+    required this.at,
+    this.detail,
+  });
+
+  factory BzOperationStepsItem.fromJson(Map<String, dynamic> json) => BzOperationStepsItem(
+        name: json["name"] as String,
+        state: json["state"] as String,
+        at: json["at"] as String,
+        detail: json["detail"] == null ? null : json["detail"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "name": name,
+        "state": state,
+        "at": at,
+        if (detail != null) "detail": detail!,
+      };
+}
+
+class BzProvisionWhatsappSipRequest {
+  final String workstationId;
+  final String phoneNumberId;
+  final String wabaId;
+  final String businessNumber;
+
+  const BzProvisionWhatsappSipRequest({
+    required this.workstationId,
+    required this.phoneNumberId,
+    required this.wabaId,
+    required this.businessNumber,
+  });
+
+  factory BzProvisionWhatsappSipRequest.fromJson(Map<String, dynamic> json) => BzProvisionWhatsappSipRequest(
+        workstationId: json["workstationId"] as String,
+        phoneNumberId: json["phoneNumberId"] as String,
+        wabaId: json["wabaId"] as String,
+        businessNumber: json["businessNumber"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        "phoneNumberId": phoneNumberId,
+        "wabaId": wabaId,
+        "businessNumber": businessNumber,
+      };
+}
+
+class BzReactivateWorkstationRequest {
+  final String? reason;
+
+  const BzReactivateWorkstationRequest({
+    this.reason,
+  });
+
+  factory BzReactivateWorkstationRequest.fromJson(Map<String, dynamic> json) => BzReactivateWorkstationRequest(
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (reason != null) "reason": reason!,
+      };
+}
+
+class BzRedeliverWebhookRequest {
+  final String? eventId;
+  final String? deadSince;
+
+  const BzRedeliverWebhookRequest({
+    this.eventId,
+    this.deadSince,
+  });
+
+  factory BzRedeliverWebhookRequest.fromJson(Map<String, dynamic> json) => BzRedeliverWebhookRequest(
+        eventId: json["eventId"] == null ? null : json["eventId"] as String,
+        deadSince: json["deadSince"] == null ? null : json["deadSince"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (eventId != null) "eventId": eventId!,
+        if (deadSince != null) "deadSince": deadSince!,
+      };
+}
+
+class BzReleaseChannelsRequest {
+  final String workstationId;
+  final int? expectedVersion;
+
+  const BzReleaseChannelsRequest({
+    required this.workstationId,
+    this.expectedVersion,
+  });
+
+  factory BzReleaseChannelsRequest.fromJson(Map<String, dynamic> json) => BzReleaseChannelsRequest(
+        workstationId: json["workstationId"] as String,
+        expectedVersion: json["expectedVersion"] == null ? null : (json["expectedVersion"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        if (expectedVersion != null) "expectedVersion": expectedVersion!,
+      };
+}
+
+class BzReleaseDidRequest {
+  final String? activeCalls;
+  final String? reason;
+  final int? expectedVersion;
+
+  const BzReleaseDidRequest({
+    this.activeCalls,
+    this.reason,
+    this.expectedVersion,
+  });
+
+  factory BzReleaseDidRequest.fromJson(Map<String, dynamic> json) => BzReleaseDidRequest(
+        activeCalls: json["activeCalls"] == null ? null : json["activeCalls"] as String,
+        reason: json["reason"] == null ? null : json["reason"] as String,
+        expectedVersion: json["expectedVersion"] == null ? null : (json["expectedVersion"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (activeCalls != null) "activeCalls": activeCalls!,
+        if (reason != null) "reason": reason!,
+        if (expectedVersion != null) "expectedVersion": expectedVersion!,
+      };
+}
+
+class BzReplaceDidRequest {
+  final String? replacementDidId;
+  final String? activeCalls;
+  final String? reason;
+
+  const BzReplaceDidRequest({
+    this.replacementDidId,
+    this.activeCalls,
+    this.reason,
+  });
+
+  factory BzReplaceDidRequest.fromJson(Map<String, dynamic> json) => BzReplaceDidRequest(
+        replacementDidId: json["replacementDidId"] == null ? null : json["replacementDidId"] as String,
+        activeCalls: json["activeCalls"] == null ? null : json["activeCalls"] as String,
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (replacementDidId != null) "replacementDidId": replacementDidId!,
+        if (activeCalls != null) "activeCalls": activeCalls!,
+        if (reason != null) "reason": reason!,
+      };
+}
+
+class BzReserveDidRequest {
+  final String? didId;
+  final String? number;
+  final String? workstationId;
+  final int? ttlSeconds;
+
+  const BzReserveDidRequest({
+    this.didId,
+    this.number,
+    this.workstationId,
+    this.ttlSeconds,
+  });
+
+  factory BzReserveDidRequest.fromJson(Map<String, dynamic> json) => BzReserveDidRequest(
+        didId: json["didId"] == null ? null : json["didId"] as String,
+        number: json["number"] == null ? null : json["number"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        ttlSeconds: json["ttlSeconds"] == null ? null : (json["ttlSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (didId != null) "didId": didId!,
+        if (number != null) "number": number!,
+        if (workstationId != null) "workstationId": workstationId!,
+        if (ttlSeconds != null) "ttlSeconds": ttlSeconds!,
+      };
+}
+
+/// Resource counts of one workstation, one agency or the application (spec §14).
+class BzResourceCounts {
+  final BzResourceCountsDid did;
+  final BzResourceCountsChannels channels;
+  final BzResourceCountsSipEndpoints sipEndpoints;
+  final BzResourceCountsWhatsappCalling whatsappCalling;
+  final BzResourceCountsAi ai;
+  final BzResourceCountsTranslation translation;
+
+  const BzResourceCounts({
+    required this.did,
+    required this.channels,
+    required this.sipEndpoints,
+    required this.whatsappCalling,
+    required this.ai,
+    required this.translation,
+  });
+
+  factory BzResourceCounts.fromJson(Map<String, dynamic> json) => BzResourceCounts(
+        did: BzResourceCountsDid.fromJson(json["did"] as Map<String, dynamic>),
+        channels: BzResourceCountsChannels.fromJson(json["channels"] as Map<String, dynamic>),
+        sipEndpoints: BzResourceCountsSipEndpoints.fromJson(json["sipEndpoints"] as Map<String, dynamic>),
+        whatsappCalling: BzResourceCountsWhatsappCalling.fromJson(json["whatsappCalling"] as Map<String, dynamic>),
+        ai: BzResourceCountsAi.fromJson(json["ai"] as Map<String, dynamic>),
+        translation: BzResourceCountsTranslation.fromJson(json["translation"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "did": did.toJson(),
+        "channels": channels.toJson(),
+        "sipEndpoints": sipEndpoints.toJson(),
+        "whatsappCalling": whatsappCalling.toJson(),
+        "ai": ai.toJson(),
+        "translation": translation.toJson(),
+      };
+}
+
+class BzResourceCountsAi {
+  final int sessionLimit;
+  final int activeSessions;
+
+  const BzResourceCountsAi({
+    required this.sessionLimit,
+    required this.activeSessions,
+  });
+
+  factory BzResourceCountsAi.fromJson(Map<String, dynamic> json) => BzResourceCountsAi(
+        sessionLimit: (json["sessionLimit"] as num).toInt(),
+        activeSessions: (json["activeSessions"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessionLimit": sessionLimit,
+        "activeSessions": activeSessions,
+      };
+}
+
+class BzResourceCountsChannels {
+  final int allocated;
+  final int inUse;
+  final int available;
+
+  const BzResourceCountsChannels({
+    required this.allocated,
+    required this.inUse,
+    required this.available,
+  });
+
+  factory BzResourceCountsChannels.fromJson(Map<String, dynamic> json) => BzResourceCountsChannels(
+        allocated: (json["allocated"] as num).toInt(),
+        inUse: (json["inUse"] as num).toInt(),
+        available: (json["available"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "allocated": allocated,
+        "inUse": inUse,
+        "available": available,
+      };
+}
+
+class BzResourceCountsDid {
+  final int assigned;
+  final int active;
+  final int invalid;
+  final int degraded;
+  final int releasePending;
+
+  const BzResourceCountsDid({
+    required this.assigned,
+    required this.active,
+    required this.invalid,
+    required this.degraded,
+    required this.releasePending,
+  });
+
+  factory BzResourceCountsDid.fromJson(Map<String, dynamic> json) => BzResourceCountsDid(
+        assigned: (json["assigned"] as num).toInt(),
+        active: (json["active"] as num).toInt(),
+        invalid: (json["invalid"] as num).toInt(),
+        degraded: (json["degraded"] as num).toInt(),
+        releasePending: (json["releasePending"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "assigned": assigned,
+        "active": active,
+        "invalid": invalid,
+        "degraded": degraded,
+        "releasePending": releasePending,
+      };
+}
+
+class BzResourceCountsSipEndpoints {
+  final int allocated;
+  final int? online;
+
+  const BzResourceCountsSipEndpoints({
+    required this.allocated,
+    this.online,
+  });
+
+  factory BzResourceCountsSipEndpoints.fromJson(Map<String, dynamic> json) => BzResourceCountsSipEndpoints(
+        allocated: (json["allocated"] as num).toInt(),
+        online: json["online"] == null ? null : (json["online"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "allocated": allocated,
+        if (online != null) "online": online!,
+      };
+}
+
+class BzResourceCountsTranslation {
+  final int sessionLimit;
+  final int activeSessions;
+
+  const BzResourceCountsTranslation({
+    required this.sessionLimit,
+    required this.activeSessions,
+  });
+
+  factory BzResourceCountsTranslation.fromJson(Map<String, dynamic> json) => BzResourceCountsTranslation(
+        sessionLimit: (json["sessionLimit"] as num).toInt(),
+        activeSessions: (json["activeSessions"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessionLimit": sessionLimit,
+        "activeSessions": activeSessions,
+      };
+}
+
+class BzResourceCountsWhatsappCalling {
+  final int accounts;
+  final int active;
+
+  const BzResourceCountsWhatsappCalling({
+    required this.accounts,
+    required this.active,
+  });
+
+  factory BzResourceCountsWhatsappCalling.fromJson(Map<String, dynamic> json) => BzResourceCountsWhatsappCalling(
+        accounts: (json["accounts"] as num).toInt(),
+        active: (json["active"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "accounts": accounts,
+        "active": active,
+      };
+}
+
+/// Application-level (or agency-level) resource dashboard.
+class BzResources {
+  final String applicationId;
+  final String? agencyId;
+  final String at;
+  final BzResourcesWorkstations workstations;
+  final BzResourcesCapacity capacity;
+  final BzResourceCounts resources;
+
+  const BzResources({
+    required this.applicationId,
+    this.agencyId,
+    required this.at,
+    required this.workstations,
+    required this.capacity,
+    required this.resources,
+  });
+
+  factory BzResources.fromJson(Map<String, dynamic> json) => BzResources(
+        applicationId: json["applicationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        at: json["at"] as String,
+        workstations: BzResourcesWorkstations.fromJson(json["workstations"] as Map<String, dynamic>),
+        capacity: BzResourcesCapacity.fromJson(json["capacity"] as Map<String, dynamic>),
+        resources: BzResourceCounts.fromJson(json["resources"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "applicationId": applicationId,
+        if (agencyId != null) "agencyId": agencyId!,
+        "at": at,
+        "workstations": workstations.toJson(),
+        "capacity": capacity.toJson(),
+        "resources": resources.toJson(),
+      };
+}
+
+class BzResourcesCapacity {
+  final int channelsTotal;
+  final int channelsCommitted;
+  final int maxDids;
+  final int didsAssigned;
+
+  const BzResourcesCapacity({
+    required this.channelsTotal,
+    required this.channelsCommitted,
+    required this.maxDids,
+    required this.didsAssigned,
+  });
+
+  factory BzResourcesCapacity.fromJson(Map<String, dynamic> json) => BzResourcesCapacity(
+        channelsTotal: (json["channelsTotal"] as num).toInt(),
+        channelsCommitted: (json["channelsCommitted"] as num).toInt(),
+        maxDids: (json["maxDids"] as num).toInt(),
+        didsAssigned: (json["didsAssigned"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "channelsTotal": channelsTotal,
+        "channelsCommitted": channelsCommitted,
+        "maxDids": maxDids,
+        "didsAssigned": didsAssigned,
+      };
+}
+
+class BzResourcesWorkstations {
+  final int total;
+  final int active;
+  final int suspended;
+  final int archived;
+  final int decommissioned;
+
+  const BzResourcesWorkstations({
+    required this.total,
+    required this.active,
+    required this.suspended,
+    required this.archived,
+    required this.decommissioned,
+  });
+
+  factory BzResourcesWorkstations.fromJson(Map<String, dynamic> json) => BzResourcesWorkstations(
+        total: (json["total"] as num).toInt(),
+        active: (json["active"] as num).toInt(),
+        suspended: (json["suspended"] as num).toInt(),
+        archived: (json["archived"] as num).toInt(),
+        decommissioned: (json["decommissioned"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "total": total,
+        "active": active,
+        "suspended": suspended,
+        "archived": archived,
+        "decommissioned": decommissioned,
+      };
+}
+
+class BzRevokeSipEndpointRequest {
+  final String? reason;
+
+  const BzRevokeSipEndpointRequest({
+    this.reason,
+  });
+
+  factory BzRevokeSipEndpointRequest.fromJson(Map<String, dynamic> json) => BzRevokeSipEndpointRequest(
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (reason != null) "reason": reason!,
+      };
+}
+
+class BzSetWorkstationChannelsRequest {
+  final String? mode;
+  final int channels;
+  final int? burst;
+  final int? inboundMax;
+  final int? outboundMax;
+  final int? cps;
+  final int? maxCallDurationSec;
+  final int? dailyMinutes;
+  final int? monthlyMinutes;
+  final int? aiSessions;
+  final int? translationSessions;
+  final int? conferenceLegs;
+  final int? aiBudgetMinor;
+  final int? expectedVersion;
+
+  const BzSetWorkstationChannelsRequest({
+    this.mode,
+    required this.channels,
+    this.burst,
+    this.inboundMax,
+    this.outboundMax,
+    this.cps,
+    this.maxCallDurationSec,
+    this.dailyMinutes,
+    this.monthlyMinutes,
+    this.aiSessions,
+    this.translationSessions,
+    this.conferenceLegs,
+    this.aiBudgetMinor,
+    this.expectedVersion,
+  });
+
+  factory BzSetWorkstationChannelsRequest.fromJson(Map<String, dynamic> json) => BzSetWorkstationChannelsRequest(
+        mode: json["mode"] == null ? null : json["mode"] as String,
+        channels: (json["channels"] as num).toInt(),
+        burst: json["burst"] == null ? null : (json["burst"] as num).toInt(),
+        inboundMax: json["inboundMax"] == null ? null : (json["inboundMax"] as num).toInt(),
+        outboundMax: json["outboundMax"] == null ? null : (json["outboundMax"] as num).toInt(),
+        cps: json["cps"] == null ? null : (json["cps"] as num).toInt(),
+        maxCallDurationSec: json["maxCallDurationSec"] == null ? null : (json["maxCallDurationSec"] as num).toInt(),
+        dailyMinutes: json["dailyMinutes"] == null ? null : (json["dailyMinutes"] as num).toInt(),
+        monthlyMinutes: json["monthlyMinutes"] == null ? null : (json["monthlyMinutes"] as num).toInt(),
+        aiSessions: json["aiSessions"] == null ? null : (json["aiSessions"] as num).toInt(),
+        translationSessions: json["translationSessions"] == null ? null : (json["translationSessions"] as num).toInt(),
+        conferenceLegs: json["conferenceLegs"] == null ? null : (json["conferenceLegs"] as num).toInt(),
+        aiBudgetMinor: json["aiBudgetMinor"] == null ? null : (json["aiBudgetMinor"] as num).toInt(),
+        expectedVersion: json["expectedVersion"] == null ? null : (json["expectedVersion"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (mode != null) "mode": mode!,
+        "channels": channels,
+        if (burst != null) "burst": burst!,
+        if (inboundMax != null) "inboundMax": inboundMax!,
+        if (outboundMax != null) "outboundMax": outboundMax!,
+        if (cps != null) "cps": cps!,
+        if (maxCallDurationSec != null) "maxCallDurationSec": maxCallDurationSec!,
+        if (dailyMinutes != null) "dailyMinutes": dailyMinutes!,
+        if (monthlyMinutes != null) "monthlyMinutes": monthlyMinutes!,
+        if (aiSessions != null) "aiSessions": aiSessions!,
+        if (translationSessions != null) "translationSessions": translationSessions!,
+        if (conferenceLegs != null) "conferenceLegs": conferenceLegs!,
+        if (aiBudgetMinor != null) "aiBudgetMinor": aiBudgetMinor!,
+        if (expectedVersion != null) "expectedVersion": expectedVersion!,
+      };
+}
+
+/// A SIP/WebRTC endpoint of a workstation (a voice account).
+class BzSipEndpoint {
+  final String id;
+  final String? workstationId;
+  final String tenantId;
+  final String displayName;
+  final String? externalRef;
+  final String state;
+  final bool enabled;
+  final bool credentialsPending;
+  final bool? registered;
+  final BzSipEndpointSip sip;
+  final bool webrtc;
+  final String incomingMode;
+  final BzSipEndpointOutbound? outbound;
+  final String createdAt;
+  final String updatedAt;
+
+  const BzSipEndpoint({
+    required this.id,
+    this.workstationId,
+    required this.tenantId,
+    required this.displayName,
+    this.externalRef,
+    required this.state,
+    required this.enabled,
+    required this.credentialsPending,
+    this.registered,
+    required this.sip,
+    required this.webrtc,
+    required this.incomingMode,
+    this.outbound,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory BzSipEndpoint.fromJson(Map<String, dynamic> json) => BzSipEndpoint(
+        id: json["id"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        tenantId: json["tenantId"] as String,
+        displayName: json["displayName"] as String,
+        externalRef: json["externalRef"] == null ? null : json["externalRef"] as String,
+        state: json["state"] as String,
+        enabled: json["enabled"] as bool,
+        credentialsPending: json["credentialsPending"] as bool,
+        registered: json["registered"] == null ? null : json["registered"] as bool,
+        sip: BzSipEndpointSip.fromJson(json["sip"] as Map<String, dynamic>),
+        webrtc: json["webrtc"] as bool,
+        incomingMode: json["incomingMode"] as String,
+        outbound: json["outbound"] == null ? null : BzSipEndpointOutbound.fromJson(json["outbound"] as Map<String, dynamic>),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        if (workstationId != null) "workstationId": workstationId!,
+        "tenantId": tenantId,
+        "displayName": displayName,
+        if (externalRef != null) "externalRef": externalRef!,
+        "state": state,
+        "enabled": enabled,
+        "credentialsPending": credentialsPending,
+        if (registered != null) "registered": registered!,
+        "sip": sip.toJson(),
+        "webrtc": webrtc,
+        "incomingMode": incomingMode,
+        if (outbound != null) "outbound": outbound!.toJson(),
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+      };
+}
+
+/// The password is shown once. A replayed idempotent response shows it as null.
+class BzSipEndpointCredentials {
+  final BzSipEndpoint endpoint;
+  final BzSipEndpointCredentialsSip sip;
+  final String notice;
+
+  const BzSipEndpointCredentials({
+    required this.endpoint,
+    required this.sip,
+    required this.notice,
+  });
+
+  factory BzSipEndpointCredentials.fromJson(Map<String, dynamic> json) => BzSipEndpointCredentials(
+        endpoint: BzSipEndpoint.fromJson(json["endpoint"] as Map<String, dynamic>),
+        sip: BzSipEndpointCredentialsSip.fromJson(json["sip"] as Map<String, dynamic>),
+        notice: json["notice"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "endpoint": endpoint.toJson(),
+        "sip": sip.toJson(),
+        "notice": notice,
+      };
+}
+
+class BzSipEndpointCredentialsSip {
+  final String username;
+  final String? password;
+  final String? domain;
+  final int port;
+  final List<String> transports;
+  final String? wssUrl;
+
+  const BzSipEndpointCredentialsSip({
+    required this.username,
+    this.password,
+    this.domain,
+    required this.port,
+    required this.transports,
+    this.wssUrl,
+  });
+
+  factory BzSipEndpointCredentialsSip.fromJson(Map<String, dynamic> json) => BzSipEndpointCredentialsSip(
+        username: json["username"] as String,
+        password: json["password"] == null ? null : json["password"] as String,
+        domain: json["domain"] == null ? null : json["domain"] as String,
+        port: (json["port"] as num).toInt(),
+        transports: (json["transports"] as List<dynamic>).map((e) => e as String).toList(),
+        wssUrl: json["wssUrl"] == null ? null : json["wssUrl"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "username": username,
+        if (password != null) "password": password!,
+        if (domain != null) "domain": domain!,
+        "port": port,
+        "transports": transports.map((e) => e).toList(),
+        if (wssUrl != null) "wssUrl": wssUrl!,
+      };
+}
+
+class BzSipEndpointOutbound {
+  final String? callerIdDidId;
+  final String? callerId;
+  final List<String> allowedPrefixes;
+
+  const BzSipEndpointOutbound({
+    this.callerIdDidId,
+    this.callerId,
+    required this.allowedPrefixes,
+  });
+
+  factory BzSipEndpointOutbound.fromJson(Map<String, dynamic> json) => BzSipEndpointOutbound(
+        callerIdDidId: json["callerIdDidId"] == null ? null : json["callerIdDidId"] as String,
+        callerId: json["callerId"] == null ? null : json["callerId"] as String,
+        allowedPrefixes: (json["allowedPrefixes"] as List<dynamic>).map((e) => e as String).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (callerIdDidId != null) "callerIdDidId": callerIdDidId!,
+        if (callerId != null) "callerId": callerId!,
+        "allowedPrefixes": allowedPrefixes.map((e) => e).toList(),
+      };
+}
+
+class BzSipEndpointSip {
+  final String username;
+  final String extension;
+
+  const BzSipEndpointSip({
+    required this.username,
+    required this.extension,
+  });
+
+  factory BzSipEndpointSip.fromJson(Map<String, dynamic> json) => BzSipEndpointSip(
+        username: json["username"] as String,
+        extension: json["extension"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "username": username,
+        "extension": extension,
+      };
+}
+
+class BzSnapshot {
+  final String resource;
+  final List<Map<String, dynamic>> items;
+  final String? nextCursor;
+  final String snapshotCursor;
+
+  const BzSnapshot({
+    required this.resource,
+    required this.items,
+    this.nextCursor,
+    required this.snapshotCursor,
+  });
+
+  factory BzSnapshot.fromJson(Map<String, dynamic> json) => BzSnapshot(
+        resource: json["resource"] as String,
+        items: (json["items"] as List<dynamic>).map((e) => e as Map<String, dynamic>).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+        snapshotCursor: json["snapshotCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "resource": resource,
+        "items": items.map((e) => e).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+        "snapshotCursor": snapshotCursor,
+      };
+}
+
+class BzSuspendWorkstationRequest {
+  final bool? endActiveCalls;
+  final String? reason;
+
+  const BzSuspendWorkstationRequest({
+    this.endActiveCalls,
+    this.reason,
+  });
+
+  factory BzSuspendWorkstationRequest.fromJson(Map<String, dynamic> json) => BzSuspendWorkstationRequest(
+        endActiveCalls: json["endActiveCalls"] == null ? null : json["endActiveCalls"] as bool,
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (endActiveCalls != null) "endActiveCalls": endActiveCalls!,
+        if (reason != null) "reason": reason!,
+      };
+}
+
+class BzSyncResyncRequest {
+  final List<String>? resources;
+  final String? reason;
+
+  const BzSyncResyncRequest({
+    this.resources,
+    this.reason,
+  });
+
+  factory BzSyncResyncRequest.fromJson(Map<String, dynamic> json) => BzSyncResyncRequest(
+        resources: json["resources"] == null ? null : (json["resources"] as List<dynamic>).map((e) => e as String).toList(),
+        reason: json["reason"] == null ? null : json["reason"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (resources != null) "resources": resources!.map((e) => e).toList(),
+        if (reason != null) "reason": reason!,
+      };
+}
+
+class BzSyncStatus {
+  final String applicationId;
+  final int latestSeq;
+  final int? lastCursor;
+  final int? lag;
+  final String? lastChangesAt;
+  final String? lastSnapshotAt;
+  final bool stale;
+  final int retentionDays;
+  final BzSyncStatusLastReconcile? lastReconcile;
+
+  const BzSyncStatus({
+    required this.applicationId,
+    required this.latestSeq,
+    this.lastCursor,
+    this.lag,
+    this.lastChangesAt,
+    this.lastSnapshotAt,
+    required this.stale,
+    required this.retentionDays,
+    this.lastReconcile,
+  });
+
+  factory BzSyncStatus.fromJson(Map<String, dynamic> json) => BzSyncStatus(
+        applicationId: json["applicationId"] as String,
+        latestSeq: (json["latestSeq"] as num).toInt(),
+        lastCursor: json["lastCursor"] == null ? null : (json["lastCursor"] as num).toInt(),
+        lag: json["lag"] == null ? null : (json["lag"] as num).toInt(),
+        lastChangesAt: json["lastChangesAt"] == null ? null : json["lastChangesAt"] as String,
+        lastSnapshotAt: json["lastSnapshotAt"] == null ? null : json["lastSnapshotAt"] as String,
+        stale: json["stale"] as bool,
+        retentionDays: (json["retentionDays"] as num).toInt(),
+        lastReconcile: json["lastReconcile"] == null ? null : BzSyncStatusLastReconcile.fromJson(json["lastReconcile"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "applicationId": applicationId,
+        "latestSeq": latestSeq,
+        if (lastCursor != null) "lastCursor": lastCursor!,
+        if (lag != null) "lag": lag!,
+        if (lastChangesAt != null) "lastChangesAt": lastChangesAt!,
+        if (lastSnapshotAt != null) "lastSnapshotAt": lastSnapshotAt!,
+        "stale": stale,
+        "retentionDays": retentionDays,
+        if (lastReconcile != null) "lastReconcile": lastReconcile!.toJson(),
+      };
+}
+
+class BzSyncStatusLastReconcile {
+  final String at;
+  final String result;
+  final String? detail;
+
+  const BzSyncStatusLastReconcile({
+    required this.at,
+    required this.result,
+    this.detail,
+  });
+
+  factory BzSyncStatusLastReconcile.fromJson(Map<String, dynamic> json) => BzSyncStatusLastReconcile(
+        at: json["at"] as String,
+        result: json["result"] as String,
+        detail: json["detail"] == null ? null : json["detail"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "at": at,
+        "result": result,
+        if (detail != null) "detail": detail!,
+      };
+}
+
+class BzTransferDidRequest {
+  final String toWorkstationId;
+  final String? activeCalls;
+  final int? expectedVersion;
+
+  const BzTransferDidRequest({
+    required this.toWorkstationId,
+    this.activeCalls,
+    this.expectedVersion,
+  });
+
+  factory BzTransferDidRequest.fromJson(Map<String, dynamic> json) => BzTransferDidRequest(
+        toWorkstationId: json["toWorkstationId"] as String,
+        activeCalls: json["activeCalls"] == null ? null : json["activeCalls"] as String,
+        expectedVersion: json["expectedVersion"] == null ? null : (json["expectedVersion"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "toWorkstationId": toWorkstationId,
+        if (activeCalls != null) "activeCalls": activeCalls!,
+        if (expectedVersion != null) "expectedVersion": expectedVersion!,
+      };
+}
+
+class BzUpdateWorkstationRequest {
+  final int? expectedVersion;
+  final String? displayName;
+  final String? agencyName;
+  final String? externalTenantId;
+  final String? subscriptionId;
+  final List<String>? services;
+  final Map<String, String>? metadata;
+  final String? defaultIncomingDidId;
+  final String? defaultOutgoingDidId;
+  final String? voiceAccountId;
+
+  const BzUpdateWorkstationRequest({
+    this.expectedVersion,
+    this.displayName,
+    this.agencyName,
+    this.externalTenantId,
+    this.subscriptionId,
+    this.services,
+    this.metadata,
+    this.defaultIncomingDidId,
+    this.defaultOutgoingDidId,
+    this.voiceAccountId,
+  });
+
+  factory BzUpdateWorkstationRequest.fromJson(Map<String, dynamic> json) => BzUpdateWorkstationRequest(
+        expectedVersion: json["expectedVersion"] == null ? null : (json["expectedVersion"] as num).toInt(),
+        displayName: json["displayName"] == null ? null : json["displayName"] as String,
+        agencyName: json["agencyName"] == null ? null : json["agencyName"] as String,
+        externalTenantId: json["externalTenantId"] == null ? null : json["externalTenantId"] as String,
+        subscriptionId: json["subscriptionId"] == null ? null : json["subscriptionId"] as String,
+        services: json["services"] == null ? null : (json["services"] as List<dynamic>).map((e) => e as String).toList(),
+        metadata: json["metadata"] == null ? null : (json["metadata"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+        defaultIncomingDidId: json["defaultIncomingDidId"] == null ? null : json["defaultIncomingDidId"] as String,
+        defaultOutgoingDidId: json["defaultOutgoingDidId"] == null ? null : json["defaultOutgoingDidId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (expectedVersion != null) "expectedVersion": expectedVersion!,
+        if (displayName != null) "displayName": displayName!,
+        if (agencyName != null) "agencyName": agencyName!,
+        if (externalTenantId != null) "externalTenantId": externalTenantId!,
+        if (subscriptionId != null) "subscriptionId": subscriptionId!,
+        if (services != null) "services": services!.map((e) => e).toList(),
+        if (metadata != null) "metadata": metadata!.map((k, v) => MapEntry(k, v)),
+        if (defaultIncomingDidId != null) "defaultIncomingDidId": defaultIncomingDidId!,
+        if (defaultOutgoingDidId != null) "defaultOutgoingDidId": defaultOutgoingDidId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+      };
+}
+
+/// Infrastructure usage of a period per application, agency or workstation (spec §32). Quantities only, no prices: Bizenly applies its own pricing.
+class BzUsageReport {
+  final String applicationId;
+  final String from;
+  final String to;
+  final String? period;
+  final String groupBy;
+  final String bucket;
+  final String generatedAt;
+  final bool truncated;
+  final List<BzUsageReportRowsItem> rows;
+  final BzUsageReportTotals totals;
+
+  const BzUsageReport({
+    required this.applicationId,
+    required this.from,
+    required this.to,
+    this.period,
+    required this.groupBy,
+    required this.bucket,
+    required this.generatedAt,
+    required this.truncated,
+    required this.rows,
+    required this.totals,
+  });
+
+  factory BzUsageReport.fromJson(Map<String, dynamic> json) => BzUsageReport(
+        applicationId: json["applicationId"] as String,
+        from: json["from"] as String,
+        to: json["to"] as String,
+        period: json["period"] == null ? null : json["period"] as String,
+        groupBy: json["groupBy"] as String,
+        bucket: json["bucket"] as String,
+        generatedAt: json["generatedAt"] as String,
+        truncated: json["truncated"] as bool,
+        rows: (json["rows"] as List<dynamic>).map((e) => BzUsageReportRowsItem.fromJson(e as Map<String, dynamic>)).toList(),
+        totals: BzUsageReportTotals.fromJson(json["totals"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "applicationId": applicationId,
+        "from": from,
+        "to": to,
+        if (period != null) "period": period!,
+        "groupBy": groupBy,
+        "bucket": bucket,
+        "generatedAt": generatedAt,
+        "truncated": truncated,
+        "rows": rows.map((e) => e.toJson()).toList(),
+        "totals": totals.toJson(),
+      };
+}
+
+class BzUsageReportRowsItem {
+  final String? workstationId;
+  final String? agencyId;
+  final String? bucket;
+  final BzUsageReportRowsItemUsage usage;
+
+  const BzUsageReportRowsItem({
+    this.workstationId,
+    this.agencyId,
+    this.bucket,
+    required this.usage,
+  });
+
+  factory BzUsageReportRowsItem.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItem(
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        bucket: json["bucket"] == null ? null : json["bucket"] as String,
+        usage: BzUsageReportRowsItemUsage.fromJson(json["usage"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (workstationId != null) "workstationId": workstationId!,
+        if (agencyId != null) "agencyId": agencyId!,
+        if (bucket != null) "bucket": bucket!,
+        "usage": usage.toJson(),
+      };
+}
+
+class BzUsageReportRowsItemUsage {
+  final BzUsageReportRowsItemUsageDid did;
+  final BzUsageReportRowsItemUsageChannels channels;
+  final BzUsageReportRowsItemUsageCalls calls;
+  final List<BzUsageReportRowsItemUsageOperatorsItem> operators;
+  final BzUsageReportRowsItemUsageWhatsappCalling whatsappCalling;
+  final BzUsageReportRowsItemUsageAi ai;
+  final BzUsageReportRowsItemUsageTranslation translation;
+  final BzUsageReportRowsItemUsageRecording recording;
+  final BzUsageReportRowsItemUsageConference conference;
+
+  const BzUsageReportRowsItemUsage({
+    required this.did,
+    required this.channels,
+    required this.calls,
+    required this.operators,
+    required this.whatsappCalling,
+    required this.ai,
+    required this.translation,
+    required this.recording,
+    required this.conference,
+  });
+
+  factory BzUsageReportRowsItemUsage.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsage(
+        did: BzUsageReportRowsItemUsageDid.fromJson(json["did"] as Map<String, dynamic>),
+        channels: BzUsageReportRowsItemUsageChannels.fromJson(json["channels"] as Map<String, dynamic>),
+        calls: BzUsageReportRowsItemUsageCalls.fromJson(json["calls"] as Map<String, dynamic>),
+        operators: (json["operators"] as List<dynamic>).map((e) => BzUsageReportRowsItemUsageOperatorsItem.fromJson(e as Map<String, dynamic>)).toList(),
+        whatsappCalling: BzUsageReportRowsItemUsageWhatsappCalling.fromJson(json["whatsappCalling"] as Map<String, dynamic>),
+        ai: BzUsageReportRowsItemUsageAi.fromJson(json["ai"] as Map<String, dynamic>),
+        translation: BzUsageReportRowsItemUsageTranslation.fromJson(json["translation"] as Map<String, dynamic>),
+        recording: BzUsageReportRowsItemUsageRecording.fromJson(json["recording"] as Map<String, dynamic>),
+        conference: BzUsageReportRowsItemUsageConference.fromJson(json["conference"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "did": did.toJson(),
+        "channels": channels.toJson(),
+        "calls": calls.toJson(),
+        "operators": operators.map((e) => e.toJson()).toList(),
+        "whatsappCalling": whatsappCalling.toJson(),
+        "ai": ai.toJson(),
+        "translation": translation.toJson(),
+        "recording": recording.toJson(),
+        "conference": conference.toJson(),
+      };
+}
+
+class BzUsageReportRowsItemUsageAi {
+  final int sessions;
+  final num audioInMs;
+  final num audioOutMs;
+  final num inputTokens;
+  final num outputTokens;
+  final num ttsChars;
+  final num sttMs;
+
+  const BzUsageReportRowsItemUsageAi({
+    required this.sessions,
+    required this.audioInMs,
+    required this.audioOutMs,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.ttsChars,
+    required this.sttMs,
+  });
+
+  factory BzUsageReportRowsItemUsageAi.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageAi(
+        sessions: (json["sessions"] as num).toInt(),
+        audioInMs: json["audioInMs"] as num,
+        audioOutMs: json["audioOutMs"] as num,
+        inputTokens: json["inputTokens"] as num,
+        outputTokens: json["outputTokens"] as num,
+        ttsChars: json["ttsChars"] as num,
+        sttMs: json["sttMs"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessions": sessions,
+        "audioInMs": audioInMs,
+        "audioOutMs": audioOutMs,
+        "inputTokens": inputTokens,
+        "outputTokens": outputTokens,
+        "ttsChars": ttsChars,
+        "sttMs": sttMs,
+      };
+}
+
+class BzUsageReportRowsItemUsageCalls {
+  final BzUsageReportRowsItemUsageCallsInbound inbound;
+  final BzUsageReportRowsItemUsageCallsOutbound outbound;
+  final BzUsageReportRowsItemUsageCallsInternal internal;
+
+  const BzUsageReportRowsItemUsageCalls({
+    required this.inbound,
+    required this.outbound,
+    required this.internal,
+  });
+
+  factory BzUsageReportRowsItemUsageCalls.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageCalls(
+        inbound: BzUsageReportRowsItemUsageCallsInbound.fromJson(json["inbound"] as Map<String, dynamic>),
+        outbound: BzUsageReportRowsItemUsageCallsOutbound.fromJson(json["outbound"] as Map<String, dynamic>),
+        internal: BzUsageReportRowsItemUsageCallsInternal.fromJson(json["internal"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "inbound": inbound.toJson(),
+        "outbound": outbound.toJson(),
+        "internal": internal.toJson(),
+      };
+}
+
+class BzUsageReportRowsItemUsageCallsInbound {
+  final int calls;
+  final int answered;
+  final int talkSeconds;
+  final int billableSeconds;
+  final num billableMinutes;
+
+  const BzUsageReportRowsItemUsageCallsInbound({
+    required this.calls,
+    required this.answered,
+    required this.talkSeconds,
+    required this.billableSeconds,
+    required this.billableMinutes,
+  });
+
+  factory BzUsageReportRowsItemUsageCallsInbound.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageCallsInbound(
+        calls: (json["calls"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        billableSeconds: (json["billableSeconds"] as num).toInt(),
+        billableMinutes: json["billableMinutes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+        "billableSeconds": billableSeconds,
+        "billableMinutes": billableMinutes,
+      };
+}
+
+class BzUsageReportRowsItemUsageCallsInternal {
+  final int calls;
+  final int answered;
+  final int talkSeconds;
+  final int billableSeconds;
+  final num billableMinutes;
+
+  const BzUsageReportRowsItemUsageCallsInternal({
+    required this.calls,
+    required this.answered,
+    required this.talkSeconds,
+    required this.billableSeconds,
+    required this.billableMinutes,
+  });
+
+  factory BzUsageReportRowsItemUsageCallsInternal.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageCallsInternal(
+        calls: (json["calls"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        billableSeconds: (json["billableSeconds"] as num).toInt(),
+        billableMinutes: json["billableMinutes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+        "billableSeconds": billableSeconds,
+        "billableMinutes": billableMinutes,
+      };
+}
+
+class BzUsageReportRowsItemUsageCallsOutbound {
+  final int calls;
+  final int answered;
+  final int talkSeconds;
+  final int billableSeconds;
+  final num billableMinutes;
+
+  const BzUsageReportRowsItemUsageCallsOutbound({
+    required this.calls,
+    required this.answered,
+    required this.talkSeconds,
+    required this.billableSeconds,
+    required this.billableMinutes,
+  });
+
+  factory BzUsageReportRowsItemUsageCallsOutbound.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageCallsOutbound(
+        calls: (json["calls"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        billableSeconds: (json["billableSeconds"] as num).toInt(),
+        billableMinutes: json["billableMinutes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+        "billableSeconds": billableSeconds,
+        "billableMinutes": billableMinutes,
+      };
+}
+
+class BzUsageReportRowsItemUsageChannels {
+  final int allocated;
+  final num channelDays;
+  final String basis;
+
+  const BzUsageReportRowsItemUsageChannels({
+    required this.allocated,
+    required this.channelDays,
+    required this.basis,
+  });
+
+  factory BzUsageReportRowsItemUsageChannels.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageChannels(
+        allocated: (json["allocated"] as num).toInt(),
+        channelDays: json["channelDays"] as num,
+        basis: json["basis"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "allocated": allocated,
+        "channelDays": channelDays,
+        "basis": basis,
+      };
+}
+
+class BzUsageReportRowsItemUsageConference {
+  final int calls;
+  final int talkSeconds;
+
+  const BzUsageReportRowsItemUsageConference({
+    required this.calls,
+    required this.talkSeconds,
+  });
+
+  factory BzUsageReportRowsItemUsageConference.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageConference(
+        calls: (json["calls"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "talkSeconds": talkSeconds,
+      };
+}
+
+class BzUsageReportRowsItemUsageDid {
+  final num rentalDays;
+  final int distinctDids;
+
+  const BzUsageReportRowsItemUsageDid({
+    required this.rentalDays,
+    required this.distinctDids,
+  });
+
+  factory BzUsageReportRowsItemUsageDid.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageDid(
+        rentalDays: json["rentalDays"] as num,
+        distinctDids: (json["distinctDids"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "rentalDays": rentalDays,
+        "distinctDids": distinctDids,
+      };
+}
+
+class BzUsageReportRowsItemUsageOperatorsItem {
+  final String operator;
+  final int inboundBillableSeconds;
+  final int outboundBillableSeconds;
+  final int legs;
+
+  const BzUsageReportRowsItemUsageOperatorsItem({
+    required this.operator,
+    required this.inboundBillableSeconds,
+    required this.outboundBillableSeconds,
+    required this.legs,
+  });
+
+  factory BzUsageReportRowsItemUsageOperatorsItem.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageOperatorsItem(
+        operator: json["operator"] as String,
+        inboundBillableSeconds: (json["inboundBillableSeconds"] as num).toInt(),
+        outboundBillableSeconds: (json["outboundBillableSeconds"] as num).toInt(),
+        legs: (json["legs"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "operator": operator,
+        "inboundBillableSeconds": inboundBillableSeconds,
+        "outboundBillableSeconds": outboundBillableSeconds,
+        "legs": legs,
+      };
+}
+
+class BzUsageReportRowsItemUsageRecording {
+  final int recordings;
+  final num newBytes;
+  final num storedBytes;
+
+  const BzUsageReportRowsItemUsageRecording({
+    required this.recordings,
+    required this.newBytes,
+    required this.storedBytes,
+  });
+
+  factory BzUsageReportRowsItemUsageRecording.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageRecording(
+        recordings: (json["recordings"] as num).toInt(),
+        newBytes: json["newBytes"] as num,
+        storedBytes: json["storedBytes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "recordings": recordings,
+        "newBytes": newBytes,
+        "storedBytes": storedBytes,
+      };
+}
+
+class BzUsageReportRowsItemUsageTranslation {
+  final int sessions;
+  final num audioInMs;
+  final num audioOutMs;
+  final num translateChars;
+
+  const BzUsageReportRowsItemUsageTranslation({
+    required this.sessions,
+    required this.audioInMs,
+    required this.audioOutMs,
+    required this.translateChars,
+  });
+
+  factory BzUsageReportRowsItemUsageTranslation.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageTranslation(
+        sessions: (json["sessions"] as num).toInt(),
+        audioInMs: json["audioInMs"] as num,
+        audioOutMs: json["audioOutMs"] as num,
+        translateChars: json["translateChars"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessions": sessions,
+        "audioInMs": audioInMs,
+        "audioOutMs": audioOutMs,
+        "translateChars": translateChars,
+      };
+}
+
+class BzUsageReportRowsItemUsageWhatsappCalling {
+  final int calls;
+  final int talkSeconds;
+
+  const BzUsageReportRowsItemUsageWhatsappCalling({
+    required this.calls,
+    required this.talkSeconds,
+  });
+
+  factory BzUsageReportRowsItemUsageWhatsappCalling.fromJson(Map<String, dynamic> json) => BzUsageReportRowsItemUsageWhatsappCalling(
+        calls: (json["calls"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "talkSeconds": talkSeconds,
+      };
+}
+
+class BzUsageReportTotals {
+  final BzUsageReportTotalsDid did;
+  final BzUsageReportTotalsChannels channels;
+  final BzUsageReportTotalsCalls calls;
+  final List<BzUsageReportTotalsOperatorsItem> operators;
+  final BzUsageReportTotalsWhatsappCalling whatsappCalling;
+  final BzUsageReportTotalsAi ai;
+  final BzUsageReportTotalsTranslation translation;
+  final BzUsageReportTotalsRecording recording;
+  final BzUsageReportTotalsConference conference;
+
+  const BzUsageReportTotals({
+    required this.did,
+    required this.channels,
+    required this.calls,
+    required this.operators,
+    required this.whatsappCalling,
+    required this.ai,
+    required this.translation,
+    required this.recording,
+    required this.conference,
+  });
+
+  factory BzUsageReportTotals.fromJson(Map<String, dynamic> json) => BzUsageReportTotals(
+        did: BzUsageReportTotalsDid.fromJson(json["did"] as Map<String, dynamic>),
+        channels: BzUsageReportTotalsChannels.fromJson(json["channels"] as Map<String, dynamic>),
+        calls: BzUsageReportTotalsCalls.fromJson(json["calls"] as Map<String, dynamic>),
+        operators: (json["operators"] as List<dynamic>).map((e) => BzUsageReportTotalsOperatorsItem.fromJson(e as Map<String, dynamic>)).toList(),
+        whatsappCalling: BzUsageReportTotalsWhatsappCalling.fromJson(json["whatsappCalling"] as Map<String, dynamic>),
+        ai: BzUsageReportTotalsAi.fromJson(json["ai"] as Map<String, dynamic>),
+        translation: BzUsageReportTotalsTranslation.fromJson(json["translation"] as Map<String, dynamic>),
+        recording: BzUsageReportTotalsRecording.fromJson(json["recording"] as Map<String, dynamic>),
+        conference: BzUsageReportTotalsConference.fromJson(json["conference"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "did": did.toJson(),
+        "channels": channels.toJson(),
+        "calls": calls.toJson(),
+        "operators": operators.map((e) => e.toJson()).toList(),
+        "whatsappCalling": whatsappCalling.toJson(),
+        "ai": ai.toJson(),
+        "translation": translation.toJson(),
+        "recording": recording.toJson(),
+        "conference": conference.toJson(),
+      };
+}
+
+class BzUsageReportTotalsAi {
+  final int sessions;
+  final num audioInMs;
+  final num audioOutMs;
+  final num inputTokens;
+  final num outputTokens;
+  final num ttsChars;
+  final num sttMs;
+
+  const BzUsageReportTotalsAi({
+    required this.sessions,
+    required this.audioInMs,
+    required this.audioOutMs,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.ttsChars,
+    required this.sttMs,
+  });
+
+  factory BzUsageReportTotalsAi.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsAi(
+        sessions: (json["sessions"] as num).toInt(),
+        audioInMs: json["audioInMs"] as num,
+        audioOutMs: json["audioOutMs"] as num,
+        inputTokens: json["inputTokens"] as num,
+        outputTokens: json["outputTokens"] as num,
+        ttsChars: json["ttsChars"] as num,
+        sttMs: json["sttMs"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessions": sessions,
+        "audioInMs": audioInMs,
+        "audioOutMs": audioOutMs,
+        "inputTokens": inputTokens,
+        "outputTokens": outputTokens,
+        "ttsChars": ttsChars,
+        "sttMs": sttMs,
+      };
+}
+
+class BzUsageReportTotalsCalls {
+  final BzUsageReportTotalsCallsInbound inbound;
+  final BzUsageReportTotalsCallsOutbound outbound;
+  final BzUsageReportTotalsCallsInternal internal;
+
+  const BzUsageReportTotalsCalls({
+    required this.inbound,
+    required this.outbound,
+    required this.internal,
+  });
+
+  factory BzUsageReportTotalsCalls.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsCalls(
+        inbound: BzUsageReportTotalsCallsInbound.fromJson(json["inbound"] as Map<String, dynamic>),
+        outbound: BzUsageReportTotalsCallsOutbound.fromJson(json["outbound"] as Map<String, dynamic>),
+        internal: BzUsageReportTotalsCallsInternal.fromJson(json["internal"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "inbound": inbound.toJson(),
+        "outbound": outbound.toJson(),
+        "internal": internal.toJson(),
+      };
+}
+
+class BzUsageReportTotalsCallsInbound {
+  final int calls;
+  final int answered;
+  final int talkSeconds;
+  final int billableSeconds;
+  final num billableMinutes;
+
+  const BzUsageReportTotalsCallsInbound({
+    required this.calls,
+    required this.answered,
+    required this.talkSeconds,
+    required this.billableSeconds,
+    required this.billableMinutes,
+  });
+
+  factory BzUsageReportTotalsCallsInbound.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsCallsInbound(
+        calls: (json["calls"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        billableSeconds: (json["billableSeconds"] as num).toInt(),
+        billableMinutes: json["billableMinutes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+        "billableSeconds": billableSeconds,
+        "billableMinutes": billableMinutes,
+      };
+}
+
+class BzUsageReportTotalsCallsInternal {
+  final int calls;
+  final int answered;
+  final int talkSeconds;
+  final int billableSeconds;
+  final num billableMinutes;
+
+  const BzUsageReportTotalsCallsInternal({
+    required this.calls,
+    required this.answered,
+    required this.talkSeconds,
+    required this.billableSeconds,
+    required this.billableMinutes,
+  });
+
+  factory BzUsageReportTotalsCallsInternal.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsCallsInternal(
+        calls: (json["calls"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        billableSeconds: (json["billableSeconds"] as num).toInt(),
+        billableMinutes: json["billableMinutes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+        "billableSeconds": billableSeconds,
+        "billableMinutes": billableMinutes,
+      };
+}
+
+class BzUsageReportTotalsCallsOutbound {
+  final int calls;
+  final int answered;
+  final int talkSeconds;
+  final int billableSeconds;
+  final num billableMinutes;
+
+  const BzUsageReportTotalsCallsOutbound({
+    required this.calls,
+    required this.answered,
+    required this.talkSeconds,
+    required this.billableSeconds,
+    required this.billableMinutes,
+  });
+
+  factory BzUsageReportTotalsCallsOutbound.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsCallsOutbound(
+        calls: (json["calls"] as num).toInt(),
+        answered: (json["answered"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        billableSeconds: (json["billableSeconds"] as num).toInt(),
+        billableMinutes: json["billableMinutes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "answered": answered,
+        "talkSeconds": talkSeconds,
+        "billableSeconds": billableSeconds,
+        "billableMinutes": billableMinutes,
+      };
+}
+
+class BzUsageReportTotalsChannels {
+  final int allocated;
+  final num channelDays;
+  final String basis;
+
+  const BzUsageReportTotalsChannels({
+    required this.allocated,
+    required this.channelDays,
+    required this.basis,
+  });
+
+  factory BzUsageReportTotalsChannels.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsChannels(
+        allocated: (json["allocated"] as num).toInt(),
+        channelDays: json["channelDays"] as num,
+        basis: json["basis"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "allocated": allocated,
+        "channelDays": channelDays,
+        "basis": basis,
+      };
+}
+
+class BzUsageReportTotalsConference {
+  final int calls;
+  final int talkSeconds;
+
+  const BzUsageReportTotalsConference({
+    required this.calls,
+    required this.talkSeconds,
+  });
+
+  factory BzUsageReportTotalsConference.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsConference(
+        calls: (json["calls"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "talkSeconds": talkSeconds,
+      };
+}
+
+class BzUsageReportTotalsDid {
+  final num rentalDays;
+  final int distinctDids;
+
+  const BzUsageReportTotalsDid({
+    required this.rentalDays,
+    required this.distinctDids,
+  });
+
+  factory BzUsageReportTotalsDid.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsDid(
+        rentalDays: json["rentalDays"] as num,
+        distinctDids: (json["distinctDids"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "rentalDays": rentalDays,
+        "distinctDids": distinctDids,
+      };
+}
+
+class BzUsageReportTotalsOperatorsItem {
+  final String operator;
+  final int inboundBillableSeconds;
+  final int outboundBillableSeconds;
+  final int legs;
+
+  const BzUsageReportTotalsOperatorsItem({
+    required this.operator,
+    required this.inboundBillableSeconds,
+    required this.outboundBillableSeconds,
+    required this.legs,
+  });
+
+  factory BzUsageReportTotalsOperatorsItem.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsOperatorsItem(
+        operator: json["operator"] as String,
+        inboundBillableSeconds: (json["inboundBillableSeconds"] as num).toInt(),
+        outboundBillableSeconds: (json["outboundBillableSeconds"] as num).toInt(),
+        legs: (json["legs"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "operator": operator,
+        "inboundBillableSeconds": inboundBillableSeconds,
+        "outboundBillableSeconds": outboundBillableSeconds,
+        "legs": legs,
+      };
+}
+
+class BzUsageReportTotalsRecording {
+  final int recordings;
+  final num newBytes;
+  final num storedBytes;
+
+  const BzUsageReportTotalsRecording({
+    required this.recordings,
+    required this.newBytes,
+    required this.storedBytes,
+  });
+
+  factory BzUsageReportTotalsRecording.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsRecording(
+        recordings: (json["recordings"] as num).toInt(),
+        newBytes: json["newBytes"] as num,
+        storedBytes: json["storedBytes"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "recordings": recordings,
+        "newBytes": newBytes,
+        "storedBytes": storedBytes,
+      };
+}
+
+class BzUsageReportTotalsTranslation {
+  final int sessions;
+  final num audioInMs;
+  final num audioOutMs;
+  final num translateChars;
+
+  const BzUsageReportTotalsTranslation({
+    required this.sessions,
+    required this.audioInMs,
+    required this.audioOutMs,
+    required this.translateChars,
+  });
+
+  factory BzUsageReportTotalsTranslation.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsTranslation(
+        sessions: (json["sessions"] as num).toInt(),
+        audioInMs: json["audioInMs"] as num,
+        audioOutMs: json["audioOutMs"] as num,
+        translateChars: json["translateChars"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "sessions": sessions,
+        "audioInMs": audioInMs,
+        "audioOutMs": audioOutMs,
+        "translateChars": translateChars,
+      };
+}
+
+class BzUsageReportTotalsWhatsappCalling {
+  final int calls;
+  final int talkSeconds;
+
+  const BzUsageReportTotalsWhatsappCalling({
+    required this.calls,
+    required this.talkSeconds,
+  });
+
+  factory BzUsageReportTotalsWhatsappCalling.fromJson(Map<String, dynamic> json) => BzUsageReportTotalsWhatsappCalling(
+        calls: (json["calls"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "calls": calls,
+        "talkSeconds": talkSeconds,
+      };
+}
+
+class BzWebhook {
+  final String id;
+  final String url;
+  final List<String> events;
+  final bool enabled;
+  final String? description;
+  final String createdAt;
+  final String? lastDeliveryAt;
+  final String? lastStatus;
+  final int consecutiveFailures;
+
+  const BzWebhook({
+    required this.id,
+    required this.url,
+    required this.events,
+    required this.enabled,
+    this.description,
+    required this.createdAt,
+    this.lastDeliveryAt,
+    this.lastStatus,
+    required this.consecutiveFailures,
+  });
+
+  factory BzWebhook.fromJson(Map<String, dynamic> json) => BzWebhook(
+        id: json["id"] as String,
+        url: json["url"] as String,
+        events: (json["events"] as List<dynamic>).map((e) => e as String).toList(),
+        enabled: json["enabled"] as bool,
+        description: json["description"] == null ? null : json["description"] as String,
+        createdAt: json["createdAt"] as String,
+        lastDeliveryAt: json["lastDeliveryAt"] == null ? null : json["lastDeliveryAt"] as String,
+        lastStatus: json["lastStatus"] == null ? null : json["lastStatus"] as String,
+        consecutiveFailures: (json["consecutiveFailures"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "url": url,
+        "events": events.map((e) => e).toList(),
+        "enabled": enabled,
+        if (description != null) "description": description!,
+        "createdAt": createdAt,
+        if (lastDeliveryAt != null) "lastDeliveryAt": lastDeliveryAt!,
+        if (lastStatus != null) "lastStatus": lastStatus!,
+        "consecutiveFailures": consecutiveFailures,
+      };
+}
+
+class BzWebhookAction {
+  final bool ok;
+  final int queued;
+  final String? eventId;
+
+  const BzWebhookAction({
+    required this.ok,
+    required this.queued,
+    this.eventId,
+  });
+
+  factory BzWebhookAction.fromJson(Map<String, dynamic> json) => BzWebhookAction(
+        ok: json["ok"] as bool,
+        queued: (json["queued"] as num).toInt(),
+        eventId: json["eventId"] == null ? null : json["eventId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+        "queued": queued,
+        if (eventId != null) "eventId": eventId!,
+      };
+}
+
+/// The signing secret is returned once and is never stored in the idempotency cache.
+class BzWebhookCreated {
+  final BzWebhook webhook;
+  final String signingSecret;
+  final String notice;
+
+  const BzWebhookCreated({
+    required this.webhook,
+    required this.signingSecret,
+    required this.notice,
+  });
+
+  factory BzWebhookCreated.fromJson(Map<String, dynamic> json) => BzWebhookCreated(
+        webhook: BzWebhook.fromJson(json["webhook"] as Map<String, dynamic>),
+        signingSecret: json["signingSecret"] as String,
+        notice: json["notice"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "webhook": webhook.toJson(),
+        "signingSecret": signingSecret,
+        "notice": notice,
+      };
+}
+
+class BzWebhookDelivery {
+  final String id;
+  final String eventId;
+  final String event;
+  final String status;
+  final int? httpStatus;
+  final int? attempt;
+  final int? durationMs;
+  final String? error;
+  final String createdAt;
+
+  const BzWebhookDelivery({
+    required this.id,
+    required this.eventId,
+    required this.event,
+    required this.status,
+    this.httpStatus,
+    this.attempt,
+    this.durationMs,
+    this.error,
+    required this.createdAt,
+  });
+
+  factory BzWebhookDelivery.fromJson(Map<String, dynamic> json) => BzWebhookDelivery(
+        id: json["id"] as String,
+        eventId: json["eventId"] as String,
+        event: json["event"] as String,
+        status: json["status"] as String,
+        httpStatus: json["httpStatus"] == null ? null : (json["httpStatus"] as num).toInt(),
+        attempt: json["attempt"] == null ? null : (json["attempt"] as num).toInt(),
+        durationMs: json["durationMs"] == null ? null : (json["durationMs"] as num).toInt(),
+        error: json["error"] == null ? null : json["error"] as String,
+        createdAt: json["createdAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "eventId": eventId,
+        "event": event,
+        "status": status,
+        if (httpStatus != null) "httpStatus": httpStatus!,
+        if (attempt != null) "attempt": attempt!,
+        if (durationMs != null) "durationMs": durationMs!,
+        if (error != null) "error": error!,
+        "createdAt": createdAt,
+      };
+}
+
+/// Official WhatsApp Business Calling (Meta Cloud API) connection of a workstation. QR-linked sessions cannot call.
+class BzWhatsappSipAccount {
+  final String id;
+  final String? workstationId;
+  final String? tenantId;
+  final String phoneNumberId;
+  final String wabaId;
+  final String businessNumber;
+  final String state;
+  final List<String> blockers;
+  final String callingDirection;
+  final bool routingActive;
+  final int version;
+
+  const BzWhatsappSipAccount({
+    required this.id,
+    this.workstationId,
+    this.tenantId,
+    required this.phoneNumberId,
+    required this.wabaId,
+    required this.businessNumber,
+    required this.state,
+    required this.blockers,
+    required this.callingDirection,
+    required this.routingActive,
+    required this.version,
+  });
+
+  factory BzWhatsappSipAccount.fromJson(Map<String, dynamic> json) => BzWhatsappSipAccount(
+        id: json["id"] as String,
+        workstationId: json["workstationId"] == null ? null : json["workstationId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        phoneNumberId: json["phoneNumberId"] as String,
+        wabaId: json["wabaId"] as String,
+        businessNumber: json["businessNumber"] as String,
+        state: json["state"] as String,
+        blockers: (json["blockers"] as List<dynamic>).map((e) => e as String).toList(),
+        callingDirection: json["callingDirection"] as String,
+        routingActive: json["routingActive"] as bool,
+        version: (json["version"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        if (workstationId != null) "workstationId": workstationId!,
+        if (tenantId != null) "tenantId": tenantId!,
+        "phoneNumberId": phoneNumberId,
+        "wabaId": wabaId,
+        "businessNumber": businessNumber,
+        "state": state,
+        "blockers": blockers.map((e) => e).toList(),
+        "callingDirection": callingDirection,
+        "routingActive": routingActive,
+        "version": version,
+      };
+}
+
+/// A Bizenly workstation and its lifecycle. Fields Bizenly owns change only by PATCH with expectedVersion.
+class BzWorkstation {
+  final String id;
+  final String workstationId;
+  final String? agencyId;
+  final String? agencyName;
+  final String? tenantId;
+  final String? voiceAccountId;
+  final String status;
+  final String source;
+  final String? displayName;
+  final String? externalTenantId;
+  final String? subscriptionId;
+  final List<String> services;
+  final Map<String, String> metadata;
+  final String? defaultIncomingDidId;
+  final String? defaultOutgoingDidId;
+  final String? statusReason;
+  final String? suspendedAt;
+  final String? archivedAt;
+  final String? decommissionedAt;
+  final int version;
+  final String createdAt;
+  final String updatedAt;
+
+  const BzWorkstation({
+    required this.id,
+    required this.workstationId,
+    this.agencyId,
+    this.agencyName,
+    this.tenantId,
+    this.voiceAccountId,
+    required this.status,
+    required this.source,
+    this.displayName,
+    this.externalTenantId,
+    this.subscriptionId,
+    required this.services,
+    required this.metadata,
+    this.defaultIncomingDidId,
+    this.defaultOutgoingDidId,
+    this.statusReason,
+    this.suspendedAt,
+    this.archivedAt,
+    this.decommissionedAt,
+    required this.version,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory BzWorkstation.fromJson(Map<String, dynamic> json) => BzWorkstation(
+        id: json["id"] as String,
+        workstationId: json["workstationId"] as String,
+        agencyId: json["agencyId"] == null ? null : json["agencyId"] as String,
+        agencyName: json["agencyName"] == null ? null : json["agencyName"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        status: json["status"] as String,
+        source: json["source"] as String,
+        displayName: json["displayName"] == null ? null : json["displayName"] as String,
+        externalTenantId: json["externalTenantId"] == null ? null : json["externalTenantId"] as String,
+        subscriptionId: json["subscriptionId"] == null ? null : json["subscriptionId"] as String,
+        services: (json["services"] as List<dynamic>).map((e) => e as String).toList(),
+        metadata: (json["metadata"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+        defaultIncomingDidId: json["defaultIncomingDidId"] == null ? null : json["defaultIncomingDidId"] as String,
+        defaultOutgoingDidId: json["defaultOutgoingDidId"] == null ? null : json["defaultOutgoingDidId"] as String,
+        statusReason: json["statusReason"] == null ? null : json["statusReason"] as String,
+        suspendedAt: json["suspendedAt"] == null ? null : json["suspendedAt"] as String,
+        archivedAt: json["archivedAt"] == null ? null : json["archivedAt"] as String,
+        decommissionedAt: json["decommissionedAt"] == null ? null : json["decommissionedAt"] as String,
+        version: (json["version"] as num).toInt(),
+        createdAt: json["createdAt"] as String,
+        updatedAt: json["updatedAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "workstationId": workstationId,
+        if (agencyId != null) "agencyId": agencyId!,
+        if (agencyName != null) "agencyName": agencyName!,
+        if (tenantId != null) "tenantId": tenantId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        "status": status,
+        "source": source,
+        if (displayName != null) "displayName": displayName!,
+        if (externalTenantId != null) "externalTenantId": externalTenantId!,
+        if (subscriptionId != null) "subscriptionId": subscriptionId!,
+        "services": services.map((e) => e).toList(),
+        "metadata": metadata.map((k, v) => MapEntry(k, v)),
+        if (defaultIncomingDidId != null) "defaultIncomingDidId": defaultIncomingDidId!,
+        if (defaultOutgoingDidId != null) "defaultOutgoingDidId": defaultOutgoingDidId!,
+        if (statusReason != null) "statusReason": statusReason!,
+        if (suspendedAt != null) "suspendedAt": suspendedAt!,
+        if (archivedAt != null) "archivedAt": archivedAt!,
+        if (decommissionedAt != null) "decommissionedAt": decommissionedAt!,
+        "version": version,
+        "createdAt": createdAt,
+        "updatedAt": updatedAt,
+      };
+}
+
+class BzWorkstationChannels {
+  final String workstationId;
+  final BzChannelAllocation? allocation;
+  final String enforcement;
+
+  const BzWorkstationChannels({
+    required this.workstationId,
+    this.allocation,
+    required this.enforcement,
+  });
+
+  factory BzWorkstationChannels.fromJson(Map<String, dynamic> json) => BzWorkstationChannels(
+        workstationId: json["workstationId"] as String,
+        allocation: json["allocation"] == null ? null : BzChannelAllocation.fromJson(json["allocation"] as Map<String, dynamic>),
+        enforcement: json["enforcement"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        if (allocation != null) "allocation": allocation!.toJson(),
+        "enforcement": enforcement,
+      };
+}
+
+class BzWorkstationCreated {
+  final BzWorkstation workstation;
+  final bool created;
+
+  const BzWorkstationCreated({
+    required this.workstation,
+    required this.created,
+  });
+
+  factory BzWorkstationCreated.fromJson(Map<String, dynamic> json) => BzWorkstationCreated(
+        workstation: BzWorkstation.fromJson(json["workstation"] as Map<String, dynamic>),
+        created: json["created"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstation": workstation.toJson(),
+        "created": created,
+      };
+}
+
+/// Consolidated resources of one workstation (spec §14).
+class BzWorkstationResources {
+  final String workstationId;
+  final String? voiceAccountId;
+  final String? tenantId;
+  final String status;
+  final String at;
+  final BzResourceCounts resources;
+
+  const BzWorkstationResources({
+    required this.workstationId,
+    this.voiceAccountId,
+    this.tenantId,
+    required this.status,
+    required this.at,
+    required this.resources,
+  });
+
+  factory BzWorkstationResources.fromJson(Map<String, dynamic> json) => BzWorkstationResources(
+        workstationId: json["workstationId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        status: json["status"] as String,
+        at: json["at"] as String,
+        resources: BzResourceCounts.fromJson(json["resources"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        if (tenantId != null) "tenantId": tenantId!,
+        "status": status,
+        "at": at,
+        "resources": resources.toJson(),
+      };
+}
+
+/// Metered call quantities of one workstation per day (no prices; Bizenly applies its own pricing).
+class BzWorkstationUsage {
+  final String workstationId;
+  final String? tenantId;
+  final String from;
+  final String to;
+  final List<BzWorkstationUsageDaysItem> days;
+  final BzWorkstationUsageTotals totals;
+
+  const BzWorkstationUsage({
+    required this.workstationId,
+    this.tenantId,
+    required this.from,
+    required this.to,
+    required this.days,
+    required this.totals,
+  });
+
+  factory BzWorkstationUsage.fromJson(Map<String, dynamic> json) => BzWorkstationUsage(
+        workstationId: json["workstationId"] as String,
+        tenantId: json["tenantId"] == null ? null : json["tenantId"] as String,
+        from: json["from"] as String,
+        to: json["to"] as String,
+        days: (json["days"] as List<dynamic>).map((e) => BzWorkstationUsageDaysItem.fromJson(e as Map<String, dynamic>)).toList(),
+        totals: BzWorkstationUsageTotals.fromJson(json["totals"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "workstationId": workstationId,
+        if (tenantId != null) "tenantId": tenantId!,
+        "from": from,
+        "to": to,
+        "days": days.map((e) => e.toJson()).toList(),
+        "totals": totals.toJson(),
+      };
+}
+
+class BzWorkstationUsageDaysItem {
+  final int callsInbound;
+  final int callsOutbound;
+  final int callsInternal;
+  final int callsAnswered;
+  final int callsMissed;
+  final int callsFailed;
+  final int talkSeconds;
+  final String day;
+
+  const BzWorkstationUsageDaysItem({
+    required this.callsInbound,
+    required this.callsOutbound,
+    required this.callsInternal,
+    required this.callsAnswered,
+    required this.callsMissed,
+    required this.callsFailed,
+    required this.talkSeconds,
+    required this.day,
+  });
+
+  factory BzWorkstationUsageDaysItem.fromJson(Map<String, dynamic> json) => BzWorkstationUsageDaysItem(
+        callsInbound: (json["callsInbound"] as num).toInt(),
+        callsOutbound: (json["callsOutbound"] as num).toInt(),
+        callsInternal: (json["callsInternal"] as num).toInt(),
+        callsAnswered: (json["callsAnswered"] as num).toInt(),
+        callsMissed: (json["callsMissed"] as num).toInt(),
+        callsFailed: (json["callsFailed"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+        day: json["day"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callsInbound": callsInbound,
+        "callsOutbound": callsOutbound,
+        "callsInternal": callsInternal,
+        "callsAnswered": callsAnswered,
+        "callsMissed": callsMissed,
+        "callsFailed": callsFailed,
+        "talkSeconds": talkSeconds,
+        "day": day,
+      };
+}
+
+class BzWorkstationUsageTotals {
+  final int callsInbound;
+  final int callsOutbound;
+  final int callsInternal;
+  final int callsAnswered;
+  final int callsMissed;
+  final int callsFailed;
+  final int talkSeconds;
+
+  const BzWorkstationUsageTotals({
+    required this.callsInbound,
+    required this.callsOutbound,
+    required this.callsInternal,
+    required this.callsAnswered,
+    required this.callsMissed,
+    required this.callsFailed,
+    required this.talkSeconds,
+  });
+
+  factory BzWorkstationUsageTotals.fromJson(Map<String, dynamic> json) => BzWorkstationUsageTotals(
+        callsInbound: (json["callsInbound"] as num).toInt(),
+        callsOutbound: (json["callsOutbound"] as num).toInt(),
+        callsInternal: (json["callsInternal"] as num).toInt(),
+        callsAnswered: (json["callsAnswered"] as num).toInt(),
+        callsMissed: (json["callsMissed"] as num).toInt(),
+        callsFailed: (json["callsFailed"] as num).toInt(),
+        talkSeconds: (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callsInbound": callsInbound,
+        "callsOutbound": callsOutbound,
+        "callsInternal": callsInternal,
+        "callsAnswered": callsAnswered,
+        "callsMissed": callsMissed,
+        "callsFailed": callsFailed,
+        "talkSeconds": talkSeconds,
+      };
+}
+
 /// A call as the application sees it (also the `data` of call webhook events).
 class Call {
   final String id;
@@ -706,6 +5032,524 @@ class Call {
         "metadata": metadata.map((k, v) => MapEntry(k, v)),
         "channel": channel,
         if (whatsapp != null) "whatsapp": whatsapp!.toJson(),
+      };
+}
+
+/// The call detail record of a call: the session figures and the telephony records ingested for it (empty until the call is over and the records arrived).
+class CallCdr {
+  final String callId;
+  final String state;
+  final String direction;
+  final String from;
+  final String to;
+  final String? did;
+  final String startedAt;
+  final String? answeredAt;
+  final String? endedAt;
+  final int? talkSeconds;
+  final String? endReason;
+  final int? hangupCause;
+  final List<CallCdrRecordsItem> records;
+
+  const CallCdr({
+    required this.callId,
+    required this.state,
+    required this.direction,
+    required this.from,
+    required this.to,
+    this.did,
+    required this.startedAt,
+    this.answeredAt,
+    this.endedAt,
+    this.talkSeconds,
+    this.endReason,
+    this.hangupCause,
+    required this.records,
+  });
+
+  factory CallCdr.fromJson(Map<String, dynamic> json) => CallCdr(
+        callId: json["callId"] as String,
+        state: json["state"] as String,
+        direction: json["direction"] as String,
+        from: json["from"] as String,
+        to: json["to"] as String,
+        did: json["did"] == null ? null : json["did"] as String,
+        startedAt: json["startedAt"] as String,
+        answeredAt: json["answeredAt"] == null ? null : json["answeredAt"] as String,
+        endedAt: json["endedAt"] == null ? null : json["endedAt"] as String,
+        talkSeconds: json["talkSeconds"] == null ? null : (json["talkSeconds"] as num).toInt(),
+        endReason: json["endReason"] == null ? null : json["endReason"] as String,
+        hangupCause: json["hangupCause"] == null ? null : (json["hangupCause"] as num).toInt(),
+        records: (json["records"] as List<dynamic>).map((e) => CallCdrRecordsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callId": callId,
+        "state": state,
+        "direction": direction,
+        "from": from,
+        "to": to,
+        if (did != null) "did": did!,
+        "startedAt": startedAt,
+        if (answeredAt != null) "answeredAt": answeredAt!,
+        if (endedAt != null) "endedAt": endedAt!,
+        if (talkSeconds != null) "talkSeconds": talkSeconds!,
+        if (endReason != null) "endReason": endReason!,
+        if (hangupCause != null) "hangupCause": hangupCause!,
+        "records": records.map((e) => e.toJson()).toList(),
+      };
+}
+
+class CallCdrRecordsItem {
+  final String start;
+  final String? answer;
+  final String end;
+  final int durationSeconds;
+  final int billSeconds;
+  final String disposition;
+  final String source;
+  final String destination;
+  final String callerId;
+
+  const CallCdrRecordsItem({
+    required this.start,
+    this.answer,
+    required this.end,
+    required this.durationSeconds,
+    required this.billSeconds,
+    required this.disposition,
+    required this.source,
+    required this.destination,
+    required this.callerId,
+  });
+
+  factory CallCdrRecordsItem.fromJson(Map<String, dynamic> json) => CallCdrRecordsItem(
+        start: json["start"] as String,
+        answer: json["answer"] == null ? null : json["answer"] as String,
+        end: json["end"] as String,
+        durationSeconds: (json["durationSeconds"] as num).toInt(),
+        billSeconds: (json["billSeconds"] as num).toInt(),
+        disposition: json["disposition"] as String,
+        source: json["source"] as String,
+        destination: json["destination"] as String,
+        callerId: json["callerId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "start": start,
+        if (answer != null) "answer": answer!,
+        "end": end,
+        "durationSeconds": durationSeconds,
+        "billSeconds": billSeconds,
+        "disposition": disposition,
+        "source": source,
+        "destination": destination,
+        "callerId": callerId,
+      };
+}
+
+/// Participants are added one after the other; the first one that fails stops the rest. A participant that was added is ringing, not yet connected.
+class CallConference {
+  final bool ok;
+  final String callId;
+  final List<CallConferenceAddedItem> added;
+  final List<CallConferenceFailedItem> failed;
+
+  const CallConference({
+    required this.ok,
+    required this.callId,
+    required this.added,
+    required this.failed,
+  });
+
+  factory CallConference.fromJson(Map<String, dynamic> json) => CallConference(
+        ok: json["ok"] as bool,
+        callId: json["callId"] as String,
+        added: (json["added"] as List<dynamic>).map((e) => CallConferenceAddedItem.fromJson(e as Map<String, dynamic>)).toList(),
+        failed: (json["failed"] as List<dynamic>).map((e) => CallConferenceFailedItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+        "callId": callId,
+        "added": added.map((e) => e.toJson()).toList(),
+        "failed": failed.map((e) => e.toJson()).toList(),
+      };
+}
+
+class CallConferenceAddedItem {
+  final String voiceAccountId;
+  final String? legId;
+
+  const CallConferenceAddedItem({
+    required this.voiceAccountId,
+    this.legId,
+  });
+
+  factory CallConferenceAddedItem.fromJson(Map<String, dynamic> json) => CallConferenceAddedItem(
+        voiceAccountId: json["voiceAccountId"] as String,
+        legId: json["legId"] == null ? null : json["legId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "voiceAccountId": voiceAccountId,
+        if (legId != null) "legId": legId!,
+      };
+}
+
+class CallConferenceFailedItem {
+  final String voiceAccountId;
+  final String code;
+  final String message;
+
+  const CallConferenceFailedItem({
+    required this.voiceAccountId,
+    required this.code,
+    required this.message,
+  });
+
+  factory CallConferenceFailedItem.fromJson(Map<String, dynamic> json) => CallConferenceFailedItem(
+        voiceAccountId: json["voiceAccountId"] as String,
+        code: json["code"] as String,
+        message: json["message"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "voiceAccountId": voiceAccountId,
+        "code": code,
+        "message": message,
+      };
+}
+
+class CallControlOk {
+  final bool ok;
+
+  const CallControlOk({
+    required this.ok,
+  });
+
+  factory CallControlOk.fromJson(Map<String, dynamic> json) => CallControlOk(
+        ok: json["ok"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+      };
+}
+
+/// One entry of the call timeline. Only fields that are safe for applications are shown.
+class CallEvent {
+  final int seq;
+  final String at;
+  final String type_;
+  final String? legId;
+  final Map<String, String> data;
+
+  const CallEvent({
+    required this.seq,
+    required this.at,
+    required this.type_,
+    this.legId,
+    required this.data,
+  });
+
+  factory CallEvent.fromJson(Map<String, dynamic> json) => CallEvent(
+        seq: (json["seq"] as num).toInt(),
+        at: json["at"] as String,
+        type_: json["type"] as String,
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        data: (json["data"] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "seq": seq,
+        "at": at,
+        "type": type_,
+        if (legId != null) "legId": legId!,
+        "data": data.map((k, v) => MapEntry(k, v)),
+      };
+}
+
+class CallEvents {
+  final String callId;
+  final List<CallEvent> items;
+  final String? nextCursor;
+
+  const CallEvents({
+    required this.callId,
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory CallEvents.fromJson(Map<String, dynamic> json) => CallEvents(
+        callId: json["callId"] as String,
+        items: (json["items"] as List<dynamic>).map((e) => CallEvent.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callId": callId,
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
+      };
+}
+
+/// One party (leg) of a call. Conference calls have more than two.
+class CallParticipant {
+  final String legId;
+  final String role;
+  final String kind;
+  final String state;
+  final bool held;
+  final bool muted;
+  final String? voiceAccountId;
+  final String? number;
+  final String? joinedAt;
+  final String? leftAt;
+
+  const CallParticipant({
+    required this.legId,
+    required this.role,
+    required this.kind,
+    required this.state,
+    required this.held,
+    required this.muted,
+    this.voiceAccountId,
+    this.number,
+    this.joinedAt,
+    this.leftAt,
+  });
+
+  factory CallParticipant.fromJson(Map<String, dynamic> json) => CallParticipant(
+        legId: json["legId"] as String,
+        role: json["role"] as String,
+        kind: json["kind"] as String,
+        state: json["state"] as String,
+        held: json["held"] as bool,
+        muted: json["muted"] as bool,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        number: json["number"] == null ? null : json["number"] as String,
+        joinedAt: json["joinedAt"] == null ? null : json["joinedAt"] as String,
+        leftAt: json["leftAt"] == null ? null : json["leftAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "legId": legId,
+        "role": role,
+        "kind": kind,
+        "state": state,
+        "held": held,
+        "muted": muted,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        if (number != null) "number": number!,
+        if (joinedAt != null) "joinedAt": joinedAt!,
+        if (leftAt != null) "leftAt": leftAt!,
+      };
+}
+
+class CallParticipants {
+  final String callId;
+  final String state;
+  final bool conference;
+  final List<CallParticipant> items;
+
+  const CallParticipants({
+    required this.callId,
+    required this.state,
+    required this.conference,
+    required this.items,
+  });
+
+  factory CallParticipants.fromJson(Map<String, dynamic> json) => CallParticipants(
+        callId: json["callId"] as String,
+        state: json["state"] as String,
+        conference: json["conference"] as bool,
+        items: (json["items"] as List<dynamic>).map((e) => CallParticipant.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callId": callId,
+        "state": state,
+        "conference": conference,
+        "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+/// Timings of the call and the RTCP media quality samples the runtime collected per leg. `not_measured` when no samples exist (for example a call that never carried media).
+class CallQuality {
+  final String callId;
+  final CallQualityTimings timings;
+  final String mediaQuality;
+  final List<CallQualityLegsItem> legs;
+
+  const CallQuality({
+    required this.callId,
+    required this.timings,
+    required this.mediaQuality,
+    required this.legs,
+  });
+
+  factory CallQuality.fromJson(Map<String, dynamic> json) => CallQuality(
+        callId: json["callId"] as String,
+        timings: CallQualityTimings.fromJson(json["timings"] as Map<String, dynamic>),
+        mediaQuality: json["mediaQuality"] as String,
+        legs: (json["legs"] as List<dynamic>).map((e) => CallQualityLegsItem.fromJson(e as Map<String, dynamic>)).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callId": callId,
+        "timings": timings.toJson(),
+        "mediaQuality": mediaQuality,
+        "legs": legs.map((e) => e.toJson()).toList(),
+      };
+}
+
+class CallQualityLegsItem {
+  final String legId;
+  final int samples;
+  final bool poor;
+  final CallQualityLegsItemLast? last;
+  final CallQualityLegsItemWorst? worst;
+
+  const CallQualityLegsItem({
+    required this.legId,
+    required this.samples,
+    required this.poor,
+    this.last,
+    this.worst,
+  });
+
+  factory CallQualityLegsItem.fromJson(Map<String, dynamic> json) => CallQualityLegsItem(
+        legId: json["legId"] as String,
+        samples: (json["samples"] as num).toInt(),
+        poor: json["poor"] as bool,
+        last: json["last"] == null ? null : CallQualityLegsItemLast.fromJson(json["last"] as Map<String, dynamic>),
+        worst: json["worst"] == null ? null : CallQualityLegsItemWorst.fromJson(json["worst"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "legId": legId,
+        "samples": samples,
+        "poor": poor,
+        if (last != null) "last": last!.toJson(),
+        if (worst != null) "worst": worst!.toJson(),
+      };
+}
+
+class CallQualityLegsItemLast {
+  final String at;
+  final num? jitterMs;
+  final num? lossPercent;
+  final num? rttMs;
+
+  const CallQualityLegsItemLast({
+    required this.at,
+    this.jitterMs,
+    this.lossPercent,
+    this.rttMs,
+  });
+
+  factory CallQualityLegsItemLast.fromJson(Map<String, dynamic> json) => CallQualityLegsItemLast(
+        at: json["at"] as String,
+        jitterMs: json["jitterMs"] == null ? null : json["jitterMs"] as num,
+        lossPercent: json["lossPercent"] == null ? null : json["lossPercent"] as num,
+        rttMs: json["rttMs"] == null ? null : json["rttMs"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "at": at,
+        if (jitterMs != null) "jitterMs": jitterMs!,
+        if (lossPercent != null) "lossPercent": lossPercent!,
+        if (rttMs != null) "rttMs": rttMs!,
+      };
+}
+
+class CallQualityLegsItemWorst {
+  final num? jitterMs;
+  final num? lossPercent;
+  final num? rttMs;
+
+  const CallQualityLegsItemWorst({
+    this.jitterMs,
+    this.lossPercent,
+    this.rttMs,
+  });
+
+  factory CallQualityLegsItemWorst.fromJson(Map<String, dynamic> json) => CallQualityLegsItemWorst(
+        jitterMs: json["jitterMs"] == null ? null : json["jitterMs"] as num,
+        lossPercent: json["lossPercent"] == null ? null : json["lossPercent"] as num,
+        rttMs: json["rttMs"] == null ? null : json["rttMs"] as num,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (jitterMs != null) "jitterMs": jitterMs!,
+        if (lossPercent != null) "lossPercent": lossPercent!,
+        if (rttMs != null) "rttMs": rttMs!,
+      };
+}
+
+class CallQualityTimings {
+  final num? setupSeconds;
+  final num? ringSeconds;
+  final int? talkSeconds;
+
+  const CallQualityTimings({
+    this.setupSeconds,
+    this.ringSeconds,
+    this.talkSeconds,
+  });
+
+  factory CallQualityTimings.fromJson(Map<String, dynamic> json) => CallQualityTimings(
+        setupSeconds: json["setupSeconds"] == null ? null : json["setupSeconds"] as num,
+        ringSeconds: json["ringSeconds"] == null ? null : json["ringSeconds"] as num,
+        talkSeconds: json["talkSeconds"] == null ? null : (json["talkSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (setupSeconds != null) "setupSeconds": setupSeconds!,
+        if (ringSeconds != null) "ringSeconds": ringSeconds!,
+        if (talkSeconds != null) "talkSeconds": talkSeconds!,
+      };
+}
+
+/// The AI summary of a call. It is machine generated and may contain errors.
+class CallSummary {
+  final String callId;
+  final String transcriptId;
+  final bool aiGenerated;
+  final String label;
+  final String language;
+  final String text;
+  final String createdAt;
+
+  const CallSummary({
+    required this.callId,
+    required this.transcriptId,
+    required this.aiGenerated,
+    required this.label,
+    required this.language,
+    required this.text,
+    required this.createdAt,
+  });
+
+  factory CallSummary.fromJson(Map<String, dynamic> json) => CallSummary(
+        callId: json["callId"] as String,
+        transcriptId: json["transcriptId"] as String,
+        aiGenerated: json["aiGenerated"] as bool,
+        label: json["label"] as String,
+        language: json["language"] as String,
+        text: json["text"] as String,
+        createdAt: json["createdAt"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "callId": callId,
+        "transcriptId": transcriptId,
+        "aiGenerated": aiGenerated,
+        "label": label,
+        "language": language,
+        "text": text,
+        "createdAt": createdAt,
       };
 }
 
@@ -806,6 +5650,22 @@ class CreateAiAgentRequest {
         "kind": kind,
         "name": name,
         if (tenantId != null) "tenantId": tenantId!,
+      };
+}
+
+class CreateCallConferenceRequest {
+  final List<String> targetVoiceAccountIds;
+
+  const CreateCallConferenceRequest({
+    required this.targetVoiceAccountIds,
+  });
+
+  factory CreateCallConferenceRequest.fromJson(Map<String, dynamic> json) => CreateCallConferenceRequest(
+        targetVoiceAccountIds: (json["targetVoiceAccountIds"] as List<dynamic>).map((e) => e as String).toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "targetVoiceAccountIds": targetVoiceAccountIds.map((e) => e).toList(),
       };
 }
 
@@ -1261,6 +6121,22 @@ class ErrorEnvelopeError {
       };
 }
 
+class ForwardCallRequest {
+  final String targetVoiceAccountId;
+
+  const ForwardCallRequest({
+    required this.targetVoiceAccountId,
+  });
+
+  factory ForwardCallRequest.fromJson(Map<String, dynamic> json) => ForwardCallRequest(
+        targetVoiceAccountId: json["targetVoiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "targetVoiceAccountId": targetVoiceAccountId,
+      };
+}
+
 class HangupCallRequest {
   final String? reason;
 
@@ -1306,6 +6182,26 @@ class HealthResponse {
 
   Map<String, dynamic> toJson() => {
         "status": status,
+      };
+}
+
+class HoldCallRequest {
+  final String? legId;
+  final String? voiceAccountId;
+
+  const HoldCallRequest({
+    this.legId,
+    this.voiceAccountId,
+  });
+
+  factory HoldCallRequest.fromJson(Map<String, dynamic> json) => HoldCallRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
       };
 }
 
@@ -1732,6 +6628,26 @@ class ListMetaConnectionsResponse {
 
   Map<String, dynamic> toJson() => {
         "items": items.map((e) => e.toJson()).toList(),
+      };
+}
+
+class ListRecordingsResponse {
+  final List<Recording> items;
+  final String? nextCursor;
+
+  const ListRecordingsResponse({
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory ListRecordingsResponse.fromJson(Map<String, dynamic> json) => ListRecordingsResponse(
+        items: (json["items"] as List<dynamic>).map((e) => Recording.fromJson(e as Map<String, dynamic>)).toList(),
+        nextCursor: json["nextCursor"] == null ? null : json["nextCursor"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "items": items.map((e) => e.toJson()).toList(),
+        if (nextCursor != null) "nextCursor": nextCursor!,
       };
 }
 
@@ -2165,6 +7081,22 @@ class MediaSessionWsTicket {
       };
 }
 
+class MergeCallsRequest {
+  final String otherCallId;
+
+  const MergeCallsRequest({
+    required this.otherCallId,
+  });
+
+  factory MergeCallsRequest.fromJson(Map<String, dynamic> json) => MergeCallsRequest(
+        otherCallId: json["otherCallId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "otherCallId": otherCallId,
+      };
+}
+
 /// A WhatsApp Business Calling connection of the application (official Meta Cloud API). The owner enters the Meta credentials; the application never sees them.
 class MetaConnection {
   final String id;
@@ -2218,6 +7150,26 @@ class MetaConnection {
       };
 }
 
+class MuteCallRequest {
+  final String? legId;
+  final String? voiceAccountId;
+
+  const MuteCallRequest({
+    this.legId,
+    this.voiceAccountId,
+  });
+
+  factory MuteCallRequest.fromJson(Map<String, dynamic> json) => MuteCallRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+      };
+}
+
 /// A number on the opt-out list.
 class OptOutEntry {
   final String number;
@@ -2265,6 +7217,58 @@ class OptOutLookup {
         "number": number,
         "optedOut": optedOut,
         if (scope != null) "scope": scope!,
+      };
+}
+
+class ParkCallRequest {
+  final String? legId;
+  final String? voiceAccountId;
+  final int? timeoutSeconds;
+
+  const ParkCallRequest({
+    this.legId,
+    this.voiceAccountId,
+    this.timeoutSeconds,
+  });
+
+  factory ParkCallRequest.fromJson(Map<String, dynamic> json) => ParkCallRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        timeoutSeconds: json["timeoutSeconds"] == null ? null : (json["timeoutSeconds"] as num).toInt(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        if (timeoutSeconds != null) "timeoutSeconds": timeoutSeconds!,
+      };
+}
+
+class PlayCallAudioRequest {
+  final String? url;
+  final String? text;
+  final String? legId;
+  final String? voiceAccountId;
+
+  const PlayCallAudioRequest({
+    this.url,
+    this.text,
+    this.legId,
+    this.voiceAccountId,
+  });
+
+  factory PlayCallAudioRequest.fromJson(Map<String, dynamic> json) => PlayCallAudioRequest(
+        url: json["url"] == null ? null : json["url"] as String,
+        text: json["text"] == null ? null : json["text"] as String,
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (url != null) "url": url!,
+        if (text != null) "text": text!,
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
       };
 }
 
@@ -2417,6 +7421,184 @@ class PublishIvrFlowRequest {
         "draftRev": draftRev,
         if (note != null) "note": note!,
         if (ttsProviderId != null) "ttsProviderId": ttsProviderId!,
+      };
+}
+
+/// A recording of one of the application's calls.
+class Recording {
+  final String id;
+  final String callId;
+  final String state;
+  final String format;
+  final String startedAt;
+  final String? endedAt;
+  final int? durationSeconds;
+  final int? sizeBytes;
+  final String? sha256;
+  final RecordingConsent consent;
+  final String? retentionUntil;
+  final String startedBy;
+  final RecordingTrack? track;
+
+  const Recording({
+    required this.id,
+    required this.callId,
+    required this.state,
+    required this.format,
+    required this.startedAt,
+    this.endedAt,
+    this.durationSeconds,
+    this.sizeBytes,
+    this.sha256,
+    required this.consent,
+    this.retentionUntil,
+    required this.startedBy,
+    this.track,
+  });
+
+  factory Recording.fromJson(Map<String, dynamic> json) => Recording(
+        id: json["id"] as String,
+        callId: json["callId"] as String,
+        state: json["state"] as String,
+        format: json["format"] as String,
+        startedAt: json["startedAt"] as String,
+        endedAt: json["endedAt"] == null ? null : json["endedAt"] as String,
+        durationSeconds: json["durationSeconds"] == null ? null : (json["durationSeconds"] as num).toInt(),
+        sizeBytes: json["sizeBytes"] == null ? null : (json["sizeBytes"] as num).toInt(),
+        sha256: json["sha256"] == null ? null : json["sha256"] as String,
+        consent: RecordingConsent.fromJson(json["consent"] as Map<String, dynamic>),
+        retentionUntil: json["retentionUntil"] == null ? null : json["retentionUntil"] as String,
+        startedBy: json["startedBy"] as String,
+        track: json["track"] == null ? null : RecordingTrack.fromJson(json["track"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "callId": callId,
+        "state": state,
+        "format": format,
+        "startedAt": startedAt,
+        if (endedAt != null) "endedAt": endedAt!,
+        if (durationSeconds != null) "durationSeconds": durationSeconds!,
+        if (sizeBytes != null) "sizeBytes": sizeBytes!,
+        if (sha256 != null) "sha256": sha256!,
+        "consent": consent.toJson(),
+        if (retentionUntil != null) "retentionUntil": retentionUntil!,
+        "startedBy": startedBy,
+        if (track != null) "track": track!.toJson(),
+      };
+}
+
+/// A short-lived URL for one recording of one call. Open it with a plain GET (no Authorization header); it stops working at `expiresAt`. Never store or log it.
+class RecordingAccess {
+  final String url;
+  final String expiresAt;
+  final int expiresInSeconds;
+  final String method;
+
+  const RecordingAccess({
+    required this.url,
+    required this.expiresAt,
+    required this.expiresInSeconds,
+    required this.method,
+  });
+
+  factory RecordingAccess.fromJson(Map<String, dynamic> json) => RecordingAccess(
+        url: json["url"] as String,
+        expiresAt: json["expiresAt"] as String,
+        expiresInSeconds: (json["expiresInSeconds"] as num).toInt(),
+        method: json["method"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "url": url,
+        "expiresAt": expiresAt,
+        "expiresInSeconds": expiresInSeconds,
+        "method": method,
+      };
+}
+
+class RecordingConsent {
+  final bool required;
+  final bool announced;
+
+  const RecordingConsent({
+    required this.required,
+    required this.announced,
+  });
+
+  factory RecordingConsent.fromJson(Map<String, dynamic> json) => RecordingConsent(
+        required: json["required"] as bool,
+        announced: json["announced"] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "required": required,
+        "announced": announced,
+      };
+}
+
+class RecordingControl {
+  final bool ok;
+  final RecordingControlRecording? recording;
+
+  const RecordingControl({
+    required this.ok,
+    this.recording,
+  });
+
+  factory RecordingControl.fromJson(Map<String, dynamic> json) => RecordingControl(
+        ok: json["ok"] as bool,
+        recording: json["recording"] == null ? null : RecordingControlRecording.fromJson(json["recording"] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        "ok": ok,
+        if (recording != null) "recording": recording!.toJson(),
+      };
+}
+
+class RecordingControlRecording {
+  final String id;
+  final String state;
+
+  const RecordingControlRecording({
+    required this.id,
+    required this.state,
+  });
+
+  factory RecordingControlRecording.fromJson(Map<String, dynamic> json) => RecordingControlRecording(
+        id: json["id"] as String,
+        state: json["state"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "state": state,
+      };
+}
+
+class RecordingTrack {
+  final String role;
+  final String party;
+  final String? lang;
+
+  const RecordingTrack({
+    required this.role,
+    required this.party,
+    this.lang,
+  });
+
+  factory RecordingTrack.fromJson(Map<String, dynamic> json) => RecordingTrack(
+        role: json["role"] as String,
+        party: json["party"] as String,
+        lang: json["lang"] == null ? null : json["lang"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "role": role,
+        "party": party,
+        if (lang != null) "lang": lang!,
       };
 }
 
@@ -2672,6 +7854,42 @@ class ResolveBizenlyStorefrontResponse {
       };
 }
 
+class ResumeCallRequest {
+  final String? legId;
+  final String? voiceAccountId;
+
+  const ResumeCallRequest({
+    this.legId,
+    this.voiceAccountId,
+  });
+
+  factory ResumeCallRequest.fromJson(Map<String, dynamic> json) => ResumeCallRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+      };
+}
+
+class RetrieveCallRequest {
+  final String targetVoiceAccountId;
+
+  const RetrieveCallRequest({
+    required this.targetVoiceAccountId,
+  });
+
+  factory RetrieveCallRequest.fromJson(Map<String, dynamic> json) => RetrieveCallRequest(
+        targetVoiceAccountId: json["targetVoiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        "targetVoiceAccountId": targetVoiceAccountId,
+      };
+}
+
 /// The offer of an incoming call to the application's devices.
 class RingSession {
   final String callId;
@@ -2765,6 +7983,30 @@ class RollbackIvrFlowRequest {
       };
 }
 
+class SendCallDtmfRequest {
+  final String? legId;
+  final String? voiceAccountId;
+  final String digits;
+
+  const SendCallDtmfRequest({
+    this.legId,
+    this.voiceAccountId,
+    required this.digits,
+  });
+
+  factory SendCallDtmfRequest.fromJson(Map<String, dynamic> json) => SendCallDtmfRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        digits: json["digits"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        "digits": digits,
+      };
+}
+
 class SetDidRouteRequest {
   final String did;
   final dynamic target;
@@ -2782,6 +8024,30 @@ class SetDidRouteRequest {
   Map<String, dynamic> toJson() => {
         "did": did,
         "target": target,
+      };
+}
+
+class StartAttendedTransferRequest {
+  final String? legId;
+  final String? voiceAccountId;
+  final String targetVoiceAccountId;
+
+  const StartAttendedTransferRequest({
+    this.legId,
+    this.voiceAccountId,
+    required this.targetVoiceAccountId,
+  });
+
+  factory StartAttendedTransferRequest.fromJson(Map<String, dynamic> json) => StartAttendedTransferRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        targetVoiceAccountId: json["targetVoiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        "targetVoiceAccountId": targetVoiceAccountId,
       };
 }
 
@@ -3054,6 +8320,50 @@ class TokenResponseBinding {
         if (agencyId != null) "agencyId": agencyId!,
         if (workstationId != null) "workstationId": workstationId!,
         if (tenantId != null) "tenantId": tenantId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+      };
+}
+
+class TransferCallRequest {
+  final String? legId;
+  final String? voiceAccountId;
+  final String targetVoiceAccountId;
+
+  const TransferCallRequest({
+    this.legId,
+    this.voiceAccountId,
+    required this.targetVoiceAccountId,
+  });
+
+  factory TransferCallRequest.fromJson(Map<String, dynamic> json) => TransferCallRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+        targetVoiceAccountId: json["targetVoiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
+        if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
+        "targetVoiceAccountId": targetVoiceAccountId,
+      };
+}
+
+class UnmuteCallRequest {
+  final String? legId;
+  final String? voiceAccountId;
+
+  const UnmuteCallRequest({
+    this.legId,
+    this.voiceAccountId,
+  });
+
+  factory UnmuteCallRequest.fromJson(Map<String, dynamic> json) => UnmuteCallRequest(
+        legId: json["legId"] == null ? null : json["legId"] as String,
+        voiceAccountId: json["voiceAccountId"] == null ? null : json["voiceAccountId"] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (legId != null) "legId": legId!,
         if (voiceAccountId != null) "voiceAccountId": voiceAccountId!,
       };
 }

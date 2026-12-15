@@ -167,3 +167,40 @@ Break-glass when you are locked out (runs on the **VPS**, provider console or SS
 | Secret download says it was consumed (410) | Private-key files can be taken once | Rotate the peer to get a new file. |
 | RouterOS import error | Port names differ from the catalogue, or RouterOS older than 7.12 | Paste `/interface/print terse` on the Ports tab and regenerate; upgrade RouterOS. |
 | Lost access to the CRS326 after stage 2 | VLAN filtering enabled from the wrong port | Safe Mode reverts; otherwise console or reset button and the pre-betazen backup. |
+
+## Bizenly integration (release 0.9.0)
+
+Start with Integrations, Bizenly integration, **Overview** (health badge with named issues), then **API Logs** (status and error code per request) and **Operations** (steps of an asynchronous action). Error codes are listed in [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
+
+| Symptom | Likely cause and fix |
+|---|---|
+| `422 app_not_eligible` on `/v1/integrations/bizenly/*` | The application is not of kind `bizenly`. Only Bizenly applications may use the namespace |
+| `403 insufficient_scope` on the new routes | An application created before 0.9.0 keeps its old scopes. Grant `integration:read`, `workstations:manage`, `numbers:manage`, `channels:manage` on the Permissions page (needs a fresh verification) |
+| `403 ip_not_allowed` | The caller's address is outside the application's IP allow-list. Check the address in API Logs (the audit shows `api.ip_denied`), add it under the application's security settings or empty the list. Behind NAT or a proxy the address seen is the proxy's |
+| `403 binding_mismatch` or `403 binding_not_allowed` | A workstation-bound token asked for another workstation, or for a management write. Use the unbound backend token for management and bound tokens for per-workstation reads |
+| `404 workstation_not_mapped` / `403 agency_not_mapped` | With `workstationManagement: owner` the workstation must already be in the mapping with the right agency. Add it in the Bizenly tab, or set the entitlement to `application` |
+| `409 workstation_decommissioned` | A decommissioned workstation id is final. Use a new id |
+| `409 workstation_not_active` | The workstation is suspended or archived: reactivate it first |
+| `403 self_service_disabled` / `403 entitlement_exceeded` / `409 capacity_exceeded` | The owner has not allowed that self-service, or the request is above `maxDids`, `maxWorkstations`, the channel total and similar. Change the entitlement in Overview, Integration settings (step-up); the 409 on channels says how many are committed |
+| `409 did_not_available`, `did_not_eligible` | The DID is taken, reserved by someone else, in quarantine, disabled, not `active` at the provider, or not offered to this application (offered DIDs, pool, operator or region filters). DID Inventory shows the three statuses |
+| `409 did_busy` | Calls are live on the DID. Wait, or transfer or release with `activeCalls: terminate` |
+| `409 reservation_expired` | The reservation ran out (default 15 minutes); reserve again |
+| A released DID is not available again | It is in quarantine (`quarantineDays`), or its provider status is not `active`, or the owner retired it. Released DIDs shows the reason; the owner can **Force available** (step-up) |
+| A DID release stays `waiting` | Live calls are still on it (policy `wait`). After 4 hours the job fails and the DID stays `release_pending`; retry, or force with `terminate` (owner) |
+| An operation stays `running` after a restart | The scheduler resumes jobs on its next tick (30 s). If it stays, read the failed step in Operations and the audit |
+| `409 version_conflict` | Someone changed the resource. Read it again, merge, and resend with the new `expectedVersion` |
+| `422 field_not_writable` | You sent a controller-owned field (status, ids, counters). Remove it; change state with the lifecycle routes |
+| `410 cursor_expired` on `sync/changes` | The cursor is older than 30 days. Take a new `sync/snapshot` and continue from its `snapshotCursor` |
+| Sync shows stale or lag | Bizenly stopped reading changes. Check its consumer; **Reconcile** and **Resync** in Synchronization re-check the controller side |
+| Integration health `degraded` or `down` | The Overview lists the cause: webhook failures, dead events, sync lag, runtime unreachable or the application disabled. Fix it; `integration.connected` is sent when it recovers |
+| Webhook verification event not acknowledged | The receiver must answer 2xx within 10 seconds on the raw body check, not redirect (3xx is a failure), and be reachable from the server. Webhook Logs shows the status and the error |
+| `422 webhook_host_not_allowed` | The owner must add the host to `webhookAllowedHosts` (FQDN only, lowercase) in Integration settings |
+| A call is refused busy and `channel.limit.reached` arrives | The workstation reached its allocation (`workstation_channels`), the DID its concurrency (`did_concurrency`) or a direction limit. Channel Allocations shows usage; raise the allocation or wait. In direct runtime mode inbound limits are not enforced |
+| Inbound calls to a suspended workstation's DID are refused | By design: reactivate the workstation. A DID in `release_pending` or quarantine also refuses calls |
+| A DID shows `degraded` or `unreachable` | The trunk is down or calls are failing; this is not `invalid`. Check the trunk on the SIP page and run **Verify** (no call is placed). Recovery after a successful call can take up to 5 minutes |
+| A DID shows `invalid` | The provider status is suspended, invalid or disconnected, or repeated provider rejections, or a configuration mismatch. Invalid DIDs shows the class and the affected workstations; fix the cause and verify, or run the replacement |
+| SIP endpoint `registered` is `null` | Asterisk's ARI could not be read. It is not an error of the endpoint; check the Asterisk service |
+| `sip.endpoint.registered` events never arrive | Not emitted: the server has no registration signal. Poll `GET sip/endpoints` |
+| Documentation portal 404, or no CSP | nginx has not been updated: re-run the upgrade so `betazen-public-api.conf` gets the `/docs/bizenly` location, then `nginx -t` and reload; check the API host exists in Domains |
+| Documentation portal asks for a password | `docsAccess` is `basic` (user `bizenly-docs`). The owner can generate a new password in the Documentation section (shown once) |
+| Package or prompt shows `<CLIENT_SECRET>` | Correct: downloads contain placeholders only. The real secret is shown once when the credential is created |

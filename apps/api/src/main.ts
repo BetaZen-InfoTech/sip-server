@@ -67,8 +67,10 @@ async function bootstrap() {
   }
 
   ctx.orphans.start(); // Phase 13: flags and disables, never deletes
+  ctx.bzScheduler.start(); // 0.9.0: Bizenly integration jobs (DID release and quarantine, health, capacity, sync)
   const shutdown = async () => {
     ctx.orphans.stop();
+    await ctx.bzScheduler.stop().catch(() => undefined);
     ctx.apps.stopRevocationSweeper();
     ctx.spendWatcher.stop();
     await ctx.fraud.flush().catch(() => undefined);

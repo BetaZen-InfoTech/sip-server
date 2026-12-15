@@ -2,7 +2,7 @@
 
 MongoDB 8 (replica set, ADR-16). Every collection has a `$jsonSchema` validator created by a migration (`apps/api/src/database/migrations.ts`), and the list of collections lives in `COLLECTIONS` (`src/database/mongo.ts`). The service role (`roles.ts`) gets read/write on every collection except those listed under "Role limits" below.
 
-This page documents the schema up to migration `0017_recording_encryption` (migrations 0001 to 0008 in numbered sections, 0009 to 0017 in the sections after the retention summary and in the order 0009, 0010, 0011, 0013, 0012, 0014, 0015, 0016, 0017; the section titles name the migration). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
+This page documents the schema up to migration `0018_bizenly_integration` (migrations 0001 to 0008 in numbered sections, 0009 to 0018 in the sections after the retention summary and in the order 0009, 0010, 0011, 0013, 0012, 0014, 0015, 0016, 0017, 0018; the section titles name the migration). Migrations are idempotent (`ensureCollection` plus `createIndex`), never modify owner data, and run as `betazen_admin`, not as the service user. Fields marked "optional" are not in the validator's `required` list.
 
 Conventions: ids are strings (UUID) unless stated; times are BSON dates in UTC; secrets are never stored in plaintext: they are HMAC hashes (`*_hash`) or encrypted vault entries referenced by `secret_id`.
 
@@ -274,3 +274,103 @@ Re-applies the validator of `recordings` with an optional `enc` member and adds 
 | `enc.attempts`, `enc.next_attempt_at`, `enc.error` | last problem and when the next attempt is due |
 
 The wrapped data key is in the file itself, never in the database. `sha256` and `size_bytes` stay those of the audio. The state of the conversion of older recordings is the `server_settings` document `recording.encryption`. Releases before this one refuse to start after the migration, like after every migration.
+
+## Migration 0018_bizenly_integration (release 0.9.0, ADR-125 to ADR-140)
+
+**Additive only.** The migration creates 17 new collections, adds optional members to the `did_numbers` validator and backfills only fields that are missing. It never renames or drops a field or collection, never rewrites an `_id` and never tightens a validator so that an existing document fails. It is idempotent: validators are re-applied with `collMod`, indexes are re-created with identical definitions, backfills skip what exists. Because the database has no down-migration, the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`; a release older than 0.9.0 refuses a database that has it, and the way back is the pre-upgrade backup (see [DEPLOYMENT.md](DEPLOYMENT.md)). Unless stated, every new collection has a validator with `validationLevel: strict`, ids are UUID strings, times are BSON dates, and extra fields are allowed (as everywhere in this schema). All 17 are registered in `COLLECTIONS` of `database/mongo.ts`; `integration_changes` and `integration_api_logs` get `find, insert, remove` only in the database role (TTL collections).
+
+### New collections
+
+| Collection | `_id` | Main fields | Indexes |
+|---|---|---|---|
+| `external_agencies` | uuid | `app_id`, `agency_id` (external, `^[A-Za-z0-9_.:-]{1,128}$`), `name`, `status` (`active`, `archived`), `source` (`owner_mapping`, `application`), `version`, `created_at`, `updated_at` | unique `{app_id, agency_id}` |
+| `external_workstations` | uuid | `app_id`, `workstation_id` (external id), `agency_id`, `tenant_id`, `status` (`active`, `suspended`, `archived`, `decommissioning`, `decommissioned`), `source`, `display_name`, `external_tenant_id`, `subscription_id`, `services[]` (<= 20), `metadata`, `default_incoming_did_id`, `default_outgoing_did_id`, `voice_account_id` (primary voice account), `status_reason`, `suspended_at`, `archived_at`, `decommissioned_at`, `decommission_operation_id`, `version`, `created_by`, `updated_by` | unique `{app_id, workstation_id}`; `{app_id, tenant_id}`; `{app_id, status}`; `{app_id, agency_id}` |
+| `app_entitlements` | application id | `workstation_management`, `max_workstations` (<= 5000), `max_agencies` (<= 1000), `did_self_service`, `did_pool`, `max_dids`, `allowed_operators[]`, `allowed_regions[]`, `channel_self_service`, `channels_total`, `channels_committed` (kept <= total by a guarded `$inc`), `ai_sessions_total`, `translation_sessions_total`, `conference_legs_total`, `reservation_ttl_seconds` (60 to 86400), `quarantine_days` (0 to 365), `release_active_calls`, `allow_cross_workstation_internal_calls`, `webhook_allowed_hosts[]`, `webhook_self_service`, `docs_access`, `version`, `updated_at`, `updated_by` | the `_id` |
+| `did_reservations` | uuid | `did`, `did_id`, `app_id`, `tenant_id`, `workstation_id`, `state` (`active`, `consumed`, `expired`, `cancelled`), `expires_at`, `created_at`, `created_by`, `ended_at` | `{state, expires_at}`; `{app_id, state}` |
+| `did_assignment_history` | uuid | `did`, `did_id`, `app_id`, `tenant_id`, `workstation_id`, `agency_id`, `started_at`, `started_by`, `ended_at`, `ended_by`, `end_reason` (`released`, `transferred`, `replaced`, `decommissioned`, `owner_released`, `retired`), `release_job_id`, `replaces`, `replaced_by`, `billing_reconciled_at`, `source` (`migration`, `lifecycle`). One row per holding period; never overwritten when a DID is reassigned | `{did, started_at -1}`; `{app_id, tenant_id, started_at -1}` |
+| `did_release_jobs` | uuid | `did`, `did_id`, `app_id`, `tenant_id`, `workstation_id`, `state` (`requested`, `waiting_calls`, `cleaning`, `quarantined`, `completed`, `failed`, `cancelled`), `reason`, `active_calls` (`wait`, `terminate`), `operation_id`, `history_id`, `steps_done[]`, `wait_deadline`, `quarantine_until`, `error`, `attempts`, `created_at`, `updated_at` | `{state, updated_at}`; `{did, state}` |
+| `did_quarantine_records` | uuid | `did`, `did_id`, `app_id`, `tenant_id`, `release_job_id`, `started_at`, `until`, `ended_at`, `outcome` (`available`, `retired`, `held`), `reason` | `{did, started_at -1}`; `{ended_at, until}` |
+| `did_health_checks` | uuid | `did`, `did_id`, `at`, `source` (`owner`, `application`, `system`), `app_id`, `result` (`state`, `failure_class`, `failure_reason`, `since`), `operational_status`, `checks[]` (<= 50) | `{did, at -1}` |
+| `channel_allocations` | tenant id | `app_id`, `tenant_id`, `workstation_id`, `agency_id`, `mode` (`dedicated`, `shared`), `channels`, `burst`, `inbound_max`, `outbound_max`, `cps`, `max_call_duration_sec`, `daily_minutes`, `monthly_minutes`, `ai_sessions`, `translation_sessions`, `conference_legs`, `ai_budget_minor`, `in_use`, `in_use_inbound`, `in_use_outbound`, `ai_in_use`, `translation_in_use`, `version`, `updated_at` | `{app_id}` |
+| `channel_reservations` | session id | `kind` (`call`, `ai`, `translation`), `app_id`, `tenant_id`, `did`, `direction`, `session_id`, `max_call_duration_sec`, `created_at`. One row per admitted session; deleting it releases the channel | `{tenant_id}`; `{did}`; `{created_at}` |
+| `resource_operations` | uuid | `app_id`, `kind` (`did_release`, `did_replace`, `did_bulk_assign`, `workstation_decommission`, `resync`), `state` (`pending`, `running`, `waiting`, `succeeded`, `failed`, `cancelled`), `resource {type, id}`, `tenant_id`, `workstation_id`, `steps[]` (<= 200), `result`, `error`, `created_at`, `updated_at`, `created_by` | `{app_id, created_at -1}`; `{state, updated_at}` |
+| `integration_changes` | `<appId>:<seq>` | `app_id`, `seq` (per-application, from `integration_counters`), `resource_type` (`workstation`, `agency`, `did`, `channel_allocation`, `sip_endpoint`, `whatsapp_account`, `entitlements`), `resource_id`, `version`, `op` (`upsert`, `delete`), `tenant_id`, `workstation_id`, `at`, `data` (the application-facing view at that version) | unique `{app_id, seq}`; TTL on `at`, 30 days |
+| `integration_counters` | application id | `seq` (last issued change number) | the `_id` |
+| `integration_sync_cursors` | application id | `last_cursor`, `last_changes_at`, `last_snapshot_at`, `last_snapshot_cursor`, `updated_at`, and per-resource snapshot markers `snapshots.<resource>` (extra field) | the `_id` |
+| `integration_sync_logs` | uuid | `app_id`, `at`, `kind` (`snapshot`, `reconcile`, `resync`, `failure`), `result` (`ok`, `drift`, `failed`), `resource`, `detail` (<= 500), `counts`, `operation_id` | `{app_id, at -1}` |
+| `integration_api_logs` | uuid | `app_id`, `at`, `method`, `route` (operation id), `path_template`, `status`, `duration_ms`, `tenant_id`, `workstation_id`, `ip`, `request_id`, `error_code`, `token_id`. **No bodies, no query strings, no headers** | `{app_id, at -1}`; TTL on `at`, 14 days |
+| `integration_state` | application id | bootstrap evidence: `first_token_at`, `first_capabilities_at`, `webhook_verified_at`, `webhook_verified_endpoint_id`, `first_snapshot_at`, `activated_at`; the documentation Basic-auth hash `docs_basic_hash` (`scrypt$N$r$p$salt$hash`) and `docs_basic_set_at`; extra fields written by the integration: `health_state`, `health_changed_at`, `health_reasons`, `health_seq`, `usage_event` | the `_id` |
+
+### New and changed fields of existing collections
+
+`did_numbers` (validator re-applied with these as **optional** typed members, so every old row stays valid):
+
+| Field | Meaning |
+|---|---|
+| `did_id` | uuid, unique when present (sparse unique index `did_id_unique`); the id used in API paths |
+| `provider_status`, `provider_status_source` (`owner`, `migration`, `health_check`), `provider_status_at` | `pending_activation`, `active`, `suspended`, `invalid`, `disconnected`, `unknown` |
+| `allocation_status` | `available`, `reserved`, `assigned`, `release_pending`, `quarantined`, `released`, `retired` |
+| `operational_status`, `operational_status_at` | `ready`, `busy`, `degraded`, `unreachable`, `maintenance`, `unknown` |
+| `health` | `{ state: ok|degraded|invalid, failure_class, failure_reason (<= 300), since }`. Not backfilled: a missing `health` means `ok` |
+| `country` (ISO alpha-2), `region` (<= 60), `number_type` | `geographic`, `mobile`, `toll_free`, `national`, `unknown` |
+| `capabilities` | `{ inbound, outbound, caller_id }` booleans |
+| `sharing` | `dedicated` or `shared` (set by the owner only) |
+| `max_concurrent`, `monthly_cost { amount_minor, currency }` | optional cap and recurring cost |
+| `offered_app_ids[]` | owner-curated pool: applications that may see and take this DID when it is not assigned (<= 100) |
+| `reservation_id`, `quarantine_until`, `last_verified_at`, `last_success_at`, `channel_pool_id` | lifecycle markers |
+| `meta` | free object (at most 20 keys with short string values, enforced by the API) |
+| `version` | integer, incremented by every change |
+
+New indexes on `did_numbers`: unique sparse `{did_id}`, `{allocation_status, provider_status, enabled}`, `{offered_app_ids}`. New index on `call_sessions`: `{did, state}` (partial: `did` is a string), used by the release checks and the per-DID concurrency.
+
+Other optional fields (no validator change; the collections allow extra fields): `applications.allowed_cidrs` (array of at most 50 canonical CIDRs; empty means no restriction), `applications.token_ttl_seconds` (300 to 86400, default 3600), `tenants` and `voice_accounts` `disabled_by` now also accept `workstation`.
+
+### Backfills (only where a field is missing)
+
+| What | Rule |
+|---|---|
+| DID lifecycle fields | enabled DID: `provider_status: active` with `provider_status_source: migration` (the owner had put it in service); disabled: `unknown`. `allocation_status`: `assigned` when a `did_allocations` row exists, else `available`. `operational_status: unknown`, `sharing: dedicated`, all capabilities true, `offered_app_ids: []`, `version: 1`, a random `did_id` |
+| History | one open `did_assignment_history` row per existing allocation (`started_at` = `allocated_at`, source `migration`) |
+| Entitlements | a row for each existing Bizenly application with `allow_cross_workstation_internal_calls: true` (behaviour unchanged) and everything else denied |
+| Workstations | `external_workstations` and `external_agencies` rows from existing Bizenly tenants (status `active` or `suspended`, source `owner_mapping`, version 1) |
+
+### Retention
+
+| Collection | Retention |
+|---|---|
+| `integration_changes` | 30 days (TTL); a consumer whose cursor is older must take a new snapshot (`410 cursor_expired`) |
+| `integration_api_logs` | 14 days (TTL) |
+| `integration_sync_logs`, `did_health_checks`, `resource_operations` | kept until the owner prunes; small |
+| `did_assignment_history`, `did_quarantine_records`, `did_release_jobs` | kept (history is never overwritten; call history and recordings of a former holder stay with that holder) |
+
+### Specification section 26: name mapping
+
+The specification lists table names. Where a collection already existed it was reused instead of duplicated.
+
+| Spec name | Where it is |
+|---|---|
+| `integration_applications` | `applications` plus `integration_state` |
+| `integration_api_clients` | `app_credentials` (existing) |
+| `integration_scopes` | `applications.scopes` |
+| `integration_capabilities` | computed on request (not stored) |
+| `integration_webhooks` | `webhook_endpoints` (existing) |
+| `integration_webhook_deliveries` | `webhook_deliveries` (existing) |
+| `integration_sync_cursors`, `integration_sync_logs` | new, same names |
+| `external_agencies`, `external_workstations` | new, same names |
+| `voice_accounts` | existing |
+| `workstation_resource_entitlements` | `channel_allocations` plus `app_entitlements` |
+| `did_numbers` | existing, extended |
+| `did_reservations`, `did_assignment_history`, `did_release_jobs`, `did_quarantine_records`, `did_health_checks` | new, same names |
+| `did_assignments` | `did_allocations` (existing; the current assignment) plus `did_assignment_history` (all periods) |
+| `channel_pools` | `app_entitlements.channels_*` |
+| `channel_allocations`, `channel_reservations` | new, same names |
+| `channel_usage_records`, `usage_records`, `billing_ledger` | existing billing collections (`usage_records`, `usage_ledger`, `usage_daily`, `invoices`) |
+| `sip_endpoints` | `voice_accounts` (the SIP login and its state) and `sip_endpoints` (the rendered SIP endpoints of the SIP core) |
+| `sip_endpoint_credentials` | the encrypted vault (existing) |
+| `whatsapp_sip_accounts` | `meta_connections` (existing) |
+| `ivr_workflows`, `ivr_workflow_versions`, `ivr_executions` | existing IVR collections (`ivr_flows`, `ivr_versions`, `ivr_runs`) |
+| `ai_agent_profiles`, `ai_sessions`, `translation_sessions` | existing AI collections (`ai_agents`, `ai_agent_versions`, `ai_sessions`, `translation_sessions`) |
+| `call_sessions`, `call_legs`, `call_events`, `call_recordings`, `call_transcripts`, `call_summaries` | existing call collections (`call_sessions` with the legs inside, `call_events`, `recordings`, `cdr_records`, `transcripts`, `transcript_segments`, `summaries`) |
+| `resource_operations` | new, same name |
+| `idempotency_records` | `idempotency_keys` (existing) |
+| `audit_logs` | `audit_logs` (existing, hash chained) |

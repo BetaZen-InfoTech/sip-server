@@ -41,6 +41,7 @@ export const ALL_SECTIONS: readonly SectionMeta[] = [
   { key: 'sync', title: 'Synchronization', group: 'Operations' },
   { key: 'api-logs', title: 'API Logs', group: 'Operations' },
   { key: 'webhook-logs', title: 'Webhook Logs', group: 'Operations' },
+  { key: 'operations', title: 'Operations', group: 'Operations' },
   { key: 'docs', title: 'Documentation', group: 'Help' },
   { key: 'package', title: 'Download Integration Package', group: 'Help' },
   { key: 'prompt', title: 'Generate Bizenly Integration Prompt', group: 'Help' },
@@ -50,6 +51,13 @@ type SectionComponent = LazyExoticComponent<ComponentType<SectionProps>>;
 
 /** key -> lazily loaded component. Add one line per implemented section. */
 export const SECTIONS: Record<string, SectionComponent> = {
+  overview: lazy(() => import('./Overview')),
+  wizard: lazy(() => import('./Wizard')),
+  sync: lazy(() => import('./Synchronization')),
+  'api-logs': lazy(() => import('./ApiLogs')),
+  docs: lazy(() => import('./Docs')),
+  package: lazy(() => import('./Package')),
+  prompt: lazy(() => import('./Prompt')),
   credentials: lazy(() => import('./Credentials')),
   permissions: lazy(() => import('./Permissions')),
   webhooks: lazy(() => import('./Webhooks')),
@@ -60,6 +68,15 @@ export const SECTIONS: Record<string, SectionComponent> = {
   'whatsapp-sip': lazy(() => import('./WhatsAppSip')),
   'live-calls': lazy(() => import('./LiveCalls')),
   'webhook-logs': lazy(() => import('./WebhookLogs')),
+  agencies: lazy(() => import('./Agencies')),
+  workstations: lazy(() => import('./Workstations')),
+  channels: lazy(() => import('./Channels')),
+  usage: lazy(() => import('./Usage')),
+  operations: lazy(() => import('./Operations')),
+  'did-inventory': lazy(() => import('./DidInventory')),
+  'did-assignments': lazy(() => import('./DidAssignments')),
+  'invalid-dids': lazy(() => import('./InvalidDids')),
+  'released-dids': lazy(() => import('./ReleasedDids')),
 };
 
 export const sectionMeta = (key: string): SectionMeta | undefined => ALL_SECTIONS.find((s) => s.key === key);

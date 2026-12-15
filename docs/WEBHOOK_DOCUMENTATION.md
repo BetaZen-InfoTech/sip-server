@@ -103,6 +103,9 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `call.completed` | emitted | An answered call ends normally |
 | `call.missed` | emitted | An inbound call ends unanswered (no answer, busy, canceled, rejected) |
 | `call.failed` | emitted | Any other end, a refused call, or an originate that was not answered in 60 s |
+| `call.rejected` | emitted (0.9.0) | An unanswered call was rejected (an agent or the application rejected it, a DID fallback rejected it) or refused by policy (closed hours, cross-application internal call, fraud block, opt-out, spend cap). Sent IN ADDITION to `call.missed` / `call.failed`; `data.reason` is the reason (once per call) |
+| `ivr.execution.started`, `ivr.execution.completed` | emitted (0.9.0) | An IVR flow starts or ends on a call (fields below) |
+| `ai.session.started`, `ai.session.completed`, `ai.session.failed` | emitted (0.9.0) | Same moments as `ai.started` / `ai.completed` (which are still sent); `failed` replaces `completed` when the provider or media failed (`provider_error`, `media_lost`, `disclosure_failed`, `disclosure_timeout`) |
 | `conference.participant.joined`, `conference.participant.left` | emitted | A participant joins or leaves a conference |
 | `recording.started`, `recording.completed` | emitted | A recording starts, or finishes (`recordingId`, `durationSeconds`) |
 | `channel.limit.reached` | emitted | A call is refused for capacity or call rate, or your concurrency policy is hit |
@@ -111,7 +114,12 @@ The list below is the full catalogue (`GET /admin/v1/applications/catalog`). The
 | `ai.started`, `ai.completed`, `translation.started`, `translation.completed` | emitted (Phase 10) | An AI agent or a translation session starts or ends (see below) |
 | `voicemail.ready` | emitted | A caller left a voicemail in an IVR flow (`voicemail`: `recordingId, durationSeconds, flowId, node`) |
 | `callback.requested` | emitted | A caller asked for a callback in an IVR flow (`callback`: `id, flowId, node, number, dueAt`). The number is the one the carrier presented and is not verified; the server dials nothing, the application places the call |
-| `trunk.status.changed` | not emitted yet | Later phase |
+| `trunk.status.changed` | not emitted | Declared, but the server does not observe trunk state transitions (live status is a pull on request), so nothing is faked |
+| `sip.endpoint.registered`, `sip.endpoint.unregistered` | not emitted | Declared; no registration signal is consumed by the server today |
+
+### Optional envelope fields (0.9.0)
+
+Call events (`call.*`) carry, only when known, `workstationId` and `agencyId` (the workstation of the call's tenant, Bizenly applications) and `correlationId` (the `correlationId` key of the call `metadata`). When unknown they are absent, never null. The call `metadata` keys `module`, `entityType`, `entityId`, `initiatedBy` and `correlationId` (each at most 128 characters) are plain data: they never change ownership or routing.
 
 `data` for call events is the app-safe call view: `id, state, direction, from, to, did, tenantId, voiceAccountId, createdAt, ringingAt, answeredAt, endedAt, talkSeconds, endReason, metadata`. It never contains trunk names, SIP Call-IDs, channel or bridge ids, or another application's data. Events go only to the application that owns the call (inbound calls through a number allocated to it, calls from or to its voice accounts, and calls it originated). Each runtime event is published at most once (a deduplication key per call and event).
 
@@ -158,6 +166,9 @@ These events are mapped from the call runtime (`events/call-event-router.ts`). `
 |---|---|
 | `ai.started` | `aiSessionId`, `agentId`, `agentVersion`, `origin` (`ivr`, `did_route`, `api`, `owner`, `outbound`) |
 | `ai.completed` | `aiSessionId`, `endReason`, `handover` (`{targetKind, result}` or null), `usage` (`audioInMs`, `audioOutMs`) |
+| `ai.session.started` / `ai.session.completed` / `ai.session.failed` (0.9.0) | the same fields as `ai.started` (started) or `ai.completed` (completed, failed) |
+| `ivr.execution.started` (0.9.0) | `ivr`: `{ flowId, version, entryDid }` |
+| `ivr.execution.completed` (0.9.0) | `ivr`: `{ flowId, version, entryDid, outcome, durationMs }` (`outcome`: `transferred`, `ai`, `hangup`, `caller_hangup`, `error`, `limit`, `translation`) |
 | `translation.started` | `translationSessionId`, `languages` (`agent`, `party`) |
 | `translation.completed` | `translationSessionId`, `endReason` |
 | `transcript.ready` | `transcriptId`, `source`, `aiGenerated` (always true), `segmentCount` |
@@ -176,3 +187,54 @@ Call events of WhatsApp calls (`call.incoming`, `call.answered`, `call.completed
 `channel: 'whatsapp'` (`'voice'` otherwise) and `whatsapp: { connectionId, phoneNumberId, callId }` (the WhatsApp call id, null until Meta sends
 it). Receivers that ignore unknown fields need no change. Dedupe keys: `perm:<connectionId>:<digits>:<ms>` and `conn:<id>:<version>`.
 A workstation-bound token or webhook only sees events of its own tenants.
+
+## Bizenly integration events (release 0.9.0)
+
+These events come from the integration services (workstations, DIDs, channels, SIP endpoints, WhatsApp SIP, health, sync, usage). They use the same envelope, signature, retry and replay rules as every other event; `schemaVersion` stays `1`. An application receives only events about its own resources. Webhooks can be registered by the owner in the panel, or, when the owner allows it (`webhookSelfService` and an allowed host), by the application with `POST /v1/integrations/bizenly/webhooks`.
+
+### Optional envelope fields
+
+The envelope may carry four more top-level fields. They are appended **after** the existing keys and only when set, so an envelope without them is byte-identical to the old format and existing verifiers keep working (the signature covers the raw body, as always). Treat them as optional.
+
+| Field | Meaning |
+|---|---|
+| `workstationId` | Bizenly's workstation id of the resource or of the call's tenant |
+| `agencyId` | the workstation's agency |
+| `resource` | `{ "type": "workstation" or "did" or "channel_allocation" or "sip_endpoint" or "whatsapp_account" or "agency" or "entitlements", "id": "...", "version": 7 }`. `version` is the resource version after the change, the same number the change feed carries |
+| `correlationId` | for call events, the `correlationId` key of the call metadata (at most 128 characters) |
+
+### Event catalogue
+
+| Event | Emitted when | Notes |
+|---|---|---|
+| `integration.connected`, `integration.degraded`, `integration.disconnected` | the integration health changes between healthy, degraded and down (webhook failures, dead events, sync lag, runtime unreachable, application disabled) | once per transition; the first state of an application that never had a token is stored without an event |
+| `integration.resync.requested` | the owner or the application asked for a resync | reconcile and take a new snapshot |
+| `workstation.provisioned`, `workstation.updated`, `workstation.suspended`, `workstation.reactivated`, `workstation.archived`, `workstation.decommissioned` | the workstation lifecycle changes | `resource.type` is `workstation` |
+| `did.available` | a DID became available (quarantine ended, or a reservation expired or was cancelled) | only to applications that can see the DID |
+| `did.reserved`, `did.assigned`, `did.updated` | reservation, assignment (including bulk and transfer) or an attribute change | |
+| `did.degraded`, `did.invalid`, `did.restored` | the health of an assigned DID changed | `data` has the failure class and reason; one failed call never triggers these |
+| `did.release.requested`, `did.release.completed`, `did.release.failed` | the release workflow started, finished (also for a transfer or a replacement, with the reason), or failed (the wait for live calls ran out) | on `completed` the DID is no longer yours |
+| `did.quarantined` | the released DID entered quarantine | `data` has the end of the quarantine |
+| `did.replacement.completed` | a replacement operation finished | the old and new DID ids |
+| `channel.allocated`, `channel.released` | a workstation's channel allocation was set or removed | |
+| `channel.usage.updated` | usage of a workstation's channels changed | throttled |
+| `channel.limit.reached` | a call was refused for capacity (existing event; now also for the workstation allocation) | `limit` is `workstation_channels`, `did_concurrency` or `direction` for the new limits, at most once a minute per workstation and limit |
+| `sip.endpoint.created`, `sip.endpoint.revoked` | an endpoint was created or revoked through the integration | never contains a password |
+| `whatsapp.sip.provisioned`, `whatsapp.sip.failed`, `whatsapp.sip.disconnected` | WhatsApp calling was provisioned (new connection only), a verification turned the state to error, or it was disconnected | |
+| `usage.updated` | the period's usage changed | per application, digest-deduplicated, at most every 10 minutes |
+| `billing.reconciled` | a closed UTC day was reconciled (`ok` or `drift`), or a DID release closed its billing period | |
+| `call.rejected` | an unanswered call was rejected or refused by policy | sent in addition to `call.missed` or `call.failed` |
+| `ivr.execution.started`, `ivr.execution.completed` | an IVR flow starts or ends on a call | flow id, version, entry DID, outcome, duration |
+| `ai.session.started`, `ai.session.completed`, `ai.session.failed` | same moments as `ai.started` and `ai.completed` (which are still sent) | `failed` for provider or media failures |
+
+Events that are declared but **not emitted**, because the server has no signal to emit them from: `sip.endpoint.registered`, `sip.endpoint.unregistered`, `trunk.status.changed`, `whatsapp.sip.activated`. Nothing fakes them.
+
+### Rules for the consumer
+
+- **Delivery is at least once.** The same `eventId` can arrive more than once, also after a manual redelivery. Deduplicate on `eventId`.
+- **Ordering is not globally guaranteed.** `sequence` increases per application in commit order, but retries, redeliveries and parallel delivery mean events can arrive out of order. Do not rely on arrival order. For resources, compare `resource.version` with the version you stored and ignore an older one; for the full state use `sync/changes` (ordered by sequence) or `sync/snapshot`.
+- **The event is a hint, the API is the truth.** After a missed event or a gap in `sequence`, read `GET /v1/integrations/bizenly/sync/changes?cursor=<last>`. A `410 cursor_expired` means take a new snapshot.
+- Answer 2xx within 10 seconds, then do the slow work.
+- Retries: up to 15 attempts with exponential backoff from 10 seconds, capped at one hour; after that the delivery is dead and can be redelivered (`POST /v1/integrations/bizenly/webhooks/:id/redeliver` with an `eventId`, or for every dead delivery since a time; the panel's Webhook Logs page does the same).
+- Verify the signature on the raw body (see above) and reject a stale `X-BetaZen-Timestamp`.
+- API-registered webhooks: the URL must be https, must pass the SSRF check (no private or metadata addresses, no redirects) and its host must be on the owner's allow-list; the signing secret is shown once.

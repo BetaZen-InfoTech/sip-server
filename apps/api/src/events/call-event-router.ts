@@ -1,5 +1,8 @@
 import { toPublicCallView, type CallEventSink, type CallOwnership, type PublicEventType, type UsageRecorder } from '../apps/contracts';
+import type { TenantDoc } from '../apps/tenancy.service';
+import { correlationOf } from '../bizenly/model';
 import type { Store, Tx } from '../database/mongo';
+import type { IvrRunDoc } from '../voice/ivr.service';
 import type { RingSessionDoc } from '../rtc/ring-model';
 import type { CallEventDoc, CallSessionDoc, RecordingDoc } from '../telephony/call-model';
 import type { OutboxEventBus } from './event-bus';
@@ -12,6 +15,9 @@ interface Mapped {
 
 const MISSED_REASONS = new Set(['no_answer', 'busy', 'canceled', 'rejected']);
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+/** Reasons of a `refused` runtime event that are a policy refusal (not a capacity/cps limit, which is channel.limit.reached). */
+const POLICY_REFUSALS = new Set(['rejected', 'fraud_blocked', 'opt_out', 'spend_cap', 'app_disabled', 'kill_switch']);
+const AI_FAILED_REASONS = new Set(['provider_error', 'media_lost', 'disclosure_failed', 'disclosure_timeout']);
 
 /**
  * Turns the call runtime's internal events into the public events of the application that owns
@@ -19,7 +25,9 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
  * an event and its webhook/stream rows commit together or not at all. Events go only to
  * `session.app_id`: a call nobody owns produces nothing.
  *
- * Not emitted yet: trunk.status.changed. Phase 10 adds ai.*, translation.*, transcript.ready and summary.ready.
+ * 0.9.0 parity (design D11): call.rejected, ivr.execution.*, ai.session.* are emitted IN ADDITION to the older names.
+ * Not emitted: trunk.status.changed, sip.endpoint.registered/unregistered (nothing in the code observes trunk or registration
+ * transitions: liveStatus() is a pull on request, no ARI endpoint/contact state events are consumed).
  */
 export class CallEventRouter implements CallEventSink {
   constructor(
@@ -110,31 +118,43 @@ export class CallEventRouter implements CallEventSink {
       case 'ended': {
         const reason = session.end_reason;
         if (session.answered_at && reason === 'normal') return [{ type: 'call.completed', dedupeKey: `${sid}:final` }];
-        if (!session.answered_at && session.direction === 'inbound' && reason && MISSED_REASONS.has(reason)) return [{ type: 'call.missed', dedupeKey: `${sid}:final` }];
-        return [{ type: 'call.failed', dedupeKey: `${sid}:final` }];
+        const rejected: Mapped[] = !session.answered_at && reason === 'rejected' ? [{ type: 'call.rejected', dedupeKey: `${sid}:rejected`, extra: { reason } }] : [];
+        if (!session.answered_at && session.direction === 'inbound' && reason && MISSED_REASONS.has(reason)) return [{ type: 'call.missed', dedupeKey: `${sid}:final` }, ...rejected];
+        return [{ type: 'call.failed', dedupeKey: `${sid}:final` }, ...rejected];
       }
       case 'refused': {
         const reason = typeof event.data.reason === 'string' ? event.data.reason : null;
         const out: Mapped[] = [{ type: 'call.failed', dedupeKey: `${sid}:final`, extra: { reason } }];
+        if (reason !== null && POLICY_REFUSALS.has(reason)) out.push({ type: 'call.rejected', dedupeKey: `${sid}:rejected`, extra: { reason } });
         if (reason === 'capacity' || reason === 'cps_limit') out.push({ type: 'channel.limit.reached', dedupeKey: `${sid}:limit`, extra: { limit: reason === 'capacity' ? 'capacity' : 'cps' } });
         return out;
       }
       // Phase 10: AI, translation and transcripts. Transcript text is never part of an event.
-      case 'ai_started':
-        return [{ type: 'ai.started', dedupeKey: seqKey, extra: { aiSessionId: event.data.aiSessionId ?? null, agentId: event.data.agentId ?? null, agentVersion: event.data.agentVersion ?? null, origin: event.data.origin ?? null } }];
-      case 'ai_ended':
+      case 'ivr_started':
+        return [{ type: 'ivr.execution.started', dedupeKey: seqKey, extra: { ivr: { flowId: str(event.data.flowId), version: typeof event.data.version === 'number' ? event.data.version : null, entryDid: session.did ?? null } } }];
+      case 'ivr_ended':
+        return [{ type: 'ivr.execution.completed', dedupeKey: seqKey, extra: { ivr: { outcome: str(event.data.outcome), entryDid: session.did ?? null } } }]; // flowId, version and durationMs are added by onCallEvent (needs the run row)
+      case 'ai_started': {
+        const ai = { aiSessionId: event.data.aiSessionId ?? null, agentId: event.data.agentId ?? null, agentVersion: event.data.agentVersion ?? null, origin: event.data.origin ?? null };
         return [
-          {
-            type: 'ai.completed',
-            dedupeKey: seqKey,
-            extra: {
-              aiSessionId: event.data.aiSessionId ?? null,
-              endReason: event.data.endReason ?? null,
-              handover: event.data.handoverTargetKind ? { targetKind: event.data.handoverTargetKind, result: event.data.handoverResult ?? null } : null,
-              usage: { audioInMs: event.data.audioInMs ?? 0, audioOutMs: event.data.audioOutMs ?? 0 },
-            },
-          },
+          { type: 'ai.started', dedupeKey: seqKey, extra: ai },
+          { type: 'ai.session.started', dedupeKey: `${seqKey}:session`, extra: ai },
         ];
+      }
+      case 'ai_ended': {
+        const reason = str(event.data.endReason);
+        const failed = reason !== null && AI_FAILED_REASONS.has(reason);
+        const extra = {
+          aiSessionId: event.data.aiSessionId ?? null,
+          endReason: event.data.endReason ?? null,
+          handover: event.data.handoverTargetKind ? { targetKind: event.data.handoverTargetKind, result: event.data.handoverResult ?? null } : null,
+          usage: { audioInMs: event.data.audioInMs ?? 0, audioOutMs: event.data.audioOutMs ?? 0 },
+        };
+        return [
+          { type: 'ai.completed', dedupeKey: seqKey, extra },
+          { type: failed ? 'ai.session.failed' : 'ai.session.completed', dedupeKey: `${seqKey}:session`, extra },
+        ];
+      }
       case 'translation_started':
         return [{ type: 'translation.started', dedupeKey: seqKey, extra: { translationSessionId: event.data.translationSessionId ?? null, languages: { agent: event.data.agentLanguage ?? null, party: event.data.partyLanguage ?? null } } }];
       case 'translation_ended':
@@ -155,6 +175,11 @@ export class CallEventRouter implements CallEventSink {
     const mapped = this.map(session, event);
     let fresh = false;
     if (mapped.length > 0) {
+      // 0.9.0: optional envelope fields. workstation/agency come from the call's tenant, correlationId from the call metadata (data only, never ownership).
+      const tenant = own.tenantId ? await this.store.col<TenantDoc>('tenants').findOne({ _id: own.tenantId, app_id: appId }, { session: tx, projection: { workstation_id: 1, agency_id: 1 } }) : null;
+      const workstationId = tenant?.workstation_id ?? null;
+      const agencyId = workstationId ? (tenant?.agency_id ?? null) : null;
+      const correlationId = correlationOf(session.app_metadata);
       const view = toPublicCallView(session) as unknown as Record<string, unknown>;
       for (const m of mapped) {
         const extra = { ...(m.extra ?? {}) };
@@ -164,12 +189,17 @@ export class CallEventRouter implements CallEventSink {
           const ring = await this.store.col<RingSessionDoc>('ring_sessions').findOne({ _id: session._id }, { session: tx, projection: { state: 1, end_cause: 1 } });
           if (ring) extra.ring = { state: ring.state, endCause: ring.end_cause };
         }
+        if (m.type === 'ivr.execution.completed') {
+          const run = await this.store.col<IvrRunDoc>('ivr_runs').findOne({ _id: session._id }, { session: tx });
+          const ivr = { ...(extra.ivr as Record<string, unknown>), flowId: run?.flow_id ?? null, version: run?.version ?? null, durationMs: run?.started_at && run.ended_at ? Math.max(0, run.ended_at.getTime() - run.started_at.getTime()) : null };
+          extra.ivr = ivr;
+        }
         if (m.type === 'recording.completed') {
           const rec = await this.store.col<RecordingDoc>('recordings').findOne({ name: String(event.data.name ?? ''), session_id: session._id }, { session: tx });
           extra.recordingId = rec?._id ?? null;
           extra.durationSeconds = rec?.duration_s ?? null;
         }
-        const published = await this.bus.publishInTx({ appId, tenantId: own.tenantId, type: m.type, data: { ...view, ...extra }, occurredAt: event.at, dedupeKey: m.dedupeKey, sessionId: session._id }, tx);
+        const published = await this.bus.publishInTx({ appId, tenantId: own.tenantId, type: m.type, data: { ...view, ...extra }, occurredAt: event.at, dedupeKey: m.dedupeKey, sessionId: session._id, workstationId, agencyId, correlationId }, tx);
         if (published) fresh = true;
       }
     }

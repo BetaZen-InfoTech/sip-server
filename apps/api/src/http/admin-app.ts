@@ -7,6 +7,9 @@ import type { AppContext } from '../app-context';
 import { AdminController, HealthController } from './admin.controller';
 import { ApplicationsController } from './applications.controller';
 import { AppSecurityController } from './app-security.controller'; // D13
+import { BizenlyAdminController } from './bizenly-admin.controller'; // 0.9.0 D16
+import { BizenlyAdminDidsController } from './bizenly-admin-dids.controller';
+import { BizenlyAdminOpsController } from './bizenly-admin-ops.controller';
 import { CallsController, CdrController, RecordingsController } from './calls.controller';
 import { AlertsController } from './alerts.controller';
 import { BillingController } from './billing.controller';
@@ -64,7 +67,7 @@ class AdminModule {
   static forContext(ctx: AppContext): DynamicModule {
     return {
       module: AdminModule,
-      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, AppSecurityController, SipController, DidRoutingController, SipChannelsController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController, MetaController, AppProfilesController, AiHardeningController, RtcHardeningController, SecurityController,
+      controllers: [HealthController, AuthController, AdminController, DomainsController, OperationsController, ApplicationsController, AppSecurityController, BizenlyAdminController, BizenlyAdminDidsController, BizenlyAdminOpsController, SipController, DidRoutingController, SipChannelsController, CallsController, RecordingsController, CdrController, TenancyController, EventsController, IvrController, VoicePromptsController, DidRoutesController, AiController, CallAiController, AppAiPolicyController, RtcAdminController, PushAdminController, RingAdminController, MonitoringController, AlertsController, EmailController, BillingController, BackupsController, ComplianceController, RecoveryController, UpdatesController, MetaController, AppProfilesController, AiHardeningController, RtcHardeningController, SecurityController,
         // Phase 15
         SetupController, ServerController, SshController, EmailOtpController, WebAuthnController, SecurityAlertsController, ConfigCenterController, DiagnosticsController, SupervisionController,
         // Phase 5

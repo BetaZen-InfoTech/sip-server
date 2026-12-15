@@ -197,3 +197,24 @@ of the call; Meta does not support re-INVITEs, so no media renegotiation is sent
 ## AI handover and IVR transfer to a push-ringing account
 
 When an AI agent hands over, or an IVR transfer node targets, a voice account in claim mode, the server opens a ring offer through the same ring service (same one original call, same atomic claim, same one-time `X-BZ-Join` token): `call.ringing` is emitted with `data.ring.handover = true`. A ring timeout, a reject or a join timeout counts as a failed handover (the agent or flow continues at its failure path). A voice account in sip mode is unchanged: an unregistered phone still ends with `endpoint_offline`. Not run on a real device (BLOCKED on push credentials and phones, see [TESTING.md](TESTING.md)).
+
+## Release 0.9.0: what changes for Bizenly's mobile calling
+
+Nothing in sections 1 to 12 changed. This section says how the 0.9.0 pieces fit the Bizenly workflow. Status: IMPLEMENTED and, where a spec exists, TESTED against stubs; **nothing was run with a real phone, FCM, APNs, PushKit or CallKit**, and no Flutter app is built in this repository (the app is built in Bizenly). See [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) sections 14 and 20.
+
+**Who owns what.** Bizenly normally owns the employee device tokens and the push delivery (FCM on Android, APNs PushKit with CallKit on iOS). This server provides the authoritative call events, the claim, and the authorised media session. Optional direct push from this server (section 7) is only for an owner who explicitly configured it.
+
+**The Bizenly flow, with the 0.9.0 additions**
+
+1. A customer calls a DID or the WhatsApp number. The DID is routed (allocation, workstation, voice account in `claim` mode). A suspended workstation, or a DID that is `release_pending`, `quarantined`, `released` or `retired`, refuses the call at the gate. The capacity gate admits the call against the workstation's channel allocation first; a refusal ends the call busy and emits `channel.limit.reached`.
+2. The signed `call.incoming` and then `call.ringing` (with `data.ring`) webhooks go to Bizenly. Since 0.9.0 they carry `workstationId`, `agencyId` and `correlationId` when known, so Bizenly can find the workstation without a lookup. Deduplicate on `eventId`; ordering is not guaranteed ([WEBHOOK_DOCUMENTATION.md](WEBHOOK_DOCUMENTATION.md)).
+3. Bizenly picks the employees and sends the push. **The controller does not wait for this decision**: the ring window (`ringTimeoutSec`, 30 s by default; 25 s for WhatsApp) and the DID fallback rules decide. There is no per-call synchronous routing callback to Bizenly.
+4. The employee accepts: Bizenly's backend calls `POST /v1/calls/:id/answer` (the claim, a single-use join token); the first claim wins atomically, the others get `409 already_answered` and a `call.ring_cancelled` (`answered_elsewhere`). The device then gets a WebRTC session (`/v1/webrtc/*`, ticket and TURN credentials) or uses its SIP endpoint.
+5. The original customer call is bridged. One call session id is kept through the whole life of the call. During the call Bizenly uses the call-control routes (hold, resume, mute, unmute, DTMF, blind and attended transfer, forward, park, merge, conference, participants, recording start, pause, resume and stop).
+6. At the end: `call.completed` (or `call.missed`, `call.failed`, `call.rejected`), CDR, `recording.completed`, `transcript.ready`, `summary.ready`; Bizenly reads them with `GET /v1/calls/:id/cdr`, `/events`, `/quality`, `/summary` and `GET /v1/recordings`, and the usage with `GET /v1/integrations/bizenly/usage`.
+
+**Device and agent-availability responsibilities.** Device registration (`/v1/devices`), the agent's availability and session handling are Bizenly's. The server provides device registration and revocation, rotating tokens, and revokes a workstation's devices and tickets when the workstation is suspended, a SIP endpoint is revoked or the workstation is decommissioned. Reconnection after a lost connection is the existing `call.reconnecting` and `call.reconnected` flow.
+
+**SDK and example.** `sdk/dart` and `sdk/typescript` expose the claim and WebRTC session routes; `examples/bizenly-backend-ts/src/mobile-api.ts` shows the answer, reject and WebRTC endpoints a Bizenly backend gives its app, and `examples/bizenly-flutter/lib/incoming_call.dart` shows payload parsing, duplicate suppression and answering through the Bizenly backend (the device never holds the client secret or a SIP master credential). The Flutter example imports the `http` package and was not analysed in this repository.
+
+**Blocked on the owner's or Bizenly's input.** Firebase and Apple credentials for any direct push; real devices for the live checks; Bizenly's own backend and app.

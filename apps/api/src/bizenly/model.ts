@@ -692,6 +692,8 @@ export const ListWorkstationsQuery = z.object({
   limit,
   status: z.enum(WORKSTATION_STATUSES).optional(),
   agencyId: AgencyId.optional(),
+  /** Case-insensitive substring of workstationId, displayName or externalTenantId (workstations package, additive). */
+  search: z.string().trim().min(1).max(100).optional(),
 });
 export type ListWorkstationsQuery = z.infer<typeof ListWorkstationsQuery>;
 export const ListAgenciesQuery = z.object({ cursor, limit });

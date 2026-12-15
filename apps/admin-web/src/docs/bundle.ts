@@ -16,7 +16,7 @@ const raw = import.meta.glob(['../../../../docs/**/*.md', '../../../../README.md
 }) as Record<string, string>;
 
 const REFERENCE = new Set(['API_DOCUMENTATION', 'DATABASE_SCHEMA', 'ARCHITECTURE', 'WEBHOOK_DOCUMENTATION', 'SECURITY']);
-const STATUS = new Set(['IMPLEMENTATION_STATUS', 'TRACEABILITY', 'DOCUMENTS', 'TESTING', 'CHANGELOG', 'README']);
+const STATUS = new Set(['IMPLEMENTATION_STATUS', 'BIZENLY_UPGRADE_PLAN', 'TRACEABILITY', 'DOCUMENTS', 'TESTING', 'CHANGELOG', 'README']);
 
 function groupOf(id: string): DocEntry['group'] {
   if (id.startsWith('runbooks/')) return 'Runbooks';

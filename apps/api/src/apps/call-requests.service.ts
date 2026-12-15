@@ -27,6 +27,12 @@ export interface OriginateRuntime {
   hangupChannel(channelId: string, actorId: string, meta?: RequestMeta, actorType?: 'owner' | 'application'): Promise<void>;
 }
 
+/** 0.9.0 (design D7): workstation channel admission (the Bizenly capacity gate). Absent: no behaviour change. */
+export interface CallRequestCapacityGate {
+  admit(input: { sessionId: string; appId: string | null; tenantId: string | null; did: string | null; direction: 'inbound' | 'outbound' | 'internal' }): Promise<{ ok: true } | { ok: false; limit: string; reason: string }>;
+  release(sessionId: string): Promise<void>;
+}
+
 export interface CallRequestDoc {
   _id: string;
   app_id: string;
@@ -46,7 +52,10 @@ export interface CallRequestDoc {
 
 export const CallMetadata = z
   .record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/, 'keys: a letter, then letters, digits or _ (max 40)'), z.string().max(256))
-  .refine((m) => Object.keys(m).length <= 10, 'at most 10 keys');
+  .refine((m) => Object.keys(m).length <= 10, 'at most 10 keys')
+  // 0.9.0 (D13): the well-known keys (module, entityType, entityId, initiatedBy, correlationId) are accepted as before and are
+  // data only (never ownership or routing); correlationId is copied into the event envelope, so it is capped at 128 characters.
+  .refine((m) => (['module', 'entityType', 'entityId', 'initiatedBy', 'correlationId'] as const).every((k) => (m[k]?.length ?? 0) <= 128), 'module, entityType, entityId, initiatedBy and correlationId: max 128 characters');
 
 const E164_PLUS = /^\+[1-9][0-9]{6,14}$/;
 export const CreateCallInput = z
@@ -154,6 +163,17 @@ export class CallRequestService {
   }
 
   private aiHook: AiOutboundHook | null = null;
+  private capacity: CallRequestCapacityGate | undefined;
+
+  /** 0.9.0 (D7): connects the workstation channel gate. A call request then holds its workstation channel from acceptance. */
+  setCapacityGate(gate: CallRequestCapacityGate | undefined): void {
+    this.capacity = gate;
+  }
+
+  /** D7: gives the request's workstation channel back (idempotent; the runtime releases it instead once the call exists). */
+  private releaseCapacity(id: string): void {
+    if (this.capacity) void this.capacity.release(id).catch((e) => this.log('warn', `capacity release of call request ${id}: ${String(e)}`));
+  }
 
   /** Phase 10: installs the AI outbound hook (mode `ai_agent`). Without it that mode answers `mode_not_supported`. */
   useAiOutbound(hook: AiOutboundHook): void {
@@ -229,9 +249,16 @@ export class CallRequestService {
         await this.publishLimit(app._id, policy.maxConcurrentCalls);
         throw new TenancyError(429, 'concurrency_limit', `the application may have at most ${policy.maxConcurrentCalls} concurrent calls`, { quota: 'concurrent_calls', limit: policy.maxConcurrentCalls });
       }
+      const id = randomUUID();
+      if (this.capacity) {
+        // D7: the workstation's channels (and the caller ID's per-DID limit) are taken now, under the request id that
+        // becomes the session id, so concurrent requests cannot overshoot them; the runtime admission is then a no-op.
+        const r = await this.capacity.admit({ sessionId: id, appId: app._id, tenantId: account.tenant_id, did: internal ? null : (ep.outbound_did ?? null), direction: internal ? 'internal' : 'outbound' });
+        if (!r.ok) throw new TenancyError(429, 'concurrency_limit', r.reason, { quota: r.limit });
+      }
       const now = this.now();
       const doc: CallRequestDoc = {
-        _id: randomUUID(),
+        _id: id,
         app_id: app._id,
         tenant_id: account.tenant_id,
         voice_account_id: account._id,
@@ -244,7 +271,12 @@ export class CallRequestService {
         created_at: now,
         expires_at: new Date(now.getTime() + REQUEST_TTL_MS),
       };
-      await this.requests().insertOne(doc);
+      try {
+        await this.requests().insertOne(doc);
+      } catch (err) {
+        this.releaseCapacity(id);
+        throw err;
+      }
       return doc;
     });
 
@@ -255,6 +287,7 @@ export class CallRequestService {
       } else await this.runtime().originate(ep._id, input.destination, app._id, meta, { actorType: 'application', sessionId: request._id });
     } catch (err) {
       await this.requests().updateOne({ _id: request._id, state: 'originating' }, { $set: { state: 'failed', ended_at: this.now(), fail_reason: 'runtime_error' } });
+      if (!(await this.sessions().findOne({ _id: request._id }, { projection: { _id: 1 } }))) this.releaseCapacity(request._id); // D7: no call came of it
       this.usage.recordOriginate(app._id, 'failed');
       if (err instanceof CallError) {
         const te = new TenancyError(CALL_ERROR_STATUS[err.code], err.code, err.message);
@@ -317,6 +350,7 @@ export class CallRequestService {
         throw err;
       }
       const r = await this.requests().findOneAndUpdate({ _id: id, app_id: app._id, state: 'originating' }, { $set: { state: 'canceled', ended_at: this.now(), fail_reason: 'canceled' } }, { returnDocument: 'after' });
+      if (r && !(await this.sessions().findOne({ _id: id }, { projection: { _id: 1 } }))) this.releaseCapacity(id); // D7
       if (r) await this.publishFailed(r);
     }
     await this.audit.append({
@@ -422,6 +456,7 @@ export class CallRequestService {
       const done = await this.requests().findOneAndUpdate({ _id: r._id, state: 'originating' }, { $set: { state: 'failed', ended_at: this.now(), fail_reason: 'not_answered' } }, { returnDocument: 'after' });
       if (!done) continue;
       n++;
+      if (!(await this.sessions().findOne({ _id: done._id }, { projection: { _id: 1 } }))) this.releaseCapacity(done._id); // D7: never became a call
       this.usage.recordOriginate(done.app_id, 'failed');
       await this.publishFailed(done);
     }

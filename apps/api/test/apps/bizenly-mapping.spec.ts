@@ -50,12 +50,13 @@ describe('Bizenly mapping (release 0.7 compatible, Phase 11 agencies and storefr
     expect(issues({ ...multi, storefronts: [{ host: 'localhost', workstationId: 'wsA1' }] }).join()).toMatch(/fully qualified hostname/);
   });
 
-  it('limits: 100 agencies, 500 workstations per list, 5000 in total, 2000 storefronts', () => {
+  it('limits: 1000 agencies, 500 workstations per list, 5000 in total, 2000 storefronts', () => {
     const ws = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
     expect(issues({ bizenlyApplicationId: 'b', workstationIds: ws('w', 501) }).length).toBeGreaterThan(0);
     const many = Array.from({ length: 11 }, (_, i) => ({ agencyId: `a${i}`, workstationIds: ws(`a${i}w`, 500) }));
     expect(issues({ bizenlyApplicationId: 'b', agencies: many }).join()).toMatch(/at most 5000/);
-    expect(issues({ bizenlyApplicationId: 'b', agencies: Array.from({ length: 101 }, (_, i) => ({ agencyId: `a${i}`, workstationIds: [] })) }).length).toBeGreaterThan(0);
+    expect(issues({ bizenlyApplicationId: 'b', agencies: Array.from({ length: 1000 }, (_, i) => ({ agencyId: `a${i}`, workstationIds: [] })) })).toEqual([]); // 0.9.0: 1000 is allowed
+    expect(issues({ bizenlyApplicationId: 'b', agencies: Array.from({ length: 1001 }, (_, i) => ({ agencyId: `a${i}`, workstationIds: [] })) }).length).toBeGreaterThan(0);
   });
 
   it('keeps rejecting unknown fields', () => {

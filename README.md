@@ -31,6 +31,10 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 >   generated device files in a Downloads Center.
 > - Integrations: WhatsApp Business Calling (Meta), Bizenly and WAapi profiles with per-request ownership checks.
 >   These need the owner's Meta, carrier and AI credentials before they carry real calls.
+>   In the unreleased 0.9.0 work the Bizenly integration is much deeper: a `/v1/integrations/bizenly` namespace, workstation
+>   and DID lifecycle (reserve, assign, release with quarantine, replace), channel allocations with a live capacity gate,
+>   sync and a documentation portal. It is implemented and tested against stubs only; nothing is verified against a real
+>   Bizenly, Meta account or trunk. See [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md).
 > - Security hardening: SIP fraud guard, spend caps, WebSocket tickets, security keys and step-up.
 > - Setup wizard, server and SSH management, Documentation Center, Diagnostics and a Configuration Center.
 >
@@ -48,7 +52,8 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 | [docs/DNS_SSL_SETUP.md](docs/DNS_SSL_SETUP.md) | Domain, DNS records and Let's Encrypt certificates |
 | [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) | Public `/v1` API and OAuth client credentials |
 | [docs/WEBHOOK_DOCUMENTATION.md](docs/WEBHOOK_DOCUMENTATION.md) | Webhook events, signatures, retries |
-| [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md) | Connecting Bizenly |
+| [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md) | Connecting Bizenly (complete guide) |
+| [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md) | Bizenly upgrade plan and requirement coverage matrix |
 | [docs/WAAPI_INTEGRATION.md](docs/WAAPI_INTEGRATION.md) | Connecting WAapi |
 | [docs/META_WHATSAPP_SETUP.md](docs/META_WHATSAPP_SETUP.md) | Official Meta WhatsApp Business Calling over SIP |
 | [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md) | Every collection, index and retention rule |

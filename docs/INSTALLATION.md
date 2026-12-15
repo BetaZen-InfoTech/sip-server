@@ -326,3 +326,14 @@ Behaviour that is deliberately **off or in monitor mode** on an upgrade, so exis
 Release 0.8.0 installer behaviour on an upgrade: when the server is already built, the preflight no longer needs `downloads.asterisk.org` or the MongoDB key URL. A bundle without a signed manifest while a release key is pinned only warns (the tarball sha256 is the check). A failed `turn-apply` makes the coturn health checks warn, not fail. If a migration fails, a warning says the previous release may not restart and that you should run the installer again. `/var/log/asterisk` is mode 0750 and `needrestart` is suppressed during the upgrade. Asterisk and coturn are not restarted while Asterisk has active calls (the next installer run restarts them); `turn-apply` restarts coturn when a renewed TLS certificate (or an upgraded coturn binary) is newer than the running process, and reloads the TURN egress rules on every run. `mongod` is not gated on calls.
 
 An upgrade does not enable anything that costs money or calls out: AI stays off, the Meta, DNS provider and SMTP settings are yours to enter. Live checks of every stage are listed in [TESTING.md](TESTING.md); none has been run on a real server for this release.
+
+## 16. Upgrading an existing 0.8.5 installation to 0.9.0 (what really happens)
+
+Run the new bundle like a first install or use the Update Center ([DEPLOYMENT.md](DEPLOYMENT.md) section 12 has the full list of effects); both end in `install.sh --upgrade`. Only two stages change anything:
+
+| Stage | What it does on an upgrade from 0.8.5 | What you do afterwards |
+|---|---|---|
+| `s110_app_release` | New immutable release, production dependencies, **database migration 0018** (`0018_bizenly_integration`: 17 new collections, optional DID lifecycle fields, additive backfills; no data is dropped or rewritten), atomic switch, restart. The migration is **irreversible**: a pre-upgrade backup is taken first and "code and restore" is the only way back | Take your own fresh backup before the first 0.9.0 upgrade of production; afterwards, per Bizenly application, grant the new scopes and set the entitlements (Integrations, Bizenly integration) |
+| `s130_admin_site` / the public API nginx snippet | `betazen-public-api.conf` is rewritten (as on every upgrade) and now contains the `location ^~ /docs/bizenly` block for the Bizenly documentation portal (proxied to the API on loopback, HSTS only, no second CSP) | Check `curl -sI https://<api-host>/docs/bizenly` returns 200 with a `Content-Security-Policy` header; nothing else |
+
+No new package, service, port or firewall rule. The API process now also runs one scheduler for the integration's periodic work; it needs no setup. The installer is idempotent: running the upgrade again changes nothing. Live checks are in [TESTING.md](TESTING.md); none has been run on a real server for this release.

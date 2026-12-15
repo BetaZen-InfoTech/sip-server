@@ -145,3 +145,22 @@ checks warn when the confirmed list is older than 30 days).
 
 [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md), [WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md), [SECURITY.md](SECURITY.md) section 8f,
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md) (WhatsApp calling), [TESTING.md](TESTING.md) (live checks).
+
+## Release 0.9.0: the WhatsApp SIP facade for Bizenly
+
+Bizenly's Admin App Settings has a "WhatsApp SIP Calling" profile. It reaches the connection model described above through a facade, `/v1/integrations/bizenly/whatsapp-sip/*` (scope `meta:provision`): `POST provision`, `GET accounts`, `POST :id/verify`, `POST :id/disconnect`. The facade adds no new Meta behaviour. Everything Meta-specific (Graph calls, SIP password handling, TLS, SDES or DTLS media, IP ranges, webhooks, permissions) is the existing, unchanged Meta module; nothing about Meta's API was invented for 0.9.0, and every statement about what a number can do is whatever Meta's API reports for that account at that moment.
+
+| Step | Who | What happens |
+|---|---|---|
+| Messaging account, WABA, eligible number, access token | the customer and Bizenly, with Meta | outside this server; WhatsApp **messaging** stays with Bizenly's and WAapi's own messaging providers and uses no SIP credential |
+| `POST whatsapp-sip/provision` | Bizenly (unbound backend token, or a token bound to the workstation) | creates a connection for the workstation's tenant from the WABA id, phone number id and business number; idempotent per phone number; `whatsapp.sip.provisioned` only for a new connection. The workstation must be active (`409 workstation_not_active`) and the Meta module configured (`meta_not_ready`) |
+| Meta-side settings, SIP password, certificate and firewall | owner, in the panel (WhatsApp calling wizard) | unchanged; the SIP host is always the owner's `sip-meta` name over TLS on 5061 |
+| `POST whatsapp-sip/:id/verify` | Bizenly or the owner | re-checks the account against Meta; the blockers in the answer are computed live; `whatsapp.sip.failed` only when the state turns to error |
+| Routing to IVR, AI agent or a voice account | Bizenly | the existing `PATCH /v1/integrations/meta/connections/:id/route` |
+| `POST whatsapp-sip/:id/disconnect` | Bizenly or the owner | removes the account from routing and disables the connection including the Meta calling status. **It never deletes the WABA or the messaging account.** A repeat is a no-op; `whatsapp.sip.disconnected` |
+
+A suspended Bizenly workstation has its WhatsApp routes set to none and its connections disabled for routing (reactivation restores them); a decommissioned workstation disconnects WhatsApp calling as one of its steps. Neither deletes a WABA.
+
+What the facade's account view does **not** contain as separate fields: SIP hostname, transport, media-encryption mode, calling permission and last-verification result. They are in the Meta connection views and in the owner panel. `whatsapp.sip.activated` is not emitted: activation is an owner action in the Meta module that has no integration hook yet.
+
+Status: IMPLEMENTED; TESTED against stubs (`test/bizenly/api-resources.spec.ts`); **never run against a real Meta account**, and not VERIFIED. Blocked on the owner and the customer: a Meta Business account, an eligible Cloud API number and a live answered call. See [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) section 13.

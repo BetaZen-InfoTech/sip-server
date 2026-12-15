@@ -35,6 +35,7 @@ import { createVoiceModule, type VoiceModule } from './voice/voice.module';
 import { createMonitoringModule, type MonitoringModule } from './monitoring';
 import { createNetworkModule, type NetworkDeps, type NetworkModule } from './network';
 import { createBizenlyIntegration, type BizenlyIntegration } from './bizenly'; // 0.9.0 Bizenly deep integration
+import { createBizenlyScheduler, type BizenlyScheduler } from './bizenly/scheduler';
 import type { AlertMailer } from './notify/mailer';
 import { AuditLog } from './security/audit-log';
 import { LoginThrottle } from './security/login-throttle';
@@ -105,6 +106,8 @@ export interface AppContext {
   network: NetworkModule;
   /** 0.9.0: Bizenly deep integration services (bizenly/index.ts). */
   bz: BizenlyIntegration;
+  /** 0.9.0: the integration's periodic work (release, quarantine, health, capacity, sync); started by main.ts. */
+  bzScheduler: BizenlyScheduler;
   now: () => Date;
 }
 
@@ -294,6 +297,11 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   void meta.connections.refreshTrunkNames().catch(() => undefined);
   // 0.9.0: Bizenly deep integration (no side effects at construction; sweepers are started by their builders).
   const bz = createBizenlyIntegration({ store, audit, bus: events.bus, tenancy, sip, apps, policies, profiles, binding, didRoutes: voice.didRoutes, webhooks, usage, metaConnections: meta.connections, runtime: () => runtime, now, log: warn });
+  // 0.9.0 (D7): workstation channel and AI/translation session limits on the live call paths (no row = not limited).
+  runtime.setCapacityGate(bz.capacityGate);
+  callRequests.setCapacityGate(bz.capacityGate);
+  ai.setCapacityGate(bz.capacityGate);
+  tenancy.useDidOwner(bz.didLifecycle);
   callRequests.useOptOut(ops.compliance);
   const billing = createBillingModule({ store, audit, keyring, now, log: warn });
   // Phase 13 (Builder B): gauges whose source lives in another module; `hardeningHooks.wsAuth` is attached where the WebSocket ticket service is built.
@@ -325,7 +333,7 @@ export async function createAppContext(config: AppConfig, opts: AppContextOption
   const suspension = new AppSuspensionService({ store, audit, now, sip, tickets: wsTickets, runtime, provisioning, log: warn });
   apps.addStatusListener(suspension.onStatus);
   const orphans = new OrphanSweeper({ store, audit, now, sip, provisioning, log: warn });
-  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, network, bz, now };
+  return { config, store, keyring, vault, audit, throttle, auth, domains, jobs, apps, webhooks, sip, calls: runtime, recordings, cdr, events, tenancy, policies, usage, callRequests, provisioning, rtc, push, devices, ring, voice, ai, monitoring, billing, ops, profiles, binding, meta, wsTickets, fraud, spendWatcher, sipGuard, suspension, orphans, p15, network, bz, bzScheduler: createBizenlyScheduler(bz), now };
 }
 
 /** What a successful job changes in the recorded state. */

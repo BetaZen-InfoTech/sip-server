@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isDuplicateKey, type Store } from '../database/mongo';
+import { isDuplicateKey, type Store, type Tx } from '../database/mongo';
 import type { AuditLog } from '../security/audit-log';
 import { hmacSha256Hex, randomToken, safeEqualHex } from '../security/crypto-util';
 import { DEFAULT_SCOPES, parseMapping, type AppKind, type Scope } from './catalog';
@@ -197,6 +197,22 @@ export class ApplicationService {
       throw err;
     }
     return this.get(id);
+  }
+
+  /**
+   * 0.9.0 (D2/D3): edits the mapping of a Bizenly application inside the caller's transaction (workstation provisioning adds,
+   * decommission removes). `edit` receives a deep copy of the stored mapping and returns the new one, which is re-validated with
+   * parseMapping (so every cross-field rule still holds). Concurrent edits conflict on the application row and are retried by
+   * the transaction. Returns the application as stored after the edit. Not an owner action: the caller audits.
+   */
+  async editBizenlyMappingTx(id: string, edit: (mapping: Record<string, unknown>) => Record<string, unknown>, tx: Tx): Promise<ApplicationDoc> {
+    const app = await this.apps().findOne({ _id: id }, { session: tx });
+    if (!app) throw new AppError('not_found', 'application not found');
+    if (app.kind !== 'bizenly') throw new AppError('invalid_state', 'only Bizenly applications have workstation mappings');
+    const mapping = parseMapping('bizenly', edit(structuredClone(app.mapping)));
+    const updated_at = this.now();
+    await this.apps().updateOne({ _id: id }, { $set: { mapping, updated_at } }, { session: tx });
+    return { ...app, mapping, updated_at };
   }
 
   /** Owner decisions: activate, or disable (immediately revokes all tokens). */

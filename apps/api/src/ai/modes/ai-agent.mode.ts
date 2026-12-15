@@ -7,7 +7,7 @@ import { AiError } from '../errors';
 import type { AgentRunConfig, CascadeRun, StageRun, WorkerToMain, SessionStats } from '../media/protocol';
 import { effectiveByteOrder } from '../settings.service';
 import type { TranscriptDoc } from '../transcripts.service';
-import { buildRef, assertAppAllowed, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, NullSegmentSink, assertDisclosureApproved, applyCircuit, decideLiveTranscript, type SegmentSinkLike, type ModeDeps } from './mode-common';
+import { admitWorkstationSession, buildRef, assertAppAllowed, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, NullSegmentSink, assertDisclosureApproved, applyCircuit, decideLiveTranscript, type SegmentSinkLike, type ModeDeps } from './mode-common';
 
 interface AiSessionDoc {
   _id: string;
@@ -96,7 +96,7 @@ export class AiAgentMode implements ModeHandler<AiAgentSpec> {
     if (!d.media.ready()) throw new AiError('media_unavailable', 'the media engine is not available');
 
     // Concurrency is reserved first (synchronously, so two starts cannot both pass a full cap); a refused start must not consume a daily session.
-    const res = d.usage.reserve('ai', { globalCap: settings.limits.maxConcurrentSessions, agentId: loaded.doc._id, agentCap: cfg.limits.maxConcurrent, appId: info.appId, appCap: policy ? policy.maxConcurrent : null });
+    const res = await admitWorkstationSession(d, 'ai', info, d.usage.reserve('ai', { globalCap: settings.limits.maxConcurrentSessions, agentId: loaded.doc._id, agentCap: cfg.limits.maxConcurrent, appId: info.appId, appCap: policy ? policy.maxConcurrent : null })); // D7: also the workstation's AI session slot
     try {
       await d.usage.reserveDailySession(`agent:${loaded.doc._id}`, cfg.limits.daily?.sessions);
     } catch (e) {

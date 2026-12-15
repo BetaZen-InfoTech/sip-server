@@ -141,3 +141,7 @@ Diagnostics (Diagnostics page, certificate category): `cert.sip_tls` checks, for
 | Provider: `stale plan` | Records changed between plan and apply (or someone edited them): plan again |
 | Provider: HTTP 401/403 | Token wrong or without Zone / DNS / Edit on this zone (PowerDNS: API key) |
 | Provider: `unsafe_url` | The PowerDNS URL is loopback, link-local, own address, has a path, or is plain http to a non-private address |
+
+## Release 0.9.0: the Bizenly documentation URL
+
+The Bizenly documentation portal is served by the public API host, `sip-api.<domain>`, at `https://sip-api.<domain>/docs/bizenly` (and `/docs/bizenly/<page>`). It needs no new DNS record, hostname role or certificate: it uses the `sip-api` name and the certificate already issued for it, through the `location ^~ /docs/bizenly` block of the public API nginx snippet. Until the `sip-api` role is enabled and has a hostname, the panel shows "activate the API host first" instead of a URL (steps 3 and 4 of the Bizenly setup wizard wait for it). Like the API itself, the name must resolve directly (no HTTP proxy in front) and the page works only over HTTPS. The portal is public for contract content; the owner can put HTTP Basic in front of it (Integrations, Bizenly integration, Documentation). Keep the admin panel on `sip-admin` behind your VPN or access list as before: the documentation portal does not expose the panel.

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ErrorCode, RouteSpec } from './contract';
+import { UsageReportQuery } from '../bizenly/resources-usage';
 import {
   ALLOCATION_STATUSES,
   AllocateChannelsInput,
@@ -238,6 +239,34 @@ export const BzWorkstationUsageModel = z
   .object({ workstationId: z.string(), tenantId: uuid.nullable(), from: z.string(), to: z.string(), days: z.array(UsageCounters.extend({ day: z.string() })), totals: UsageCounters })
   .meta({ id: 'BzWorkstationUsage', description: 'Metered call quantities of one workstation per day (no prices; Bizenly applies its own pricing).' });
 export type BzWorkstationUsageView = z.infer<typeof BzWorkstationUsageModel>;
+
+const UsageDirection = z.object({ calls: z.number().int(), answered: z.number().int(), talkSeconds: z.number().int(), billableSeconds: z.number().int(), billableMinutes: z.number() });
+const UsageBlockModel = z.object({
+  did: z.object({ rentalDays: z.number(), distinctDids: z.number().int() }),
+  channels: z.object({ allocated: z.number().int(), channelDays: z.number(), basis: z.literal('current_allocation') }),
+  calls: z.object({ inbound: UsageDirection, outbound: UsageDirection, internal: UsageDirection }),
+  operators: z.array(z.object({ operator: z.string(), inboundBillableSeconds: z.number().int(), outboundBillableSeconds: z.number().int(), legs: z.number().int() })),
+  whatsappCalling: z.object({ calls: z.number().int(), talkSeconds: z.number().int() }),
+  ai: z.object({ sessions: z.number().int(), audioInMs: z.number(), audioOutMs: z.number(), inputTokens: z.number(), outputTokens: z.number(), ttsChars: z.number(), sttMs: z.number() }),
+  translation: z.object({ sessions: z.number().int(), audioInMs: z.number(), audioOutMs: z.number(), translateChars: z.number() }),
+  recording: z.object({ recordings: z.number().int(), newBytes: z.number(), storedBytes: z.number() }),
+  conference: z.object({ calls: z.number().int(), talkSeconds: z.number().int() }),
+});
+export const BzUsageReportModel = z
+  .object({
+    applicationId: uuid,
+    from: z.string(),
+    to: z.string(),
+    period: z.string().nullable(),
+    groupBy: z.enum(['application', 'agency', 'workstation']),
+    bucket: z.enum(['none', 'day', 'month']),
+    generatedAt: stamp,
+    truncated: z.boolean().describe('true when a source hit its row cap: the totals are a lower bound'),
+    rows: z.array(z.object({ workstationId: z.string().nullable(), agencyId: z.string().nullable(), bucket: z.string().nullable(), usage: UsageBlockModel })),
+    totals: UsageBlockModel,
+  })
+  .meta({ id: 'BzUsageReport', description: 'Infrastructure usage of a period per application, agency or workstation (spec §32). Quantities only, no prices: Bizenly applies its own pricing.' });
+export type BzUsageReportView = z.infer<typeof BzUsageReportModel>;
 
 export const BzAgencyModel = z
   .object({ agencyId: z.string(), name: z.string().nullable(), status: z.enum(['active', 'archived']), workstations: z.number().int(), version: z.number().int(), createdAt: stamp, updatedAt: stamp })
@@ -672,6 +701,10 @@ export const BIZENLY_INT_ROUTES: readonly RouteSpec[] = [
     body: ReleaseChannelsInput,
   }),
   get('bzChannelsUsage', 'channels/usage', 'usage:read', 'Channel allocations and use of the application', BzChannelsUsageModel, errs()),
+  get('bzGetUsageReport', 'usage', 'usage:read', 'Usage report per application, agency or workstation', BzUsageReportModel, errs('validation_failed', 'not_found', 'binding_mismatch'), {
+    description: 'DID rental days, channel days, inbound/outbound/internal calls and billable seconds, per-operator seconds, WhatsApp calling, AI, translation, recording storage and conference usage. Read from the same append-only usage records the rating uses, so re-reading never double counts. Daily buckets cover at most 92 days, the others 366.',
+    query: UsageReportQuery,
+  }),
 
   // ------------------------------------------------------------ SIP endpoints (facade over voice accounts)
   post('bzCreateSipEndpoint', 'sip/endpoints', 'sip:endpoints', 'Create a SIP/WebRTC endpoint for a workstation', 201, BzSipEndpointCredentialsModel, errs(...WS_ERR, 'validation_failed', 'workstation_not_active', 'quota_exceeded', 'extension_range_missing', 'extension_range_exhausted', 'outbound_not_allowed', 'did_not_assigned'), true, {

@@ -2,6 +2,33 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.9.0] - Unreleased
+
+Bizenly deep integration. Built and tested against stubs; **not released, not verified**: no real Bizenly backend, Meta account, operator trunk or phone was used. Migration `0018_bizenly_integration` (additive, idempotent, **irreversible**: the way back is the pre-upgrade backup, so the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`). Existing routes, scopes, error codes, token formats and webhook field names are unchanged; the nginx public API snippet gains a `/docs/bizenly` location. See [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md) and [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md).
+
+### Added
+- Namespace `/v1/integrations/bizenly` (56 routes) for applications of kind `bizenly`: capabilities, health, resources, entitlements, agencies, workstations (provision, update, suspend, reactivate, archive, decommission), DIDs (reserve, assign, bulk assign, transfer, release, replace, verify), channels, SIP endpoints, WhatsApp SIP, webhooks, sync and operations, with optimistic versions and an integration version header.
+- DIDs have three separate statuses (provider, allocation, operational) plus health, history, a release workflow with quarantine, invalid-DID detection and replacement.
+- Owner-set entitlements per application (deny by default), channel allocations per workstation and an atomic live capacity gate.
+- Change feed, snapshot, cursors, reconciliation and a resync; new webhook events and optional envelope fields (`workstationId`, `agencyId`, `resource`, `correlationId`). Ordering is not globally guaranteed.
+- Per-application IP allow-list, token lifetime, credential rotation with overlap, an API request log, and API-registered webhooks with an owner host allow-list.
+- Call control and recording routes in the common `/v1` API (hold, mute, DTMF, transfers, park, merge, conference, recording control, CDR, quality, summary).
+- Documentation portal at `/docs/bizenly`, a downloadable integration package and a Bizenly implementation prompt generator, all generated from the live contract.
+- Admin panel: Integrations, Bizenly integration with 25 sections plus Operations; owner admin API `/admin/v1/bizenly/:appId`.
+- TypeScript and Dart SDK wrappers, a backend example and a Flutter example.
+- Documentation: `BIZENLY_UPGRADE_PLAN.md`, ADR-125 to ADR-140, tracker rows BZ-01 to BZ-27.
+
+### Changed
+- Mapping limit: up to 1000 agencies (5000 workstations in total).
+- DID rental is rated from the assignment history.
+- Owner DID allocate and release go through the new lifecycle service (same contract).
+- A suspended workstation now really disables its voice accounts, devices and WhatsApp routing.
+
+### Known limits
+- Not emitted (no signal): `sip.endpoint.registered`, `sip.endpoint.unregistered`, `trunk.status.changed`, `whatsapp.sip.activated`.
+- No synchronous per-call routing callback; deadlines are the ring and fallback timers.
+- Browser tests of the new pages are written but have never been run; channel recurring charges are not billed historically.
+
 ## [0.8.5] - 2026-12-14
 
 Two low-severity fixes from a fourth bug-hunt round (call runtime, admin panel, remaining backend). No migration, no change to the API shape.

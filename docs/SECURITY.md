@@ -400,3 +400,73 @@ Process logs are JSON lines; keys that look secret are removed and token, key, U
 - Erasure deletes AI transcripts, segments and summaries of the erased calls.
 - The Meta webhook answers 503 while the connection has no app secret (Meta retries); the `/v1` relay answers 409 `meta_not_ready`. Neither counts as a signature failure.
 - `/v1` Meta provisioning refuses a tenant outside the token's binding.
+
+## 17. Bizenly deep integration (release 0.9.0, ADR-125 to ADR-140)
+
+Status: IMPLEMENTED, with the automated tests listed in [TESTING.md](TESTING.md). The security of the integration has **not** been verified against a real Bizenly backend or a real deployment; the live checks are listed there. The owner-only administration, mandatory Email OTP, independent MFA, step-up and the VPN-restricted admin access of sections 1 to 16 are unchanged and apply to every owner route of the integration.
+
+### 17.1 What Bizenly can and cannot reach
+
+- Bizenly authenticates server to server with OAuth 2.0 client credentials. Its application credential belongs in Bizenly's backend. A bound token (workstation, agency, tenant or voice account) is for per-workstation reads and for what a device needs; management writes need the unbound backend token.
+- It never receives: root or SSH access, operator or trunk credentials, trunk ids, hosts or CIDRs (the DID view carries only the operator enum and a one-way `trunkRef`, the first 16 hex digits of a SHA-256 of the trunk id), the vault, AI provider secrets, or any data of another application.
+- A workstation id, agency id or tenant id in a request is never proof of ownership. It is checked against the owner's mapping and against the token binding on every request. A resource of another application is `404`, never `403`, so existence is not revealed. A bound token outside its binding gets `403 binding_mismatch`, audited and throttled.
+- The owner decides what Bizenly may do itself (entitlements, section 17.5). Defaults deny everything. Bizenly can read its entitlements but never change them.
+
+### 17.2 IP allow-list, token lifetime, rotation (spec 4 and 31)
+
+| Control | Behaviour |
+|---|---|
+| IP allow-list | per application, up to 50 IPv4 or IPv6 CIDR entries, normalised (host bits cleared, IPv4-mapped IPv6 addresses treated as IPv4), empty list means no restriction. Enforced at token issue, on every bearer request and on the event stream (`403 ip_not_allowed`); a refusal is audited as `api.ip_denied` at most once a minute per key. Changed by the owner with step-up. Applications behind a changing address should keep the list empty rather than lock themselves out |
+| Token lifetime | 300 to 86400 seconds per application, default 3600; a changed lifetime applies to new tokens |
+| Credential rotation | owner action with step-up: a new credential now, the old one revoked after `overlapHours` (0 to 168, default 24; 0 revokes at once). Secrets are shown once. The client secret is HMAC-hashed at rest as before |
+| Revocation and suspension | disabling the application revokes its tokens (`POST setup/suspend`); a suspended workstation disables its voice accounts, devices and WhatsApp routing without deleting anything |
+| Rate limits | 1200 requests a minute per client address on `/v1`, 30 a minute on token issue, plus the existing per-application limits |
+
+### 17.3 API request log
+
+`integration_api_logs` records one row per authenticated request of a known application, including 403 and 429 answers: method, operation id, path template, status, duration, tenant, workstation, client address, request id, error code and token id. **It never stores bodies, query strings, headers or raw URLs.** Rows expire after 14 days. Writing is fire and forget through a bounded queue: under database trouble rows are dropped, a request never fails because of the log. The owner reads it on the API Logs page.
+
+### 17.4 Webhooks registered by the application
+
+- Needs the owner's `webhookSelfService` entitlement (`403 self_service_disabled`) and the URL's host in `webhookAllowedHosts` (`422 webhook_host_not_allowed`). The URL must also pass the existing SSRF check (https only, no private, loopback, link-local or metadata addresses, no redirects) and the endpoint cap (`429 quota_exceeded`).
+- The signing secret is returned once, never stored for replay: that route is not idempotent and the secret is absent from list responses, the idempotency store and the audit.
+- HMAC-SHA256 signatures, timestamp validation and replay protection are unchanged ([WEBHOOK_DOCUMENTATION.md](WEBHOOK_DOCUMENTATION.md)).
+
+### 17.5 Entitlements and capacity as security controls
+
+- Reserving, assigning, transferring, releasing and replacing DIDs and allocating channels are refused unless the owner enabled self-service and the request is inside the caps (`entitlement_exceeded`, `self_service_disabled`, `capacity_exceeded`). Every check that matters is inside the database transaction, so two concurrent requests cannot both take the last number or the last channel.
+- A dedicated DID can be assigned to one workstation only; the allocation id is the number, so the database rejects a second holder.
+- The channel gate is authoritative at call admission: a workstation cannot exceed its allocation, its per-DID concurrency or its direction limits, and no allocation can raise physical trunk limits, which stay enforced below it. In direct runtime mode inbound capacity cannot be enforced (reported as `controlled_mode_only`).
+- Cross-workstation internal calls need `allowCrossWorkstationInternalCalls`; a new Bizenly application starts with `false`.
+
+### 17.6 DID release, quarantine and history isolation
+
+A released DID stops taking calls the moment the job is created (`release_pending` is refused at the routing gate), its IVR, AI and business-hours routes are deleted, the presented number of the tenant's endpoints is cleared, pending ring sessions and call requests for it are cancelled, and it sits in quarantine for `quarantineDays` before it can be assigned again, and only if it is enabled and the provider status is `active`. Call records and recordings stay stamped with the original application and workstation, and every query that serves an application filters by its id, so the next holder never sees the previous holder's history or recordings. Releasing never cancels the operator subscription.
+
+### 17.7 SIP endpoint credentials
+
+The SIP password is returned only by the create and rotate response. Tests check that it does not appear in audit rows, the event outbox, the change feed, the idempotency store or the stored documents. Revocation disables the account, replaces the password with a value nobody receives and revokes the devices. Browser and mobile sessions use short-lived WebRTC tickets and TURN credentials from the common routes, never trunk or master credentials.
+
+### 17.8 Documentation portal access
+
+- `GET /docs/bizenly` and its pages are served by the public API outside the `v1` prefix: GET and HEAD only, contract content only (routes, scopes, error codes, events, rate limits, prose), no account data, no secrets, placeholders for credentials in examples and in the package.
+- A strict Content-Security-Policy with a fresh nonce on every response, no external assets, no inline handlers. nginx adds only the HSTS header there (a second, stricter CSP would break the nonce script).
+- `docsAccess: basic` (owner setting, step-up): HTTP Basic with the fixed user `bizenly-docs` and a generated password shown once; only a scrypt hash (`scrypt$N$r$p$salt$hash`) is stored. The user name is compared in constant time, 10 failures from one address lock that address for 15 minutes, and a basic mode without a stored hash answers 401 (fail closed). Responses are `private, no-store` in basic mode and `public, max-age=300` in public mode.
+- The mode is global to the portal: if any Bizenly application is set to `basic`, every visitor needs the password, and the hash of any such application is accepted. Use Basic over TLS only (the site is TLS-only).
+- Package downloads, the prompt and the documentation pages in the panel need the owner session and are audited (`bizenly.package.downloaded`, `bizenly.prompt.generated`).
+
+### 17.9 Other controls
+
+- Call metadata (`module`, `entityType`, `entityId`, `initiatedBy`, `correlationId` and up to 10 custom keys, string values of at most 128 characters) is untrusted data: stored and echoed, never used for ownership, permissions or routing.
+- Owner CSV export of DIDs prefixes cells that start with `=`, `+`, `-` or `@`.
+- Every write of the integration is audited with the actor type (`application`, `owner` or `system`); step-up is required for entitlements, workstation create, reactivate and decommission, DID assign, release, transfer, replace, force-available and retire, provider status, sharing, documentation access, and application security changes.
+- No secret is in the code, the logs, the generated documentation or the package.
+
+### 17.10 Residual risks and limits
+
+- The documentation portal mode is global, not per application.
+- The cross-workstation pool check of channels is exact within the one API process (single-server design); each workstation's own limit is guarded in the database.
+- API log rows can be dropped under database failure; the audit log is the record of writes.
+- DID health recovery after a successful call can take up to 5 minutes (the evaluation tick).
+- A DID replacement that fails after the assignment leaves the new DID assigned (no automatic rollback).
+- Nothing in this section has been exercised against a real Bizenly deployment; run the security specs of [TESTING.md](TESTING.md) and the live checks before relying on it.

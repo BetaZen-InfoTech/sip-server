@@ -115,7 +115,7 @@ describe('call events → application events', () => {
     expect(doc).toMatchObject({ state: 'failed', end_reason: 'rejected', hangup_text: 'cross-application internal call', app_id: APP_A });
     await h.ctx.calls.idle();
     const rows = await outbox(APP_A);
-    expect(rows.map((r) => r.type)).toEqual(['call.failed']);
+    expect(rows.map((r) => r.type)).toEqual(['call.failed', 'call.rejected']); // 0.9.0: call.rejected in addition
     expect(JSON.parse(rows[0]!.body).data).toMatchObject({ reason: 'rejected', state: 'failed' });
     expect(await types(APP_B)).toEqual([]);
     expect(h.stub.requests.filter((r) => r.path === '/channels/create')).toHaveLength(0);
@@ -204,7 +204,7 @@ describe('call event mapping (pure)', () => {
 
   it('refused: call.failed, plus channel.limit.reached for capacity and cps limits', () => {
     const r = (reason: string) => router.map(session({}), event('refused', { reason }));
-    expect(r('rejected').map((x) => x.type)).toEqual(['call.failed']);
+    expect(r('rejected').map((x) => x.type)).toEqual(['call.failed', 'call.rejected']); // 0.9.0: call.rejected in addition
     expect(r('capacity').map((x) => x.type)).toEqual(['call.failed', 'channel.limit.reached']);
     expect(r('capacity')[1]).toMatchObject({ dedupeKey: 's1:limit', extra: { limit: 'capacity' } });
     expect(r('cps_limit')[1]).toMatchObject({ extra: { limit: 'cps' } });

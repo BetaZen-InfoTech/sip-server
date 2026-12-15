@@ -18,6 +18,9 @@ class BetaZenApiException implements Exception {
   String toString() => 'BetaZenApiException($status $code): $message';
 }
 
+/// The Bizenly integration contract version this SDK was written against.
+const String bizenlyIntegrationVersion = '2026-12-01';
+
 String _uuid4() {
   final r = Random.secure();
   final b = List<int>.generate(16, (_) => r.nextInt(256));
@@ -36,6 +39,8 @@ class BetaZenClient {
   final Future<void> Function(Duration) _sleep;
   final DateTime Function() _now;
   final HttpClient _http;
+  /// Sent as X-Bizenly-Integration-Version on every request.
+  final String integrationVersion;
   String? _token;
   DateTime _tokenExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   Future<String>? _inFlight;
@@ -49,6 +54,7 @@ class BetaZenClient {
     Future<void> Function(Duration)? sleep,
     DateTime Function()? now,
     HttpClient? httpClient,
+    this.integrationVersion = bizenlyIntegrationVersion,
   })  : _base = Uri.parse(baseUrl.replaceAll(RegExp(r'/+$'), '')),
         _clientSecret = clientSecret,
         _sleep = sleep ?? ((d) => Future<void>.delayed(d)),
@@ -98,18 +104,19 @@ class BetaZenClient {
   }
 
   /// One logical request with token handling, an Idempotency-Key for POSTs and 429/503 retries.
-  Future<dynamic> request(String method, String path, {Map<String, Object?>? query, Object? body, String? idempotencyKey}) async {
+  Future<dynamic> request(String method, String path, {Map<String, Object?>? query, Object? body, String? idempotencyKey, bool noIdempotency = false}) async {
     final q = <String, String>{
       for (final e in (query ?? const <String, Object?>{}).entries)
         if (e.value != null) e.key: e.value.toString(),
     };
     final full = q.isEmpty ? '/v1/$path' : '/v1/$path?${Uri(queryParameters: q).query}';
-    final key = method == 'POST' ? (idempotencyKey ?? _uuid4()) : null;
+    final key = method == 'POST' && !noIdempotency ? (idempotencyKey ?? _uuid4()) : null;
     var tokenRetried = false;
     for (var attempt = 0;; attempt++) {
       final token = await getAccessToken();
       final res = await _send(method, full, headers: {
         'authorization': 'Bearer $token',
+        'x-bizenly-integration-version': integrationVersion,
         if (body != null) 'content-type': 'application/json',
         if (key != null) 'idempotency-key': key,
       }, body: body == null ? null : jsonEncode(body));

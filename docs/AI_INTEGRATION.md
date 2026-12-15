@@ -178,3 +178,17 @@ BLOCKED, with the real reason:
 - Business tools for the scoped Bizenly and WAapi APIs: those APIs have no contract in the repository to build against. The handover and end-call tools remain the only agent tools.
 
 Live checks still open: a real Azure resource and a real Google Cloud key (neither is available here; the adapters are covered by specs against local fake servers only), and a call through a live Asterisk for the track recordings.
+
+## Release 0.9.0: AI, IVR and translation for Bizenly
+
+Bizenly's IVR and AI Calling applications use the **common** `/v1` routes of this document (they are not duplicated under the Bizenly namespace). What 0.9.0 adds around them:
+
+- **Session limits per workstation.** A workstation's channel allocation can limit AI sessions and translation sessions (and an AI budget). The AI start path asks the capacity gate (`admitAi`) before a session reserves its resources; a refusal is an `ai_capacity` error and `channel.limit.reached` is emitted with the limit. The application-wide totals are the entitlements `aiSessionsTotal`, `translationSessionsTotal` and `conferenceLegsTotal`. Conference legs are checked against the application total but not enforced live.
+- **New events** next to the old ones: `ai.session.started`, `ai.session.completed`, `ai.session.failed` (the old `ai.started` and `ai.completed` are still sent; `failed` replaces `completed` for `provider_error`, `media_lost`, `disclosure_failed`, `disclosure_timeout`), `ivr.execution.started` and `ivr.execution.completed` (flow id, version, entry DID, outcome, duration). Call events carry `workstationId`, `agencyId` and `correlationId`. See [WEBHOOK_DOCUMENTATION.md](WEBHOOK_DOCUMENTATION.md).
+- **Call metadata** for business entities (`module`, `entityType`, `entityId`, `initiatedBy`, `correlationId`) is data only and never influences routing, ownership or AI behaviour.
+- **What Bizenly never gets:** the owner's AI provider keys or any vault secret. Bizenly configures business behaviour (flows, prompts, agents, languages, handover) through the application routes; the controller executes the media and the provider calls with the owner's keys, budgets and circuit breakers.
+- **Workflow versions.** Each active call uses the published flow version it started with; publishing a new version does not change a running call (existing behaviour of `publishIvrFlow` and `rollbackIvrFlow`).
+
+What maps to which route (all existing): flows `GET/POST /v1/ivr/flows`, `PATCH .../draft`, `POST .../publish`, `POST .../rollback`; DID to IVR or AI `GET/POST /v1/did-routes`; agents and translators `/v1/ai/agents`; mid-call AI or translation activation and deactivation and human handover under `/v1/ai/*` with scopes `ai:control` and `ai:manage`; transcripts and summaries with `transcripts:read` and `GET /v1/calls/:id/summary`; AI and translation usage in the usage report of `GET /v1/integrations/bizenly/usage`.
+
+Not covered by an application route today (see the BLOCKED list in section 9 of this document): WhatsApp number to IVR mapping beyond the Meta connection route, and any provider whose key the owner has not entered. Nothing was run against a live AI provider or a real call; status of the 0.9.0 additions: IMPLEMENTED, TESTED against stubs (`test/bizenly/capacity.spec.ts`, `test/bizenly/events-parity.spec.ts`), not VERIFIED.

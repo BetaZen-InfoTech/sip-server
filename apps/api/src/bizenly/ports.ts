@@ -1,3 +1,4 @@
+import type { UsageReportQuery, UsageReportView } from './resources-usage';
 import type { RequestMeta } from '../apps/application.service';
 import type { Page } from '../apps/paging';
 import type { Tx } from '../database/mongo';
@@ -194,6 +195,77 @@ export interface DidInventoryService {
   view(doc: BzDidDoc, opts: DidViewOptions): Promise<BzDidView>;
   /** Owner-only catalog/status edits (admin API), version-checked, audited, change feed for the owning application. */
   ownerUpdate(number: string, input: OwnerDidUpdateInput, actor: Actor, meta: RequestMeta): Promise<BzDidDoc>;
+  /** (additive, DID builder) Live calls, usage and cost of one DID of this application over a day range. */
+  usage(scope: BzScope, didId: string, range: { from?: string; to?: string }): Promise<DidUsageView>;
+  /** (additive, DID builder) Owner inventory list over ALL DIDs (filters, search, sort, pagination). */
+  ownerList(query: OwnerDidListQuery): Promise<Page<OwnerDidRow>>;
+  /** (additive, DID builder) Owner inventory export (CSV text, same filters, up to 50 000 rows). */
+  ownerExportCsv(query: OwnerDidListQuery): Promise<string>;
+  /** (additive, DID builder) Owner puts a DID into / out of operational maintenance (not assignable or offered while on). */
+  ownerSetMaintenance(number: string, on: boolean, reason: string | null, actor: Actor, meta: RequestMeta): Promise<BzDidDoc>;
+  /** (additive, DID builder) Owner retires a DID permanently (not assigned; provider status disconnected). */
+  ownerRetire(number: string, reason: string | null, actor: Actor, meta: RequestMeta): Promise<BzDidDoc>;
+}
+
+/** (additive, DID builder) Owner DID list filters: the app-facing filters plus the owner-only ones. */
+export interface OwnerDidListQuery {
+  cursor?: string;
+  limit?: number;
+  operator?: string;
+  region?: string;
+  country?: string;
+  numberType?: string;
+  allocationStatus?: string;
+  providerStatus?: string;
+  operationalStatus?: string;
+  health?: string;
+  appId?: string;
+  trunkId?: string;
+  sharing?: string;
+  search?: string;
+  sort?: 'number' | '-number' | 'updated' | '-updated';
+}
+
+/** (additive, DID builder) One row of the owner inventory (owner sees trunk identity and the holder). */
+export interface OwnerDidRow {
+  number: string;
+  didId: string | null;
+  trunkId: string;
+  operator: string | null;
+  label: string;
+  enabled: boolean;
+  providerStatus: string;
+  allocationStatus: string;
+  operationalStatus: string;
+  health: { state: string; failureClass: string | null; failureReason: string | null; since: string | null };
+  country: string | null;
+  region: string | null;
+  numberType: string;
+  capabilities: { inbound: boolean; outbound: boolean; callerId: boolean };
+  sharing: string;
+  maxConcurrent: number | null;
+  monthlyCost: { amountMinor: number; currency: string } | null;
+  offeredAppIds: string[];
+  appId: string | null;
+  tenantId: string | null;
+  activeCalls: number;
+  version: number;
+  updatedAt: string;
+}
+
+/** (additive, DID builder) Usage and cost of one DID of one application. */
+export interface DidUsageView {
+  didId: string;
+  number: string;
+  from: string;
+  to: string;
+  activeCalls: number;
+  calls: { inbound: number; outbound: number; answered: number; talkSeconds: number };
+  /** Daily rental snapshots recorded by the billing job for this application and number in the range. */
+  rentalDays: number;
+  /** The owner-set monthly cost (amount in minor units) and the rental accrued in the range at that rate; null when no cost is set. */
+  monthlyCost: { amountMinor: number; currency: string } | null;
+  accruedRental: { amountMinor: number; currency: string } | null;
 }
 
 export interface DidLifecycleService {
@@ -242,6 +314,12 @@ export interface DidReleaseService {
   /** Advances open jobs and ends due quarantines (sweeper). */
   tick(): Promise<void>;
   get(jobId: string): Promise<DidReleaseJobDoc | null>;
+  /** Owner/app: a failed job goes back to `requested` (new operation) and is advanced. 409 when the job is not failed. */
+  retry(jobId: string, actor: Actor, meta: RequestMeta): Promise<DidReleaseJobDoc>;
+  /** Owner: stops waiting for live calls (policy becomes `terminate`, deadline cleared) and advances. */
+  force(jobId: string, actor: Actor, meta: RequestMeta): Promise<DidReleaseJobDoc>;
+  /** Owner: cancels a release that has not cleaned any routing yet; the DID goes back to `assigned`. 409 otherwise. */
+  cancel(jobId: string, actor: Actor, meta: RequestMeta): Promise<DidReleaseJobDoc>;
 }
 
 export interface DidHealthService {
@@ -257,6 +335,24 @@ export interface DidHealthService {
   ownerSetProviderStatus(number: string, status: ProviderStatus, actor: Actor, meta: RequestMeta, reason?: string | null): Promise<BzDidDoc>;
   /** Call outcome hook (optional port of the runtime): records evidence for D10 (b) and recovery. */
   recordCallOutcome?(input: { number: string; ok: boolean; cause: string | null; at: Date }): Promise<void>;
+  /** Owner dashboard (additive): DIDs whose health is degraded or invalid, with the affected workstation. Newest first. */
+  listUnhealthy(filter?: { appId?: string; state?: 'degraded' | 'invalid'; limit?: number }): Promise<UnhealthyDidRow[]>;
+}
+
+/** One row of the owner's invalid/degraded DID list. */
+export interface UnhealthyDidRow {
+  didId: string | null;
+  number: string;
+  state: 'degraded' | 'invalid';
+  failureClass: string | null;
+  failureReason: string | null;
+  since: string | null;
+  operationalStatus: string;
+  providerStatus: string;
+  appId: string | null;
+  tenantId: string | null;
+  workstationId: string | null;
+  agencyId: string | null;
 }
 
 // ---------------------------------------------------------------------------- channels and capacity (D7)
@@ -270,6 +366,17 @@ export interface CapacityService {
   /** POST channels/release: deletes the allocation, returns its dedicated channels to the pool. */
   release(scope: BzScope, input: ReleaseChannelsInput): Promise<BzWorkstationChannelsView>;
   usage(scope: BzScope): Promise<BzChannelsUsageView>;
+  /** (additive, capacity builder) Utilisation grouped by application, agency, workstation or DID (binding-filtered). */
+  utilisation?(scope: BzScope, by: CapacityUtilisationBy): Promise<CapacityUtilisationView>;
+}
+
+/** (additive, capacity builder) */
+export type CapacityUtilisationBy = 'application' | 'agency' | 'workstation' | 'did';
+/** (additive, capacity builder) One row per group; `limit` = channels + burst (null for DIDs without max_concurrent). */
+export interface CapacityUtilisationView {
+  by: CapacityUtilisationBy;
+  at: string;
+  items: { key: string; workstations: number; channels: number; burst: number; limit: number | null; inUse: number; inUseInbound: number; inUseOutbound: number; aiInUse: number; translationInUse: number; utilisationPct: number | null }[];
 }
 
 export interface AdmitInput {
@@ -281,7 +388,7 @@ export interface AdmitInput {
 }
 export type AdmitResult =
   | { ok: true; reserved: boolean }
-  | { ok: false; limit: 'workstation_channels' | 'did_concurrency' | 'direction' | 'cps' | 'minutes'; reason: string };
+  | { ok: false; limit: 'workstation_channels' | 'did_concurrency' | 'direction' | 'cps' | 'minutes' | 'ai_sessions' | 'translation_sessions'; reason: string };
 
 export interface CapacityGate {
   /** Atomic admission of a new call session (no allocation row = not limited, `reserved: false`). */
@@ -302,6 +409,10 @@ export interface ResourceService {
   usage(scope: BzScope, workstationId: string, query: UsageRangeQuery): Promise<BzWorkstationUsageView>;
   /** Counts for a set of tenants of one application (null = the whole application). */
   counts(appId: string, tenantIds: readonly string[] | null): Promise<BzResourceCountsView>;
+  /** 0.9.0 (additive): usage of a period per application / agency / workstation, optionally per day or month (spec 32). */
+  usageReport(scope: BzScope, query: UsageReportQuery): Promise<UsageReportView>;
+  /** 0.9.0 (additive): idempotent; publishes the throttled `usage.updated` and the daily `billing.reconciled` events. */
+  tick(): Promise<void>;
 }
 
 export interface ReconcileReport {
@@ -339,6 +450,8 @@ export interface IntegrationService {
   recordEvidence(appId: string, kind: BootstrapEvidence, detail?: { endpointId?: string }): Promise<void>;
   /** Activation checklist computed from real state (owner panel, `GET health` issues). */
   activationChecks(appId: string): Promise<ActivationCheck[]>;
+  /** (additive, integration builder) Sweeper: evaluates every Bizenly application's health so connection transitions are announced. */
+  tick?(): Promise<void>;
 }
 
 export interface DocsPage {

@@ -17,7 +17,7 @@ import {
   type UsageFlag,
   type UsageRecordDoc,
 } from './model';
-import type { Currency } from './money';
+import { mulDivHalfUp, type Currency } from './money';
 import type { RateCardService } from './rate-card.service';
 import { matchRule, rateAmount, type RateInput } from './rating';
 
@@ -415,9 +415,7 @@ export class RatingService {
           upsert: true,
         },
       });
-      // Only today's allocations are known (history is not kept); documented limitation.
-      const dids = await this.d.store.col<{ _id: string; app_id: string; tenant_id?: string | null }>('did_allocations').find({ allocated_at: { $lte: dayEnd } } as never, { limit: ITEM_LIMIT }).toArray();
-      for (const a of dids) ops.push(mk(`did:${a._id}:${key}`, 'did_rental', a.app_id, a.tenant_id ?? null, 1, 'day', a._id));
+      for (const r of await this.didRentalsForDay(day, dayEnd, key)) ops.push(mk(r.id, 'did_rental', r.appId, r.tenantId, r.quantity, 'day', r.number));
       const recs = await this.d.store
         .col('recordings')
         .aggregate<{ _id: string | null; bytes: number }>([
@@ -434,6 +432,54 @@ export class RatingService {
     return count;
   }
 
+  /**
+   * 0.9.0: DID rental of one day follows `did_assignment_history` (one row per assignment period), so a DID that was
+   * released (quarantined, reserved, never assigned) stops being charged and a mid-day release prorates the closing day.
+   * - A DID with one period touching the day: `did:<number>:<day>`; quantity 1 (still held at the end of the day, the
+   *   behaviour of 0.8.x) or the held fraction of the day (released inside the day).
+   * - Two or more periods touching the day (hand-over): each holder is charged its overlap, key
+   *   `ext:didrent:<digits>:<day>:<historyId>` (the usage-id validator only allows one `did:` key per number and day), so the
+   *   total never exceeds one day.
+   * Numbers with an allocation but no history row at all (data older than migration 0018) fall back to the allocation.
+   * Keys are deterministic and written with $setOnInsert: re-running a day never creates or changes a record.
+   */
+  private async didRentalsForDay(day: Date, dayEnd: Date, key: string): Promise<{ id: string; number: string; appId: string; tenantId: string | null; quantity: number }[]> {
+    const DAY = 86_400_000;
+    const rows = await this.d.store
+      .col<{ _id: string; did: string; app_id: string; tenant_id: string | null; started_at: Date; ended_at: Date | null }>('did_assignment_history')
+      .find({ started_at: { $lt: dayEnd }, $or: [{ ended_at: null }, { ended_at: { $gt: day } }] } as never, { limit: ITEM_LIMIT * 2 })
+      .toArray();
+    const byDid = new Map<string, typeof rows>();
+    for (const h of rows) byDid.set(h.did, [...(byDid.get(h.did) ?? []), h]);
+    const out: { id: string; number: string; appId: string; tenantId: string | null; quantity: number }[] = [];
+    const frac = (h: (typeof rows)[number]): number => {
+      const s = Math.max(h.started_at.getTime(), day.getTime());
+      const e = Math.min(h.ended_at ? h.ended_at.getTime() : dayEnd.getTime(), dayEnd.getTime());
+      return Math.max(0, Math.round(((e - s) / DAY) * 1_000_000) / 1_000_000);
+    };
+    for (const [number, list] of byDid) {
+      if (list.length === 1) {
+        const h = list[0]!;
+        const closedInDay = h.ended_at !== null && h.ended_at.getTime() < dayEnd.getTime();
+        const q = closedInDay ? frac(h) : 1;
+        if (q > 0) out.push({ id: `did:${number}:${key}`, number, appId: h.app_id, tenantId: h.tenant_id ?? null, quantity: q });
+      } else {
+        for (const h of list) {
+          const q = frac(h);
+          if (q > 0) out.push({ id: `ext:didrent:${number.replace('+', '')}:${key}:${h._id}`, number, appId: h.app_id, tenantId: h.tenant_id ?? null, quantity: q });
+        }
+      }
+    }
+    // Legacy allocations without any history row.
+    const allocs = await this.d.store.col<{ _id: string; app_id: string; tenant_id?: string | null }>('did_allocations').find({ allocated_at: { $lte: dayEnd } } as never, { limit: ITEM_LIMIT }).toArray();
+    const open = allocs.filter((a) => !byDid.has(a._id));
+    if (open.length) {
+      const known = new Set((await this.d.store.col<{ did: string }>('did_assignment_history').find({ did: { $in: open.map((a) => a._id) } } as never, { projection: { did: 1 } }).toArray()).map((h) => h.did));
+      for (const a of open) if (!known.has(a._id)) out.push({ id: `did:${a._id}:${key}`, number: a._id, appId: a.app_id, tenantId: a.tenant_id ?? null, quantity: 1 });
+    }
+    return out;
+  }
+
   // ------------------------------------------------------------------ 5. rating
 
   /** The rating of one record on both sides (no writes). */
@@ -447,7 +493,10 @@ export class RatingService {
       if (!card) return null;
       const rule = matchRule(card, input);
       if (!rule) return null;
-      const { billableUnits, amountMicros } = rateAmount(card, rule, input);
+      const rated = rateAmount(card, rule, input);
+      const billableUnits = rated.billableUnits;
+      // 0.9.0: a DID held for part of a day (released mid-day, or shared by two holders) carries a fractional day quantity.
+      const amountMicros = r.kind === 'did_rental' && r.quantity > 0 && r.quantity < 1 ? mulDivHalfUp(rated.amountMicros, Math.round(r.quantity * 1_000_000), 1_000_000) : rated.amountMicros;
       return { card_id: card._id, card_version: card.version, rule_id: rule.id, currency: card.currency as Currency, billable_units: billableUnits, amount_micros: amountMicros };
     };
     const cost = r.kind === 'call_leg' && r.trunk ? await side('cost', [`trunk:${r.trunk}`, 'trunk:*']) : null;

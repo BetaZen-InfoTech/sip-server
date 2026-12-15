@@ -9,7 +9,7 @@ import { AiJobsService, type JobRuntime } from './jobs.service';
 import { MediaHost } from './media/media-host';
 import { runMediaSelfTest, type MediaSelfTestResult } from './media/self-test';
 import { AiAgentMode } from './modes/ai-agent.mode';
-import type { RuntimeEvents } from './modes/mode-common';
+import type { AiCapacityGate, ModeDeps, RuntimeEvents } from './modes/mode-common';
 import { TranslationMode } from './modes/translation.mode';
 import { AppAiPolicyService } from './policy.service';
 import { ProviderService } from './provider.service';
@@ -41,6 +41,8 @@ export interface AiModuleImpl extends AiModule {
   selfTest(actor: string): Promise<MediaSelfTestResult>;
   overview(runtimeConnected: boolean): Promise<AiOverviewView>;
   settingsView(): Promise<AiSettingsView>;
+  /** 0.9.0 (D7): attaches the workstation AI / translation session gate (absent: no change). */
+  setCapacityGate(gate: AiCapacityGate | undefined): void;
 }
 
 export interface AiSettingsView {
@@ -82,7 +84,7 @@ export function createAiModule(deps: AiModuleDeps): AiModuleImpl {
   // The worker reports every provider stage outcome; the shared breaker (ADR-65) decides at the next session start.
   media.setProviderHandler((m) => (m.ok ? providers.noteSuccess(m.providerId, m.capability) : providers.noteFailure(m.providerId, m.capability)));
   const jobs = new AiJobsService(store, settings, providers, transcripts, runtime, now, log, deps.options?.jobs?.pollMs, deps.recordings?.openStored ? (rec) => deps.recordings!.openStored!(rec) : undefined);
-  const modeDeps = { store, audit, now, settings, providers, agents, disclosure, usage, policies, transcripts, media, recordings: deps.recordings, voiceHost: deps.voiceHost, prompts: deps.prompts, runtime, testing, log };
+  const modeDeps: ModeDeps = { store, audit, now, settings, providers, agents, disclosure, usage, policies, transcripts, media, recordings: deps.recordings, voiceHost: deps.voiceHost, prompts: deps.prompts, runtime, testing, log };
   const aiAgent = new AiAgentMode(modeDeps);
   const translation = new TranslationMode(modeDeps);
   let lastSelfTest = 0;
@@ -169,6 +171,9 @@ export function createAiModule(deps: AiModuleDeps): AiModuleImpl {
   return {
     settings, providers, agents, policies, usage, transcripts, jobs, media, disclosure,
     circuits: () => providers.openCircuits(),
+    setCapacityGate(gate: AiCapacityGate | undefined) {
+      modeDeps.capacityGate = gate;
+    },
     modes: { aiAgent, translation } as AiModuleImpl['modes'],
     synthesize,
     resolveAgent,

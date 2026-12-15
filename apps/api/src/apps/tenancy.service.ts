@@ -15,6 +15,12 @@ import type { PolicyService } from './policy.service';
 import { bizenlyTenantMapped, bizenlyWorkstations } from './bizenly'; // Phase 11
 import type { AppProfileService } from './profiles.service'; // Phase 11
 
+/** What the owner allocate/release paths need of the DID lifecycle service (bizenly/did-lifecycle.service.ts). */
+export interface DidOwnerPort {
+  ownerAssign(appId: string, number: string, input: { tenantId: string | null; note?: string }, actor: { type: 'owner' | 'application'; id: string }, meta: RequestMeta): Promise<void>;
+  ownerRelease(appId: string, number: string, input: { reason?: string }, actor: { type: 'owner' | 'application'; id: string }, meta: RequestMeta): Promise<unknown>;
+}
+
 // ---------------------------------------------------------------------------- errors
 
 /** A refusal with its HTTP status and stable code; the controllers render it in the standard envelope. */
@@ -70,7 +76,7 @@ export interface VoiceAccountDoc {
   /** Phase 9: how an incoming call reaches this account. `sip` (default) rings its SIP contacts; `claim` offers the call to the application's devices. */
   incoming_mode?: 'sip' | 'claim';
   /** Who last disabled the account: an application may not undo an owner's disable. */
-  disabled_by?: 'owner' | 'application' | null;
+  disabled_by?: 'owner' | 'application' | 'workstation' | null; // 0.9.0: 'workstation' = switched off by a workstation suspension/decommission
   /** Phase 11: copied from the tenant at creation (immutable, indexed). */
   agency_id?: string | null;
   workstation_id?: string | null;
@@ -213,6 +219,12 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
   /** Phase 11: Bizenly profile (voice account limit, default incoming mode). */
   useProfiles(p: AppProfileService) {
     this.profiles = p;
+  }
+
+  /** 0.9.0: the Bizenly DID lifecycle service; the owner allocate/release paths go through it (status, history, change feed). */
+  private didOwner: DidOwnerPort | null = null;
+  useDidOwner(p: DidOwnerPort) {
+    this.didOwner = p;
   }
 
   private rtc: RtcProvider | null = null;
@@ -780,6 +792,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
         throw new TenancyError(409, 'in_use', ep.app_id ? `this number routes to an endpoint of another application; change its routing first` : 'this number routes to an owner endpoint; change its routing to nothing (or to one of the application\'s voice accounts) first');
       }
     }
+    if (this.didOwner) {
+      await this.didOwner.ownerAssign(app._id, input.number, { tenantId: input.tenantId ?? null, note: input.note ?? '' }, actor, meta);
+      return (await this.listAllocations(app._id)).find((x) => x.number === input.number)!;
+    }
     const doc: DidAllocationDoc = { _id: input.number, app_id: app._id, tenant_id: input.tenantId ?? null, note: input.note ?? '', allocated_at: this.now(), allocated_by: actor.id };
     try {
       await this.store.transaction(async (tx) => {
@@ -802,6 +818,10 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     if (did?.route_endpoint_id) {
       const ep = await this.endpoints().findOne({ _id: did.route_endpoint_id });
       if (ep?.app_id === app._id) throw new TenancyError(409, 'in_use', 'the number routes to a voice account of this application; change its routing first');
+    }
+    if (this.didOwner) {
+      await this.didOwner.ownerRelease(app._id, number, { reason: 'owner release' }, actor, meta);
+      return;
     }
     await this.store.transaction(async (tx) => {
       await this.allocations().deleteOne({ _id: number, app_id: app._id }, { session: tx });
@@ -871,7 +891,16 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
     if (!caller) return true; // an owner endpoint may call anyone
     if (!(await this.accountUsable(caller))) return false;
     const callee = await this.accountByUsername(calleeUsername);
-    return !!callee && callee.app_id === caller.app_id;
+    if (!callee || callee.app_id !== caller.app_id) return false;
+    // 0.9.0 (D6): a Bizenly application calls across its workstations only when the owner allowed it (app_entitlements).
+    if (callee.tenant_id !== caller.tenant_id) {
+      const app = await this.store.col<ApplicationDoc>('applications').findOne({ _id: caller.app_id }, { projection: { kind: 1 } });
+      if (app?.kind === 'bizenly') {
+        const ent = await this.store.col<{ _id: string; allow_cross_workstation_internal_calls?: boolean }>('app_entitlements').findOne({ _id: caller.app_id });
+        if (ent?.allow_cross_workstation_internal_calls !== true) return false;
+      }
+    }
+    return true;
   }
 
   /** The voice account that owns an extension, within one application (internal destinations of /v1/calls). */
@@ -882,6 +911,97 @@ export class TenancyService implements CallOwnershipResolver, TenancyAppHooks {
 
   async endpointOf(account: VoiceAccountDoc): Promise<EndpointDoc | null> {
     return this.endpoints().findOne({ _id: account.endpoint_id });
+  }
+
+  // ------------------------------------------------------------------------ 0.9.0 workstation lifecycle helpers (Bizenly integration)
+
+  /** Tenant of an application by id, inside `tx` when given (workstation provisioning/lifecycle). */
+  async tenantDocById(appId: string, tenantId: string, tx?: Tx): Promise<TenantDoc | null> {
+    return this.tenants().findOne({ _id: tenantId, app_id: appId }, tx ? { session: tx } : {});
+  }
+
+  /**
+   * Inserts the tenant of a workstation inside the caller's transaction. `app` must already carry the mapping that contains the
+   * workstation (the caller updated it in the same transaction). Returns the existing tenant of that reference when there is one.
+   */
+  async createWorkstationTenantTx(app: ApplicationDoc, input: { externalRef: string; name: string; agencyId: string | null }, tx: Tx): Promise<{ tenant: TenantDoc; created: boolean }> {
+    const existing = await this.tenants().findOne({ app_id: app._id, external_ref: input.externalRef }, { session: tx });
+    if (existing) return { tenant: existing, created: false };
+    const now = this.now();
+    const doc: TenantDoc = { _id: randomUUID(), app_id: app._id, name: input.name.slice(0, 80), external_ref: input.externalRef, agency_id: input.agencyId, workstation_id: input.externalRef, status: 'active', created_at: now, updated_at: now };
+    await this.tenants().insertOne(doc, { session: tx });
+    return { tenant: doc, created: true };
+  }
+
+  /** Sets the tenant status inside the caller's transaction (workstation lifecycle). */
+  async setTenantStatusTx(appId: string, tenantId: string, status: 'active' | 'disabled', tx: Tx): Promise<void> {
+    await this.tenants().updateOne({ _id: tenantId, app_id: appId }, { $set: { status, updated_at: this.now() } }, { session: tx });
+  }
+
+  /**
+   * Workstation suspension: every enabled voice account of the tenant is switched off (endpoint disabled, so SIP registration stops
+   * at the next apply) and marked `disabled_by: 'workstation'`. Accounts that were already disabled are left alone, so
+   * `restoreWorkstationAccounts` reverses exactly this. Returns the ids switched off. Idempotent.
+   */
+  async suspendWorkstationAccounts(app: ApplicationDoc, tenantId: string, actor: Actor, meta: RequestMeta = {}): Promise<string[]> {
+    const rows = await this.accounts().find({ app_id: app._id, tenant_id: tenantId, desired_enabled: true }).toArray();
+    const done: string[] = [];
+    for (const va of rows) {
+      try {
+        await this.sip.setEndpointEnabled(va.endpoint_id, false, actor, meta);
+      } catch (err) {
+        if (!(err instanceof SipError && err.code === 'not_found')) fromSip(err);
+      }
+      const now = this.now();
+      await this.accounts().updateOne({ _id: va._id, app_id: app._id }, { $set: { desired_enabled: false, disabled_by: 'workstation', state: 'pending_apply', changed_at: now, updated_at: now } });
+      await this.log(actor, meta, 'voice_account.disabled', 'voice_account', va._id, { appId: app._id, by: 'workstation' });
+      await this.ticketRevoker?.({ voiceAccountId: va._id }).catch(() => undefined);
+      done.push(va._id);
+    }
+    if (done.length) this.provisioning?.touch();
+    return done;
+  }
+
+  /** Reverses `suspendWorkstationAccounts`: only accounts marked `disabled_by: 'workstation'` are switched on again. */
+  async restoreWorkstationAccounts(app: ApplicationDoc, tenantId: string, actor: Actor, meta: RequestMeta = {}): Promise<string[]> {
+    const rows = await this.accounts().find({ app_id: app._id, tenant_id: tenantId, disabled_by: 'workstation' }).toArray();
+    const done: string[] = [];
+    for (const va of rows) {
+      try {
+        await this.sip.setEndpointEnabled(va.endpoint_id, true, actor, meta);
+      } catch (err) {
+        if (!(err instanceof SipError && err.code === 'not_found')) fromSip(err);
+      }
+      const now = this.now();
+      await this.accounts().updateOne({ _id: va._id, app_id: app._id }, { $set: { desired_enabled: true, disabled_by: null, state: 'pending_apply', changed_at: now, updated_at: now } });
+      await this.log(actor, meta, 'voice_account.enabled', 'voice_account', va._id, { appId: app._id, by: 'workstation' });
+      done.push(va._id);
+    }
+    if (done.length) this.provisioning?.touch();
+    return done;
+  }
+
+  /**
+   * Workstation decommission: accounts are switched off, their devices revoked and their SIP password replaced by one nobody
+   * receives, so the credentials stop working for good. The rows stay (call history references them). Idempotent.
+   */
+  async retireWorkstationAccounts(app: ApplicationDoc, tenantId: string, actor: Actor, meta: RequestMeta = {}): Promise<{ accounts: number; rotated: number }> {
+    await this.suspendWorkstationAccounts(app, tenantId, actor, meta);
+    const rows = await this.accounts().find({ app_id: app._id, tenant_id: tenantId }).toArray();
+    let rotated = 0;
+    for (const va of rows) {
+      await this.devices?.revokeForVoiceAccount(app._id, va._id);
+      try {
+        await this.sip.rotateEndpointFor(va.endpoint_id, actor, meta); // the new password is discarded on purpose
+        rotated++;
+      } catch (err) {
+        if (!(err instanceof SipError && err.code === 'not_found')) fromSip(err);
+      }
+      const now = this.now();
+      await this.accounts().updateOne({ _id: va._id, app_id: app._id }, { $set: { credentials_pending: true, state: 'pending_apply', changed_at: now, updated_at: now } });
+    }
+    if (rows.length) this.provisioning?.touch();
+    return { accounts: rows.length, rotated };
   }
 
   // ------------------------------------------------------------------------ apply hook

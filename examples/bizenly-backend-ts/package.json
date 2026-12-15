@@ -1,0 +1,6 @@
+{
+  "name": "bizenly-backend-example",
+  "private": true,
+  "type": "module",
+  "description": "Example only: copy the parts you need. Uses ../../sdk/typescript."
+}

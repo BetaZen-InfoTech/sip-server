@@ -15,7 +15,7 @@ The 25 documents required by the master instruction, with their honest status. R
 | DNS_SSL_SETUP.md | DNS and certificates | IMPLEMENTED | [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md) |
 | SIP_TRUNK_SETUP.md | SIP trunks | IMPLEMENTED | [SIP_TRUNK_SETUP.md](SIP_TRUNK_SETUP.md) |
 | META_WHATSAPP_SETUP.md | Meta WhatsApp | IMPLEMENTED (live use BLOCKED on an eligible Meta account) | [META_WHATSAPP_SETUP.md](META_WHATSAPP_SETUP.md) |
-| BIZENLY_INTEGRATION.md | Bizenly | IMPLEMENTED (backend contract blocked) | [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) |
+| BIZENLY_INTEGRATION.md | Bizenly (complete integration guide, release 0.9.0) | IMPLEMENTED (no real Bizenly backend: nothing VERIFIED) | [BIZENLY_INTEGRATION.md](BIZENLY_INTEGRATION.md) |
 | WAAPI_INTEGRATION.md | WAapi | IMPLEMENTED (backend contract blocked) | [WAAPI_INTEGRATION.md](WAAPI_INTEGRATION.md) |
 | AI_INTEGRATION.md | IVR, AI, translation | IMPLEMENTED | [AI_INTEGRATION.md](AI_INTEGRATION.md) |
 | MOBILE_CALLING_INTEGRATION.md | Mobile calling | IMPLEMENTED | [MOBILE_CALLING_INTEGRATION.md](MOBILE_CALLING_INTEGRATION.md) |
@@ -30,4 +30,4 @@ The 25 documents required by the master instruction, with their honest status. R
 | IMPLEMENTATION_STATUS.md | Requirement tracker | IMPLEMENTED | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) |
 | CHANGELOG.md | Release history | IMPLEMENTED | [CHANGELOG.md](../CHANGELOG.md) |
 
-Other documents in `docs/`: [TRACEABILITY.md](TRACEABILITY.md), [MONITORING.md](MONITORING.md), the 34 runbooks in [runbooks/](runbooks/README.md) and this list. "IMPLEMENTED" for a document means it is written from the code and checked against it; it does not mean the described live step has been run on a real server or provider (see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)).
+Other documents in `docs/`: [BIZENLY_UPGRADE_PLAN.md](BIZENLY_UPGRADE_PLAN.md) (the 0.9.0 upgrade plan and the integration requirement coverage matrix), [TRACEABILITY.md](TRACEABILITY.md), [MONITORING.md](MONITORING.md), the 34 runbooks in [runbooks/](runbooks/README.md) and this list. "IMPLEMENTED" for a document means it is written from the code and checked against it; it does not mean the described live step has been run on a real server or provider (see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)).

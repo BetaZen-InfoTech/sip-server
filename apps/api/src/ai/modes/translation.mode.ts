@@ -7,7 +7,7 @@ import { AiError } from '../errors';
 import type { SessionStats, StageRun, TranslationRunConfig, WorkerToMain } from '../media/protocol';
 import { effectiveByteOrder } from '../settings.service';
 import type { TranscriptDoc } from '../transcripts.service';
-import { assertAppAllowed, buildRef, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, NullSegmentSink, assertDisclosureApproved, applyCircuit, decideLiveTranscript, type SegmentSinkLike, type ModeDeps } from './mode-common';
+import { admitWorkstationSession, assertAppAllowed, buildRef, metricsOf, makeBudgetWatch, remainingDaily, SegmentSink, NullSegmentSink, assertDisclosureApproved, applyCircuit, decideLiveTranscript, type SegmentSinkLike, type ModeDeps } from './mode-common';
 
 interface TranslationSessionDoc {
   _id: string;
@@ -104,7 +104,7 @@ export class TranslationMode implements ModeHandler<TranslationSpec> {
 
     const run = await this.buildRun(cfg, loaded.doc._id, info.appId, policy);
     if (!d.media.ready()) throw new AiError('media_unavailable', 'the media engine is not available');
-    const res = d.usage.reserve('translation', { globalCap: settings.limits.maxConcurrentTranslations, agentId: loaded.doc._id, agentCap: cfg.limits.maxConcurrent, appId: info.appId, appCap: policy ? policy.maxConcurrent : null });
+    const res = await admitWorkstationSession(d, 'translation', info, d.usage.reserve('translation', { globalCap: settings.limits.maxConcurrentTranslations, agentId: loaded.doc._id, agentCap: cfg.limits.maxConcurrent, appId: info.appId, appCap: policy ? policy.maxConcurrent : null })); // D7: also the workstation's translation session slot
     try {
       await d.usage.reserveDailySession(`agent:${loaded.doc._id}`, cfg.limits.daily?.sessions);
     } catch (e) {
