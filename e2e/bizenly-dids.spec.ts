@@ -113,7 +113,7 @@ let page: Page;
 const problems: string[] = [];
 
 async function startSession(browser: Browser, baseURL: string | undefined) {
-  context = await browser.newContext({ baseURL, ignoreHTTPSErrors: REMOTE, permissions: ['microphone'] });
+  context = await browser.newContext({ baseURL, ignoreHTTPSErrors: REMOTE });
   page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {

@@ -112,8 +112,15 @@ let context: BrowserContext;
 let page: Page;
 const problems: string[] = [];
 
+/** Opens a section from the Bizenly navigation: the side list on wide screens, the "Section" select on phones. */
+async function openSection(key: string) {
+  const link = page.getByTestId(`bizenly-nav-${key}`);
+  if (await link.isVisible()) await link.click();
+  else await page.getByTestId('bizenly-section-select').selectOption(key);
+}
+
 async function startSession(browser: Browser, baseURL: string | undefined) {
-  context = await browser.newContext({ baseURL, ignoreHTTPSErrors: REMOTE, permissions: ['microphone'] });
+  context = await browser.newContext({ baseURL, ignoreHTTPSErrors: REMOTE });
   page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
@@ -186,7 +193,7 @@ test.describe.serial('bizenly integration sections', () => {
       ['package', 'bizenly-package'],
       ['prompt', 'bizenly-prompt'],
     ] as const) {
-      await page.getByTestId(`bizenly-nav-${key}`).click();
+      await openSection(key);
       await expect(page.getByTestId(id)).toBeVisible();
     }
   });

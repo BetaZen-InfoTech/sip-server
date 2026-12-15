@@ -112,8 +112,15 @@ let context: BrowserContext;
 let page: Page;
 const problems: string[] = [];
 
+/** Opens a section from the Bizenly navigation: the side list on wide screens, the "Section" select on phones. */
+async function openSection(key: string) {
+  const link = page.getByTestId(`bizenly-nav-${key}`);
+  if (await link.isVisible()) await link.click();
+  else await page.getByTestId('bizenly-section-select').selectOption(key);
+}
+
 async function startSession(browser: Browser, baseURL: string | undefined) {
-  context = await browser.newContext({ baseURL, ignoreHTTPSErrors: REMOTE, permissions: ['microphone'] });
+  context = await browser.newContext({ baseURL, ignoreHTTPSErrors: REMOTE });
   page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
@@ -178,15 +185,15 @@ test.describe.serial('bizenly resources: agencies, workstations, channels, usage
     await page.goto(bz('agencies'));
     await expect(page.getByTestId('bizenly-agencies')).toBeVisible();
     await expect(page.getByTestId('bizenly-agencies-table').or(page.getByTestId('agencies-empty'))).toBeVisible();
-    await page.getByTestId('bizenly-nav-workstations').click();
+    await openSection('workstations');
     await expect(page.getByTestId('bizenly-workstations')).toBeVisible();
     await expect(page.getByTestId('workstation-provision')).toBeVisible();
-    await page.getByTestId('bizenly-nav-channels').click();
+    await openSection('channels');
     await expect(page.getByTestId('bizenly-channels')).toBeVisible();
     await expect(page.getByTestId('channels-trunk-capacity')).toBeVisible();
-    await page.getByTestId('bizenly-nav-usage').click();
+    await openSection('usage');
     await expect(page.getByTestId('bizenly-usage')).toBeVisible();
-    await page.getByTestId('bizenly-nav-operations').click();
+    await openSection('operations');
     await expect(page.getByTestId('bizenly-operations')).toBeVisible();
     await expect(page.getByTestId('bizenly-operations-table').or(page.getByTestId('operations-empty'))).toBeVisible();
   });
