@@ -1,6 +1,6 @@
 # Deployment, releases and updates
 
-Release tooling and update flow (Phase 12, INS-11 pipeline of the gap round; one-command install from GitHub Releases, INS-14, release 0.9.1). Status: **IMPLEMENTED**; the signing and publishing scripts, the bootstrap, the online install and the installer signature chain are **TESTED** with a throwaway key over `file://` (`release-pipeline.spec.ts`, `online-install.spec.ts`). No real release has been published yet and no real server has run the one-command install: the first GitHub release (0.9.1) is created by the workflow after CI is green. The release signing secret is an **owner input**: until it is set in GitHub, releases are unsigned (section 13). See [TESTING.md](TESTING.md) for the live checks.
+Release tooling and update flow (Phase 12, INS-11 pipeline of the gap round; one-command install from GitHub Releases, INS-14, release 0.9.1). Status: **IMPLEMENTED**; the signing and publishing scripts, the bootstrap, the online install and the installer signature chain are **TESTED** with a throwaway key over `file://` (`release-pipeline.spec.ts`, `online-install.spec.ts`). The first GitHub release, `v0.9.1`, was published by the workflow on 2026-12-16 (unsigned); its download, verification and unpack steps were checked from the development PC, and no real server has run the one-command install. The release signing secret is an **owner input**: until it is set in GitHub, releases are unsigned (section 13). See [TESTING.md](TESTING.md) for the live checks.
 
 ## 1. Build a release
 

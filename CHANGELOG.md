@@ -4,7 +4,7 @@ All notable changes to this project. Dates are UTC.
 
 ## [0.9.1] - 2026-12-16
 
-One-command install and upgrade from GitHub Releases (INS-14, ADR-141) and installer reliability (INS-15). No application change and no database migration (the newest is still `0018_bizenly_integration`). Tested with a fake release and local runs only: **no real server has run the one-command install**, and the first GitHub release (0.9.1) is created by the release workflow only after this commit is green in CI.
+One-command install and upgrade from GitHub Releases (INS-14, ADR-141) and installer reliability (INS-15). No application change and no database migration (the newest is still `0018_bizenly_integration`). Tested with a fake release and local runs only: **no real server has run the one-command install**, and the first GitHub release (0.9.1) is created by the release workflow only after this commit is green in CI. (Added after publication: CI was green on `ed58946` and `v0.9.1` was published on 2026-12-16, unsigned because the signing secret is not set.)
 
 ### Added
 - One-command install and upgrade: `curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash`. Options go after `bash -s --`. The same online mode starts when `install.sh` runs as a file with no `release/` directory next to it. It takes the newest stable GitHub release of `BetaZen-InfoTech/sip-server` (or `--release=X.Y.Z`), verifies it, unpacks it to `/root/betazen-sip-<version>` and runs the installer from that bundle. Running it again upgrades an installed server (data kept); an older release than the installed one is refused.

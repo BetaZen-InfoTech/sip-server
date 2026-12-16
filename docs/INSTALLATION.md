@@ -54,7 +54,7 @@ The full trust model is in [SECURITY.md](SECURITY.md) section 18; how releases a
 - The preflight also checks that `nodejs.org` is reachable (not needed when the pinned Node.js is already installed).
 - The summary reminds you to open the ports in your provider's own firewall (security groups at AWS, GCP, Oracle, Azure) if it has one.
 
-**Not done yet.** No real server has run the one-command install; the tests use a fake release over `file://` and, in CI, a Linux job with a real pipe, root and systemd. The first GitHub release (0.9.1) is created by the workflow only after the commit is green in CI. The swap, dpkg-recovery, hostname and `--detach` paths have not run on a real Ubuntu server. The Update Center in the panel does not read GitHub Releases yet (section 2a).
+**Not done yet.** No real server has run the one-command install; the tests use a fake release over `file://` and, in CI, a Linux job with a real pipe, root and systemd. The first GitHub release, `v0.9.1`, was published on 2026-12-16 and is **unsigned** (the signing secret is not set); against it only the download, verification and unpack steps have run, from the development PC, not an installation. The swap, dpkg-recovery, hostname and `--detach` paths have not run on a real Ubuntu server. The Update Center in the panel does not read GitHub Releases yet (section 2a).
 
 ## 1. Requirements
 
