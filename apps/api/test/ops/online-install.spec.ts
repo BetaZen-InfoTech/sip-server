@@ -313,6 +313,19 @@ d('online install (INS-14)', () => {
     expect(r.code).toBe(7);
   });
 
+  it('reads the whole script from the pipe, so the sender (curl) does not end with a broken pipe', () => {
+    // A real pipe: cat plays curl. Before the script drained its input, cat died of SIGPIPE (141)
+    // because install.sh is larger than a pipe buffer and bash stops reading at "exit".
+    const dest = `${tmp}/dest-pipe`;
+    const r = spawnSync('bash', ['-c', `cat "${INSTALL}" | bash -s -- --key-sha256=${fpr} >/dev/null 2>&1; echo "STATUS=\${PIPESTATUS[*]}"`], {
+      cwd: tmp,
+      encoding: 'utf8',
+      env: { ...process.env, BZ_ONLINE_TEST: '1', BZ_ONLINE_NO_RUN: '1', BZ_ONLINE_BASE: pathToFileURL(signedSite).href, BZ_ONLINE_DIR: dest },
+    });
+    expect(r.stdout.trim()).toBe('STATUS=0 0');
+    expect(existsSync(`${dest}/${NAME}/.bootstrap-verified`)).toBe(true);
+  });
+
   it('a download that stops in the middle of the script runs nothing', () => {
     const src = installSrc.toString();
     const cut = src.indexOf('info "[3/5] Release archive"');

@@ -338,6 +338,10 @@ online_install() {
   local pinned=/etc/betazen-sip/release-signing.pub ver="$ONLINE_RELEASE" work vbase c missing="" rc=0
   local m sig key raw got want_fpr pinned_fpr="" signed=0 chain=0 afile abytes asha want have dest stage tty_in=/dev/null a units=1
   local -a pass=()
+  # Piped from curl, the rest of this script is still in the pipe: read it to the end now, so that
+  # curl finishes cleanly instead of reporting a write error when the installation ends. The
+  # command that called this function is parsed already, so nothing more is needed from the pipe.
+  if [ -z "$BZ_SELF" ] && [ ! -t 0 ]; then cat >/dev/null 2>&1 || true; fi
   if [ "$test" = 1 ]; then
     base="${BZ_ONLINE_BASE:?BZ_ONLINE_BASE is required with BZ_ONLINE_TEST=1}"; base="${base%/}"; proto="https,file"
     pinned="${BZ_ONLINE_PINNED_KEY:-/nonexistent/release-signing.pub}"

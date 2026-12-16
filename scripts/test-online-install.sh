@@ -20,7 +20,10 @@ trap 'systemctl stop betazen-install.service >/dev/null 2>&1 || true; systemctl 
 V=1.2.3; NAME="betazen-sip-$V"; LOG=/var/log/betazen-sip/install.log
 pass=0; failn=0
 check() { # <name> <expected exit> <text that must be in the output> <output> <exit>
-  if [ "$5" -eq "$2" ] && grep -qF -- "$3" <<<"$4"; then pass=$((pass + 1)); echo "ok   $1"; else failn=$((failn + 1)); echo "FAIL $1 (exit $5, wanted $2 and '$3')"; echo "$4" | sed 's/^/     | /'; fi
+  if [ "$5" -eq "$2" ] && grep -qF -- "$3" <<<"$4"; then pass=$((pass + 1)); echo "ok   $1"; return 0; fi
+  failn=$((failn + 1)); echo "FAIL $1 (exit $5, wanted $2 and '$3')"; echo "$4" | sed 's/^/     | /'
+  # In GitHub Actions the failure and the end of the output become an annotation on the run.
+  [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=online install: $1::exit $5, wanted $2 and '$3'%0A$(tail -n 12 <<<"$4" | sed 's/%/%25/g' | tr '\n' '\r' | sed 's/\r/%0A/g')"
 }
 
 # ---- fake release: the bundled "installer" reads how to behave from a control file
@@ -73,6 +76,9 @@ set_ctl() { echo "$1" > "$T/ctl/sleep"; echo "$2" > "$T/ctl/rc"; }
 # 1. piped, foreground
 set_ctl 0 0; rc=0; out="$(run --domain=example.com)" || rc=$?
 check "piped: the verified bundle's installer runs with the remaining options" 0 "FAKE-INSTALLER args=[--domain=example.com]" "$out" "$rc"
+# the sender of the script (curl in real life) must be able to finish writing: no broken pipe
+rc=0; (set -o pipefail; head -c 100000000 "$REPO/install.sh" | env BZ_ONLINE_TEST=1 BZ_ONLINE_NO_RUN=1 BZ_ONLINE_BASE="file://$T/site" BZ_ONLINE_DIR="$T/dest-pipe" bash -s -- --key-sha256="$FPR" >/dev/null 2>&1) || rc=$?
+check "piped: the whole script is read, the sender sees no broken pipe" 0 "" "" "$rc"
 check "piped: the signature was checked" 0 "manifest signed by the release key $FPR" "$out" "$rc"
 
 # 2. piped, foreground, the installer fails

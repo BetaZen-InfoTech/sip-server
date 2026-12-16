@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo bash scripts/test-online-install.sh
+      - run: sudo GITHUB_ACTIONS=true bash scripts/test-online-install.sh
   typecheck:
     runs-on: ubuntu-24.04
     steps:
