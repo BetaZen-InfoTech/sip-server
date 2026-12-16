@@ -24,9 +24,21 @@ jobs:
         run: |
           bash -n install.sh
           bash -n deploy/bz-helper
+      - name: bash -n (scripts)
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
       - name: shellcheck (advisory)
         continue-on-error: true
         run: shellcheck -S warning install.sh deploy/bz-helper
+      - name: Installer flags
+        run: bash scripts/test-installer-flags.sh
+  installer-online:
+    # The one-command install with a real pipe, root and systemd (--detach), against a fake release.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo bash scripts/test-online-install.sh
   typecheck:
     runs-on: ubuntu-24.04
     steps:

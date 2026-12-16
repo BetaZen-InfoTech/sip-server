@@ -4,7 +4,19 @@ Private, self-hosted control plane for Betazen Infotech's SIP infrastructure: on
 Asterisk 22, operator trunks (Jio, Airtel, Vi, BSNL) over WireGuard, official Meta WhatsApp Calling, AI/IVR,
 and a scoped API for Bizenly, WAapi and other calling apps.
 
-> **Status: v0.9.0, early development.** Done so far:
+## Quick start: install on a fresh server
+
+On a fresh, dedicated Ubuntu 24.04 LTS (x86_64) server, as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash
+```
+
+Options go after `bash -s --`, for example `... | sudo bash -s -- --domain=example.com --detach` (`--detach` keeps the installation running if the SSH session drops). The command takes the newest stable GitHub release, checks it (an Ed25519 signature when the release is signed, always the SHA-256 of every file), unpacks it to `/root/betazen-sip-<version>` and runs its installer. Running the same command again upgrades an installed server; data is kept. A first installation takes about 20 to 45 minutes.
+
+Releases are signed only once the repository secret `RELEASE_SIGNING_KEY` is set; until then they are unsigned and trusted over HTTPS only. Piping a script into a root shell trusts the transport: to read it first, download it with `curl -fsSLo install.sh <url>`, read it, then run `sudo bash install.sh`. Details, options and the trust model: [docs/INSTALLATION.md](docs/INSTALLATION.md) and [docs/SECURITY.md](docs/SECURITY.md). Not yet done: no real server has run this command, and the first GitHub release (0.9.1) is created by the release workflow after CI is green.
+
+> **Status: v0.9.1, early development.** Done so far:
 >
 > - The installer sets up the infrastructure, MongoDB (local or remote) and the controller application.
 > - The owner admin panel runs over HTTPS with MFA: enrollment, sign-in, live server overview, Setup
@@ -46,7 +58,8 @@ and a scoped API for Bizenly, WAapi and other calling apps.
 | Document | Purpose |
 |---|---|
 | [BetaZen_SIP_Controller_Master_Blueprint_v2.md](BetaZen_SIP_Controller_Master_Blueprint_v2.md) | Authoritative specification |
-| [docs/INSTALLATION.md](docs/INSTALLATION.md) | Build the release bundle, install, first login |
+| [docs/INSTALLATION.md](docs/INSTALLATION.md) | One-command install, release bundle, first login, upgrades |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Publishing releases, signing key, Update Center, rollback |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Architecture, audit findings, decisions (ADRs) |
 | [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) | Requirement matrix and progress tracker |
 | [docs/SECURITY.md](docs/SECURITY.md) | Authentication, secrets, audit, exposure rules |
@@ -69,6 +82,8 @@ deploy/bz-helper           Root helper the agent may run through sudo (certifica
 apps/admin-web/            React admin panel (static, served by Nginx)
 e2e/                       Playwright browser tests (local harness or real server)
 scripts/build-release.sh   Builds the installable release bundle
+scripts/release-assets.sh  Collects and checks the files of one GitHub release
+.github/workflows/         ci.yml (tests) and release.yml (publishes the GitHub release)
 install.sh                 Server installer (infrastructure + application)
 docs/                      Architecture, security, installation, tracker
 install-asterisk.sh        Legacy prototype, do not use (see ARCHITECTURE.md §1)

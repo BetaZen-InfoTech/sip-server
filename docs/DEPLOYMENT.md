@@ -1,6 +1,6 @@
 # Deployment, releases and updates
 
-Release tooling and update flow (Phase 12, INS-11 pipeline of the gap round). Status: **IMPLEMENTED**; the signing and publishing scripts, the bootstrap and the installer signature chain are **TESTED** with a throwaway key over `file://` (`release-pipeline.spec.ts`); a run against a real HTTPS host and a real signing key has not been done. The release signing key and the release hosting URL are **owner inputs**: until you provide them the Update Center and the one-command install stay BLOCKED (see [TESTING.md](TESTING.md) for the live checks).
+Release tooling and update flow (Phase 12, INS-11 pipeline of the gap round; one-command install from GitHub Releases, INS-14, release 0.9.1). Status: **IMPLEMENTED**; the signing and publishing scripts, the bootstrap, the online install and the installer signature chain are **TESTED** with a throwaway key over `file://` (`release-pipeline.spec.ts`, `online-install.spec.ts`). No real release has been published yet and no real server has run the one-command install: the first GitHub release (0.9.1) is created by the workflow after CI is green. The release signing secret is an **owner input**: until it is set in GitHub, releases are unsigned (section 13). See [TESTING.md](TESTING.md) for the live checks.
 
 ## 1. Build a release
 
@@ -88,7 +88,7 @@ Both need a typed `ROLLBACK` and a fresh verification. Console equivalent for th
 
 - One server. No staged or canary rollout.
 - Upgrades are signed-release only. There is no "update from git".
-- Release hosting and the signing key are yours; this repository ships the tooling and the tests (INS-11 is BLOCKED externally on the key and the HTTPS host). No signing key, public key or address is stored in the repository.
+- Release hosting is GitHub Releases (section 13); the private signing key is yours and is not in the repository (only the public key, `release-signing.pub`, is). The Update Center does not read GitHub Releases yet (section 13).
 
 ## 9. Phase 13: what changes for a deployment
 
@@ -137,3 +137,34 @@ Release 0.9.0 is a single-server upgrade of the same product. It adds one migrat
 - **No change to the supported topology.** Still one server, no Kamailio or RTPengine, no new public port.
 
 Checks after the upgrade: the Update Center health checks pass; `GET /v1/openapi.json` lists the 56 `bz*` operations; the old `/v1/bizenly/*` routes and an old application token still work; a test call still completes; Integrations, Bizenly integration, Overview shows the application; the live checks of [TESTING.md](TESTING.md). Nothing about this upgrade has been run on a real server in this repository's records: do the drill on the dev server first.
+
+## 13. Publishing a release on GitHub (INS-14, ADR-141)
+
+The release process as it is now:
+
+1. **Bump the version** in `package.json` (and keep `INSTALLER_VERSION` in `install.sh`, the SDK versions and the documents in step by hand; the release workflow takes the version from `package.json` only), add the changelog entry, and set the release metadata in `scripts/release.env` if it differs from the last release (`CHANNEL`, `MIN_UPGRADE_FROM`, `IRREVERSIBLE_MIGRATIONS`, `DISRUPTIVE`, `RESTARTS_ASTERISK`, `ROLLBACK_NOTES`). `build-release.sh` reads this file; a variable already set in the environment wins. Keep an `IRREVERSIBLE_MIGRATIONS` entry for as long as `MIN_UPGRADE_FROM` is older than the release that introduced the migration. `CHANNEL=beta` makes the release a GitHub pre-release, which the one-command install does not pick.
+2. **Push to `main`.** The `ci` workflow runs.
+3. **The `release` workflow** (`.github/workflows/release.yml`) starts when `ci` finished green for a push to `main` (it can also be started by hand with `workflow_dispatch`, from `main` only). It reads the version from `package.json`; if a release `v<version>` exists already it does nothing, so only the first green commit of a version is released (the workflow never replaces a release; whether a person with write access can replace its files by hand depends on the repository's "immutable releases" setting, which is worth turning on). It has two jobs, so that the signing key never meets code that came from npm. The job `build` runs `npm ci` and `scripts/build-release.sh` with a read-only token and no secrets, and hands over the archive and the unsigned manifest as an artifact. The job `publish` starts from a fresh checkout and runs no npm: it signs the manifest when the secret exists, collects and checks the files with `scripts/release-assets.sh` (signature against `release-signing.pub` of that commit, every hash), runs the installer of that commit in its verify-only mode against exactly those files (no install is run), and creates the GitHub release with the notes (install line, fingerprint or "not signed" notice, `SHA256SUMS`, changelog).
+4. **Release files:** `release-manifest.json`, `betazen-sip-<version>.tar.gz`, `install.sh`, `SHA256SUMS`, and for a signed release `release-manifest.json.sig` and `release-signing.pub`.
+
+**Signing.** The private key (Ed25519, PEM) was generated on the owner's workstation and is kept outside the repository; it must never be committed. The public key is `release-signing.pub` in the repository root; its fingerprint (SHA-256 of the DER public key) is `572c63a5982eccdab1fd3c8c1d4fe33071c9958c484841dc2cf88f1640ab522a` and is built into `install.sh` as `RELEASE_KEY_SHA256`. To turn signing on, add the secret once. The job `publish` runs in the GitHub environment `release` (created by the first run of the workflow, or by hand): GitHub, Settings, Environments, `release`, Add environment secret, name `RELEASE_SIGNING_KEY`, value the whole PEM text of the private key. In the same place set "Deployment branches and tags" to `main` only, so that a workflow on another branch cannot read the key; a required reviewer can be added there too. (A repository secret of the same name under Settings, Secrets and variables, Actions also works, but every workflow on every branch can read it.) Until it exists, the workflow publishes the release **unsigned**, prints a warning and says so in the job summary and in the release notes. A release that is already published is not changed afterwards; the next version is the first signed one.
+
+**Rotating the key.**
+
+1. Generate a new Ed25519 pair on a workstation (`openssl genpkey -algorithm ED25519 -out new.pem`; `openssl pkey -in new.pem -pubout -out release-signing.pub`).
+2. Replace `release-signing.pub` in the repository and `RELEASE_KEY_SHA256` in `install.sh` with the new fingerprint (`openssl pkey -pubin -in release-signing.pub -outform DER | sha256sum`), and replace the secret `RELEASE_SIGNING_KEY`. Release a new version.
+3. A server that **pinned the old key** accepts only releases signed by the old key (and refuses an unsigned one). On such a server pin the new key on the console first: `sudo bash install.sh --release-key=FILE` with the new public key, then run the one-command line. The panel can never change the pinned key.
+4. A new server pins whatever key signed the release it installs from, after checking its fingerprint against `RELEASE_KEY_SHA256` in the downloaded `install.sh` (or `--key-sha256`).
+
+**Lowest accepted newest release.** `ONLINE_MIN_RELEASE` in `install.sh` is the oldest version the one-command line accepts as "the newest release" (somebody who can replace release files could otherwise hand out an old, validly signed release to new servers). Raise it in the same commit as a release that fixes a security problem. `--release=X.Y.Z` still installs an older version on purpose.
+
+**Self-hosted mirror.** To serve releases from your own HTTPS host instead of GitHub (and for the Update Center feed), keep using `scripts/sign-release.sh`, `scripts/publish-release.sh` and `scripts/bootstrap.sh` as in sections 2 to 3 and [INSTALLATION.md](INSTALLATION.md) section 2a.
+
+**Known gap.** The Update Center reads `<base>/<channel>/release-manifest.json` and does not follow redirects, so it cannot read GitHub Releases yet. Servers on GitHub releases upgrade by running the one-command line again; the Update Center works with a mirror made by `publish-release.sh`.
+
+## 14. Upgrading an existing installation to 0.9.1
+
+- **How.** Run the one-command line ([INSTALLATION.md](INSTALLATION.md) section 0) on the server, or copy the 0.9.1 tarball and run `install.sh` from it (section 3), or use the Update Center with a mirror. The one-command line refuses to go to an older release than the one installed.
+- **What changes.** The installer and the release tooling. There is **no new database migration** (the newest is `0018_bizenly_integration`), so the rollback rules of section 12 do not change. The installer runs the same path as every upgrade: one-time stages skipped by their markers, then the always-stages, among them `s110_app_release` (new immutable release, atomic switch, services restart as in any upgrade). Data, secrets, certificates and the pinned release key stay. Nothing was added to the public ports or the firewall.
+- **If 0.9.1 is unsigned and the server pins a key,** the one-command line refuses it (section 13); a server that pins no key accepts it with a warning.
+- **Not run yet.** This upgrade has not been run on a real server; try it on the development server first and keep a fresh backup ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).

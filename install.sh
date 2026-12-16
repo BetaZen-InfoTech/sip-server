@@ -9,6 +9,28 @@
 #          over HTTPS on the server IP with a self-signed certificate until a
 #          domain is configured).
 #
+# One-command install or upgrade (online mode, INS-14): on a fresh Ubuntu 24.04 server, as root,
+#
+#   curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash
+#
+#   Options go after "bash -s --":  ... | sudo bash -s -- --domain=example.com --detach
+#   The same happens when this file is run without a release/ directory next to it
+#   (curl -fsSLo install.sh <url>; sudo bash install.sh). Online mode downloads the newest
+#   published release from GitHub Releases, checks it (when the release is signed: the Ed25519
+#   signature of the manifest against the release key; always: size and SHA-256 of the archive,
+#   the installer and the bundle list, against that manifest),
+#   unpacks it to /root/betazen-sip-<version> and runs the installer from that bundle with the
+#   same options. Running it again later upgrades an existing installation; data is kept.
+#   --release=X.Y.Z      install that published version instead of the newest one
+#   --key-sha256=HEX     accept only a release signed by the key with this fingerprint
+#                        (the SHA-256 printed on the release page; implies --require-signature)
+#   --require-signature  refuse a release that has no signature (default: an unsigned release
+#                        is accepted on a server that pins no release key, after a warning;
+#                        its integrity is then checked by SHA-256 only)
+#   --detach             run the installation as the systemd unit betazen-install and follow
+#                        its log, so a dropped SSH session does not stop it. Run the same
+#                        command again to follow a run that is still going.
+#
 # Usage  : sudo bash install.sh [options]
 #   (no flag)   run or resume the installation (completed stages are skipped)
 #   --check     preflight checks only, change nothing
@@ -75,7 +97,7 @@
 set -Eeuo pipefail
 umask 027
 
-INSTALLER_VERSION="0.9.0"
+INSTALLER_VERSION="0.9.1"
 
 # MongoDB 8.0 from the official repository. The signing key is pinned by fingerprint
 # (fetched from pgp.mongodb.com and www.mongodb.org, identical, 2026-12-09).
@@ -91,9 +113,22 @@ NODE_VERSION="24.23.0"
 NODE_SHA256="2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"
 NODE_URL="https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
 
-# Release bundle shipped next to this script (scripts/build-release.sh).
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Release bundle shipped next to this script (scripts/build-release.sh). Piped from curl this
+# script has no file of its own: BZ_SELF is empty and online mode (below) fetches a bundle.
+BZ_SELF="${BASH_SOURCE[0]:-}"
+if [ -n "$BZ_SELF" ] && [ -f "$BZ_SELF" ]; then SCRIPT_DIR="$(cd "$(dirname "$BZ_SELF")" && pwd)"; else BZ_SELF=""; SCRIPT_DIR="/nonexistent"; fi
 BUNDLE_DIR="$SCRIPT_DIR/release"
+
+# Online mode (INS-14, ADR-141): where published releases live, and the SHA-256 of the DER form of
+# the Ed25519 public key that signs them (release-signing.pub in the repository root).
+RELEASE_REPO="BetaZen-InfoTech/sip-server"
+RELEASE_KEY_SHA256="572c63a5982eccdab1fd3c8c1d4fe33071c9958c484841dc2cf88f1640ab522a"
+# The newest release is never accepted when it is older than this (somebody who can replace the
+# files of the newest release could otherwise hand out an old, validly signed one). Raise it with
+# a release that fixes a security problem. --release=X.Y.Z still installs an older one on purpose.
+ONLINE_MIN_RELEASE="0.9.1"
+ONLINE_WORK=""
+ONLINE_STAGE=""
 
 # Pinned Asterisk 22 LTS release. SHA-256 from downloads.asterisk.org (2026-12-09).
 ASTERISK_VERSION="22.12.0"
@@ -144,6 +179,11 @@ CONFIG_FILE=""
 CONFIG_SEEN=0
 RELEASE_KEY_CFG=""
 EFFECTIVE_ARGS=()
+ONLINE=0
+ONLINE_RELEASE=""
+ONLINE_KEY_FPR=""
+ONLINE_REQUIRE_SIG=0
+ONLINE_DETACH=0
 
 # ---------------------------------------------------------------------- output
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_bld=$'\e[1m'; c_off=$'\e[0m'
@@ -156,7 +196,15 @@ fail() { echo "$(ts) ${c_red}[FAIL]${c_off} $*"; }
 die()  { fail "$*"; exit 1; }
 
 usage() {
-  awk 'NR>2 && /^#####/ {exit} NR>2 {sub(/^# ?/, ""); print}' "$0"
+  if [ -n "$BZ_SELF" ]; then awk 'NR>2 && /^#####/ {exit} NR>2 {sub(/^# ?/, ""); print}' "$BZ_SELF"; return 0; fi
+  # Piped from curl: there is no file to read the header from.
+  cat <<'USAGE'
+BetaZen SIP Controller - online installer
+  curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash
+  ... | sudo bash -s -- [--release=X.Y.Z] [--key-sha256=HEX] [--require-signature] [--detach] [installer options]
+Installer options (--check, --dry-run, --domain=, --mongodb=, --repair, --uninstall, ...): download
+the file and run 'bash install.sh --help', or read docs/INSTALLATION.md in the repository.
+USAGE
 }
 
 # --config=FILE (INS-08): an unattended-install file. Root-owned, mode 0600 (or 0400), not a symlink.
@@ -234,6 +282,12 @@ for arg in "${EFFECTIVE_ARGS[@]}"; do
     --confirm-purge=*) PURGE_CONFIRM="${arg#--confirm-purge=}" ;;
     --repair) REPAIR=1 ;;
     --allow-call-drop) ALLOW_CALL_DROP=1 ;;
+    --release=*) ONLINE_RELEASE="${arg#--release=}"; ONLINE_RELEASE="${ONLINE_RELEASE#v}"
+      [[ "$ONLINE_RELEASE" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "--release must look like 1.2.3"; exit 64; } ;;
+    --key-sha256=*) ONLINE_KEY_FPR="$(printf '%s' "${arg#--key-sha256=}" | tr 'A-F' 'a-f')"; ONLINE_REQUIRE_SIG=1
+      [[ "$ONLINE_KEY_FPR" =~ ^[0-9a-f]{64}$ ]] || { echo "--key-sha256 must be 64 hexadecimal characters (SHA-256 of the DER public key)"; exit 64; } ;;
+    --require-signature) ONLINE_REQUIRE_SIG=1 ;;
+    --detach) ONLINE_DETACH=1 ;;
     *) echo "unknown option: $arg"; usage; exit 64 ;;
   esac
 done
@@ -243,10 +297,252 @@ if [ "$REPAIR" = 1 ]; then
   [ "$UPGRADE" != 1 ] || { echo "--repair and --upgrade cannot be combined"; exit 64; }
   case "$MODE" in install|check|dry-run) ;; *) echo "--repair cannot be combined with --rollback, --uninstall or --release-key"; exit 64 ;; esac
 fi
+# Online mode: always when this script has no file (curl ... | sudo bash); with a file, only when
+# no release/ directory sits next to it and the run needs one (install, --check, --dry-run).
+# Never for --upgrade from a file: the Update Center runs that from a staged bundle, and a bundle
+# that went missing there must stay an error.
+if [ -z "$BZ_SELF" ]; then ONLINE=1
+elif [ ! -d "$BUNDLE_DIR" ] && [ "$UPGRADE" != 1 ]; then case "$MODE" in install|check|dry-run) ONLINE=1 ;; esac; fi
+if [ "$ONLINE" != 1 ] && { [ -n "$ONLINE_RELEASE" ] || [ -n "$ONLINE_KEY_FPR" ] || [ "$ONLINE_REQUIRE_SIG" = 1 ] || [ "$ONLINE_DETACH" = 1 ]; }; then
+  echo "--release, --key-sha256, --require-signature and --detach belong to the online install (this installer has its release bundle next to it)"; exit 64
+fi
 if [ "${BZ_INSTALL_TEST_PARSE:-}" = 1 ]; then
-  echo "PARSED mode=$MODE repair=$REPAIR upgrade=$UPGRADE db=$DB_MODE_FLAG uri_file=$DB_URI_FILE domain=$DOMAIN_FLAG acme=$ACME_EMAIL_FLAG release_key=${RELEASE_KEY_FLAG:-$RELEASE_KEY_CFG}"
+  echo "PARSED mode=$MODE repair=$REPAIR upgrade=$UPGRADE db=$DB_MODE_FLAG uri_file=$DB_URI_FILE domain=$DOMAIN_FLAG acme=$ACME_EMAIL_FLAG release_key=${RELEASE_KEY_FLAG:-$RELEASE_KEY_CFG} online=$ONLINE release=$ONLINE_RELEASE key_sha256=$ONLINE_KEY_FPR require_sig=$ONLINE_REQUIRE_SIG detach=$ONLINE_DETACH"
   exit 0
 fi
+
+# ---------------------------------------------------------------------- online mode (INS-14, ADR-141)
+# Fetches a published release from GitHub Releases, verifies it, unpacks it and runs the installer
+# from that bundle with the options given here. Nothing from the download is executed before it is
+# verified. The trust chain:
+#   signed release  : release-signing.pub must have the expected fingerprint (--key-sha256, else the
+#                     key this server already pins, else RELEASE_KEY_SHA256 above); the manifest
+#                     signature is checked with it; archive size and SHA-256, install.sh and
+#                     release/MANIFEST are checked against the manifest; the key is pinned on a
+#                     first install and the bundled installer checks the chain once more.
+#   unsigned release: the same size and SHA-256 checks against the manifest, which then is only as
+#                     trustworthy as GitHub over HTTPS. Refused with --require-signature,
+#                     --key-sha256, or when this server pins a release key.
+# BZ_ONLINE_TEST=1 (tests only) reads the release from BZ_ONLINE_BASE (file:// allowed), does not
+# need root, takes the pinned key from BZ_ONLINE_PINNED_KEY and the installed release from
+# BZ_ONLINE_PREFIX (instead of /opt/betazen-sip), and unpacks under BZ_ONLINE_DIR; every check still runs and the bundled
+# installer is still started (BZ_ONLINE_NO_RUN=1 stops before that; BZ_ONLINE_TEST_DETACH=1, as
+# root on a systemd host, lets --detach start the unit). Key pinning is skipped in test mode.
+online_cleanup() {
+  [ -z "$ONLINE_WORK" ] || rm -rf -- "$ONLINE_WORK"
+  [ -z "$ONLINE_STAGE" ] || rm -rf -- "$ONLINE_STAGE"
+  ONLINE_WORK=""; ONLINE_STAGE=""
+}
+online_install() {
+  local test="${BZ_ONLINE_TEST:-}" base="https://github.com/$RELEASE_REPO/releases" proto="https"
+  local pinned=/etc/betazen-sip/release-signing.pub ver="$ONLINE_RELEASE" work vbase c missing="" rc=0
+  local m sig key raw got want_fpr pinned_fpr="" signed=0 chain=0 afile abytes asha want have dest stage tty_in=/dev/null a units=1
+  local -a pass=()
+  if [ "$test" = 1 ]; then
+    base="${BZ_ONLINE_BASE:?BZ_ONLINE_BASE is required with BZ_ONLINE_TEST=1}"; base="${base%/}"; proto="https,file"
+    pinned="${BZ_ONLINE_PINNED_KEY:-/nonexistent/release-signing.pub}"
+  else
+    [ "$(id -u)" -eq 0 ] || die "run as root: curl -fsSL https://raw.githubusercontent.com/$RELEASE_REPO/main/install.sh | sudo bash"
+  fi
+  for c in curl openssl tar sha256sum base64 sed gzip; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
+  if [ -n "$missing" ] && [ "$test" != 1 ] && command -v apt-get >/dev/null 2>&1; then
+    info "Installing what the download needs:$missing"
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq curl openssl ca-certificates tar gzip coreutils sed </dev/null >/dev/null \
+      || die "could not install:$missing (run 'apt-get update' and try again)"
+    missing=""
+    for c in curl openssl tar sha256sum base64 sed gzip; do command -v "$c" >/dev/null 2>&1 || missing="$missing $c"; done
+  fi
+  [ -z "$missing" ] || die "missing command(s):$missing"
+  [ "$test" != 1 ] || [ "${BZ_ONLINE_TEST_DETACH:-}" = 1 ] || units=0
+  if [ "$units" = 1 ]; then
+    if systemctl is-active --quiet betazen-install.service 2>/dev/null; then
+      info "an installation is already running (systemd unit betazen-install): following its log"
+      online_follow -n 25; return $?
+    fi
+    # Not while another installer run holds the lock: its bundle directory may be the one replaced below.
+    if command -v flock >/dev/null 2>&1; then
+      exec 8>"$LOCK_FILE"; flock -n 8 || die "another BetaZen installer run is in progress (lock $LOCK_FILE): wait for it to finish"; exec 8>&-
+      # One online run at a time, held until this command ends (the bundled installer inherits it):
+      # a second run must not replace the bundle directory the first one is installing from.
+      exec 7>/run/betazen-sip-online.lock; flock -n 7 || die "another one-command install is running on this server: wait for it to finish"
+    fi
+  fi
+
+  work="$(mktemp -d)"; ONLINE_WORK="$work"
+  trap online_cleanup EXIT
+  # <url> <file> <max bytes> [optional]: with "optional" a file that does not exist returns 1.
+  ol_fetch() {
+    local code erc=0
+    code="$(curl --proto "=$proto" --proto-redir "=$proto" --silent --show-error --fail --location --max-redirs 5 \
+      --retry 3 --retry-delay 2 --max-filesize "$3" --connect-timeout 20 --max-time 3600 -o "$2" -w '%{http_code}' "$1" </dev/null 2>"$work/curl.err")" || erc=$?
+    [ "$erc" -ne 0 ] || return 0
+    rm -f -- "$2"
+    if [ "${4:-}" = optional ] && { [ "$code" = 404 ] || { [ "$test" = 1 ] && [ "$erc" -eq 37 ]; }; }; then return 1; fi
+    die "download failed: $1 ($(head -c 300 "$work/curl.err" | tr '\n' ' '))"
+  }
+  ol_sha() { sha256sum "$1" | cut -d' ' -f1; }
+  ol_fpr() { openssl pkey -pubin -in "$1" -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1; }
+  ol_field() { sed -n "s/^  \"$1\": \"\\([0-9a-f]\\{64\\}\\)\",\\{0,1\\}\$/\\1/p" "$m" | head -1; }
+
+  echo "${c_bld}BetaZen SIP Controller - online installer $INSTALLER_VERSION${c_off}"
+  if [ -z "$ver" ]; then
+    info "[1/5] Looking up the newest release of $RELEASE_REPO"
+    ol_fetch "$base/latest/download/release-manifest.json" "$work/latest.json" 262144 optional \
+      || die "no published release found for $RELEASE_REPO (a new version appears a while after its commit, when the checks have passed)"
+    ver="$(sed -n 's/^  "version": "\([0-9.]*\)",\{0,1\}$/\1/p' "$work/latest.json" | head -1)"
+    [[ "$ver" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || die "the newest release has no valid version in its manifest"
+    [ "$(printf '%s\n%s\n' "$ONLINE_MIN_RELEASE" "$ver" | sort -V | tail -1)" = "$ver" ] \
+      || die "the newest published release is $ver, older than $ONLINE_MIN_RELEASE which this installer expects: nothing was installed (--release=$ver installs it on purpose)"
+  else
+    info "[1/5] Release $ver requested"
+  fi
+  vbase="$base/download/v$ver"
+  m="$work/release-manifest.json"; sig="$m.sig"; key="$work/release-signing.pub"
+  ol_fetch "$vbase/release-manifest.json" "$m" 262144
+  grep -q '^  "product": "betazen-sip-controller",\{0,1\}$' "$m" || die "the manifest of release $ver is for another product"
+  got="$(sed -n 's/^  "version": "\([0-9.]*\)",\{0,1\}$/\1/p' "$m" | head -1)"
+  [ "$got" = "$ver" ] || die "the manifest published as v$ver is for version '$got'"
+  # An installed release is never replaced by an older one here (the database may be ahead of it).
+  # A server without an installation has no such file: sed must not be asked to read it (pipefail).
+  have=""; want="$PREFIX"; [ "$test" != 1 ] || want="${BZ_ONLINE_PREFIX:-/nonexistent}"
+  if [ -f "$want/current/MANIFEST" ]; then have="$(sed -n 's/^version //p' "$want/current/MANIFEST" 2>/dev/null | head -1 || true)"; fi
+  if [[ "$have" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$have" != "$ver" ] \
+    && [ "$(printf '%s\n%s\n' "$have" "$ver" | sort -V | tail -1)" = "$have" ]; then
+    case "$MODE" in install|check|dry-run) die "this server runs $have, which is newer than release $ver: nothing was changed (to go back use 'sudo bash /root/betazen-sip-$have/install.sh --rollback')" ;; esac
+  fi
+  ok "release $ver${have:+ (installed: $have)}"
+
+  info "[2/5] Signature"
+  # RELEASE_KEY in a --config file names the key the owner trusts: the same as giving its fingerprint.
+  if [ -n "$RELEASE_KEY_CFG" ]; then
+    got="$(ol_fpr "$RELEASE_KEY_CFG")"
+    [ -z "$ONLINE_KEY_FPR" ] || [ "$ONLINE_KEY_FPR" = "$got" ] || die "--key-sha256 and RELEASE_KEY in the --config file name different keys"
+    ONLINE_KEY_FPR="$got"; ONLINE_REQUIRE_SIG=1
+  fi
+  if [ -s "$pinned" ]; then
+    pinned_fpr="$(ol_fpr "$pinned")"
+    [ -z "$ONLINE_KEY_FPR" ] || [ "$ONLINE_KEY_FPR" = "$pinned_fpr" ] || die "this server pins the release key $pinned_fpr, not the one given with --key-sha256 (or RELEASE_KEY): nothing was changed"
+  fi
+  want_fpr="${ONLINE_KEY_FPR:-${pinned_fpr:-$RELEASE_KEY_SHA256}}"
+  if ol_fetch "$vbase/release-manifest.json.sig" "$sig" 1024 optional; then
+    ol_fetch "$vbase/release-signing.pub" "$key" 4096
+    openssl pkey -pubin -in "$key" -noout -text 2>/dev/null | grep -q ED25519 || die "the published key is not an Ed25519 public key"
+    got="$(ol_fpr "$key")"
+    [ "$got" = "$want_fpr" ] || die "release $ver is signed with the key $got, but the expected key is $want_fpr: nothing was installed"
+    raw="$work/sig.bin"
+    tr -d ' \r\n' < "$sig" | base64 -d > "$raw" 2>/dev/null || die "the signature is not base64"
+    [ "$(stat -c %s "$raw")" -eq 64 ] || die "the signature is not 64 bytes"
+    openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$m" -sigfile "$raw" >/dev/null 2>&1 \
+      || die "the manifest signature of release $ver is NOT valid: nothing was installed"
+    signed=1
+    ok "manifest signed by the release key $got"
+  else
+    [ -z "$pinned_fpr" ] || die "release $ver is not signed, and this server accepts only releases signed by $pinned_fpr: nothing was changed"
+    [ "$ONLINE_REQUIRE_SIG" != 1 ] || die "release $ver is not signed (--require-signature / --key-sha256): nothing was installed"
+    warn "release $ver is NOT signed: its files are checked by SHA-256 only, so this install trusts GitHub over HTTPS (use --require-signature to refuse)"
+  fi
+
+  info "[3/5] Release archive"
+  afile="$(sed -n 's/^    "file": "\(betazen-sip-[0-9.]*\.tar\.gz\)",\{0,1\}$/\1/p' "$m" | head -1)"
+  abytes="$(sed -n 's/^    "bytes": \([0-9]\{1,10\}\),\{0,1\}$/\1/p' "$m" | head -1)"
+  asha="$(sed -n 's/^    "sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$m" | head -1)"
+  [ "$afile" = "betazen-sip-$ver.tar.gz" ] || die "the manifest names an unexpected archive"
+  [ -n "$abytes" ] && [ "$abytes" -ge 1 ] && [ "$abytes" -le 1073741824 ] || die "the manifest has an invalid archive size"
+  [ -n "$asha" ] || die "the manifest has no archive SHA-256"
+  ol_fetch "$vbase/$afile" "$work/$afile" "$abytes"
+  [ "$(stat -c %s "$work/$afile")" -eq "$abytes" ] || die "the archive size does not match the manifest"
+  [ "$(ol_sha "$work/$afile")" = "$asha" ] || die "the archive SHA-256 does not match the manifest: nothing was installed"
+  tar --force-local -tzf "$work/$afile" > "$work/list.txt" || die "the archive cannot be read"
+  if grep -qv "^betazen-sip-$ver/" "$work/list.txt" || grep -q '\.\.' "$work/list.txt"; then die "the archive has paths outside betazen-sip-$ver/"; fi
+  tar --force-local -tvzf "$work/$afile" > "$work/listv.txt" || die "the archive cannot be read"
+  # Read the file, not a pipe: grep -q stops at the first hit and pipefail would turn the hit into a miss.
+  if grep -qv '^[-d]' "$work/listv.txt"; then die "the archive contains links or special files: refused"; fi
+  ok "size and SHA-256 match the manifest ($abytes bytes)"
+
+  info "[4/5] Unpack"
+  dest="/root/betazen-sip-$ver"
+  [ "$test" != 1 ] || dest="${BZ_ONLINE_DIR:?BZ_ONLINE_DIR is required with BZ_ONLINE_TEST=1}/betazen-sip-$ver"
+  [ ! -L "$dest" ] || die "$dest is a symbolic link: refused"
+  if [ -e "$dest" ]; then
+    [ -f "$dest/.bootstrap-verified" ] || die "$dest exists and was not created by this installer: move it away first"
+  fi
+  # Unpacked and checked in a directory of its own, moved into place only when everything matched:
+  # a failed check leaves nothing behind.
+  mkdir -p "$(dirname "$dest")"
+  stage="$(mktemp -d "$dest.new.XXXXXX")"; ONLINE_STAGE="$stage"
+  tar --force-local -xzf "$work/$afile" --strip-components=1 --no-same-owner --no-same-permissions -C "$stage"
+  [ -f "$stage/install.sh" ] && [ -f "$stage/release/MANIFEST" ] || die "the archive has no install.sh and release/MANIFEST"
+  want="$(ol_field installerSha256)"
+  [ -n "$want" ] && [ "$(ol_sha "$stage/install.sh")" = "$want" ] || die "install.sh does not match the manifest"
+  want="$(ol_field bundleManifestSha256)"
+  [ -n "$want" ] && [ "$(ol_sha "$stage/release/MANIFEST")" = "$want" ] || die "release/MANIFEST does not match the manifest"
+  chmod 0755 "$stage/install.sh"
+  # The signed manifest goes next to the bundled installer, which checks the chain again against
+  # the pinned key. Only when a key is pinned or is about to be: --check on a new server pins nothing.
+  if [ "$signed" = 1 ]; then
+    cp "$key" "$stage/release-signing.pub"
+    if [ -n "$pinned_fpr" ] || [ "$MODE" = install ]; then chain=1; fi
+    [ "$chain" != 1 ] || { cp "$m" "$stage/release-manifest.json"; cp "$sig" "$stage/release-manifest.json.sig"; }
+  fi
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$stage/.bootstrap-verified"
+  rm -rf -- "$dest"; mv -T -- "$stage" "$dest"; ONLINE_STAGE=""
+  ok "$dest"
+  online_cleanup; trap - EXIT
+
+  if [ "$test" = 1 ] && [ "${BZ_ONLINE_NO_RUN:-}" = 1 ]; then echo "ONLINE-VERIFIED $dest signed=$signed"; return 0; fi
+  info "[5/5] Run the installer from the bundle"
+  for a in "$@"; do
+    case "$a" in --release=*|--key-sha256=*|--require-signature|--detach) ;; *) pass+=("$a") ;; esac
+  done
+  # A signed release pins its key on a first install, so later upgrades (Update Center, this
+  # command) accept only that key. An existing pin was checked above and is left as it is.
+  if [ "$signed" = 1 ] && [ -z "$pinned_fpr" ] && [ "$MODE" = install ] && [ "$test" != 1 ]; then
+    bash "$dest/install.sh" --release-key="$dest/release-signing.pub" </dev/null
+  fi
+  if [ "$ONLINE_DETACH" = 1 ] && [ "$MODE" = install ] && [ "$units" = 1 ]; then
+    command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ] || die "--detach needs systemd; run the command without it"
+    systemctl reset-failed betazen-install.service >/dev/null 2>&1 || true
+    # Follow from where the log ends now, so the first lines of this run are not missed.
+    a=0; [ ! -f "$LOG" ] || a="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
+    systemd-run --unit=betazen-install --quiet --description="BetaZen SIP Controller installer $ver" \
+      bash "$dest/install.sh" "${pass[@]}" </dev/null || die "could not start the unit betazen-install"
+    info "installation started as the systemd unit betazen-install: closing this session does not stop it"
+    online_follow -c "+$((a + 1))"; return $?
+  fi
+  # Piped from curl, standard input is the script itself: prompts read the terminal instead.
+  if (exec 0</dev/tty) 2>/dev/null; then tty_in=/dev/tty; fi
+  [ "$MODE" != install ] || info "if this session drops, run the same command again: finished stages are skipped (or use --detach)"
+  bash "$dest/install.sh" "${pass[@]}" < "$tty_in" || rc=$?
+  return "$rc"
+}
+
+# Follows the installer log while the unit betazen-install runs; the unit's result is the status.
+online_follow() { # <tail options that say where to start: -n LINES or -c +BYTE>
+  local tp=""
+  info "log: $LOG  (Ctrl+C stops watching, not the installation)"
+  install -d -m 0750 "$LOGDIR"
+  tail "$@" -F "$LOG" 2>/dev/null & tp=$!
+  # shellcheck disable=SC2064
+  trap "kill $tp 2>/dev/null || true" EXIT
+  # shellcheck disable=SC2064
+  trap "kill $tp 2>/dev/null || true; exit 130" INT TERM
+  while systemctl is-active --quiet betazen-install.service 2>/dev/null; do sleep 3; done
+  sleep 1; kill "$tp" 2>/dev/null || true; trap - EXIT INT TERM
+  if systemctl is-failed --quiet betazen-install.service 2>/dev/null; then
+    systemctl reset-failed betazen-install.service >/dev/null 2>&1 || true
+    fail "the installation did not finish: see $LOG, then run the same command again"; return 1
+  fi
+  grep -q '^BETAZEN-INSTALL-END status=ok' <(tail -n 5 "$LOG" 2>/dev/null) && return 0
+  warn "the installer unit ended; check the end of $LOG for the result"; return 0
+}
+
+# Called plainly, not in a condition: "set -e" stays in force inside the function, and a failure
+# there ends the script with that status.
+if [ "$ONLINE" = 1 ]; then
+  online_install "$@"
+  exit 0
+fi
+
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo bash install.sh)"
 
 # Machine-readable outcome for the Update Center (--upgrade only): the last line on failure.
@@ -298,13 +594,95 @@ on_error() {
   local line="$1"
   # stderr: the trap also fires inside $(...), where stdout is the value being captured.
   fail "stage '$CURRENT_STAGE' failed at line $line. Nothing after this stage was changed." >&2
+  # The Asterisk build writes only to its own log: show its end, the cause is not on the screen.
+  if [ "$CURRENT_STAGE" = s60_asterisk_build ] && [ -s "$BUILD_LOG" ]; then
+    { echo "---- last 40 lines of $BUILD_LOG"; tail -n 40 "$BUILD_LOG" 2>/dev/null || true; echo "----"; } >&2
+  fi
   fail "Fix the cause shown above, then run the installer again: completed stages are skipped." >&2
+  [ "$MODE" != install ] || echo "  Logs: $LOG (this run), $BUILD_LOG (Asterisk build), $JOURNAL (stages)" >&2
   [ "$MODE" = install ] && echo "$(ts) FAILED stage=$CURRENT_STAGE line=$line version=$INSTALLER_VERSION" >> "$JOURNAL"
   return 0
 }
 trap 'on_error $LINENO' ERR
 
 journal() { echo "$(ts) $*" >> "$JOURNAL"; }
+fmt_dur() { if [ "$1" -lt 60 ]; then printf '%ds' "$1"; else printf '%dm%02ds' "$(($1 / 60))" "$(($1 % 60))"; fi; }
+# Every apt-get call waits up to 10 minutes for the package lock: on a server that has just booted,
+# unattended-upgrades and apt-daily hold it for the first minutes. "update" takes another lock that
+# apt does not wait for, and mirrors fail now and then: it is tried again for about three minutes.
+apt-get() {
+  local a i is_update=0
+  for a in "$@"; do [ "$a" != update ] || is_update=1; done
+  if [ "$is_update" != 1 ]; then command apt-get -o DPkg::Lock::Timeout=600 "$@"; return $?; fi
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if command apt-get -o DPkg::Lock::Timeout=600 "$@"; then return 0; fi
+    [ "$i" -lt 10 ] || break
+    warn "the package index could not be updated (busy, or the mirror did not answer): trying again in 20 s ($i/10)"
+    sleep 20
+  done
+  return 1
+}
+# Runs a long command with its output in $BUILD_LOG and says once a minute that it is still going.
+run_build_step() { # <what it is doing> command...
+  local label="$1" pid t0=$SECONDS last=$SECONDS rc=0; shift
+  "$@" >>"$BUILD_LOG" 2>&1 & pid=$!
+  # A background job ignores Ctrl+C: without this the build would go on after the installer stopped
+  # and collide with the next run in the same source directory.
+  # shellcheck disable=SC2064
+  trap "kill $pid 2>/dev/null || true; exit 130" INT TERM
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 5
+    if [ $((SECONDS - last)) -ge 60 ] && kill -0 "$pid" 2>/dev/null; then last=$SECONDS; info "  still $label ($(fmt_dur $((SECONDS - t0))) so far)"; fi
+  done
+  wait "$pid" || rc=$?
+  trap - INT TERM
+  return "$rc"
+}
+# Cloud images often have a hostname that /etc/hosts does not know: every sudo call then warns
+# "unable to resolve host" and can wait for a DNS timeout. Adds the usual 127.0.1.1 line.
+fix_hostname_resolution() {
+  local h; h="$(hostname 2>/dev/null || true)"
+  [ -n "$h" ] && [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+  if getent hosts "$h" >/dev/null 2>&1; then return 0; fi
+  [ -z "$(tail -c1 /etc/hosts 2>/dev/null)" ] || echo >> /etc/hosts   # the file may lack a final newline
+  printf '127.0.1.1 %s\n' "$h" >> /etc/hosts
+  journal "HOSTS added 127.0.1.1 $h"
+  info "added '127.0.1.1 $h' to /etc/hosts (the hostname did not resolve)"
+}
+# A server with little memory and no swap can lose the Asterisk compile to the kernel's
+# out-of-memory killer. Creates /swapfile (2 GB) when there is no swap at all, less than 6 GB RAM
+# and enough disk; any failure only prints a warning. Never touches an existing swap or /swapfile.
+ensure_build_swap() {
+  local ram_mb free_gb
+  ram_mb="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+  [ "$ram_mb" -lt 6000 ] || return 0
+  [ -z "$(swapon --show --noheadings 2>/dev/null)" ] || return 0
+  [ ! -e /swapfile ] || { warn "no swap is active and /swapfile exists already: left as it is"; return 0; }
+  free_gb="$(df -BG --output=avail / | tail -1 | tr -dc 0-9)"
+  [ "${free_gb:-0}" -ge 16 ] || { warn "no swap and only ${free_gb:-?} GB free: swap file not created, the build uses fewer jobs"; return 0; }
+  info "No swap and ${ram_mb} MB RAM: creating a 2 GB swap file (/swapfile) for the build"
+  if { fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none; } \
+    && chmod 0600 /swapfile && mkswap /swapfile >/dev/null 2>&1 && swapon /swapfile 2>/dev/null; then
+    if ! grep -qE '^/swapfile[[:space:]]' /etc/fstab 2>/dev/null; then
+      [ -z "$(tail -c1 /etc/fstab 2>/dev/null)" ] || echo >> /etc/fstab   # the file may lack a final newline
+      echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    fi
+    journal "SWAP created /swapfile 2G"
+    ok "swap file active"
+  else
+    swapoff /swapfile 2>/dev/null || true; rm -f /swapfile
+    warn "the swap file could not be activated on this server: continuing without it"
+  fi
+}
+# Parallel jobs for the build: one per 1.5 GB of RAM plus swap, at most one per CPU, at least one.
+build_jobs() {
+  local mem_mb cpus jobs
+  mem_mb="$(awk '/MemTotal|SwapTotal/ {t += $2} END {print int(t/1024)}' /proc/meminfo)"
+  cpus="$(nproc)"; jobs=$((mem_mb / 1500))
+  [ "$jobs" -ge 1 ] || jobs=1
+  [ "$jobs" -le "$cpus" ] || jobs="$cpus"
+  echo "$jobs"
+}
 stage_done() { [ -f "$STAGES_DIR/$1.done" ]; }
 mark_done() { install -d -m 0750 "$STAGES_DIR"; echo "$(ts) installer=$INSTALLER_VERSION" > "$STAGES_DIR/$1.done"; journal "DONE stage=$1"; }
 
@@ -415,6 +793,33 @@ resolve_db_mode() {
 }
 
 # ---------------------------------------------------------------------- preflight (INS-01)
+# First interactive install without --domain: offer to set the base domain now. Enter skips it; the
+# panel (Domains & SSL) or a later run with --domain=<domain> can set it at any time. Unattended
+# runs (no terminal, --config, --detach) are not asked.
+ask_domain() {
+  local d e try
+  [ "$MODE" = install ] && [ "$REPAIR" != 1 ] && [ "$UPGRADE" != 1 ] && [ "$CONFIG_SEEN" = 0 ] && [ -t 0 ] && [ -z "$DOMAIN_FLAG" ] || return 0
+  [ -z "$(env_get "$DOMAIN_ENV" BETAZEN_DOMAIN)" ] || return 0
+  echo
+  echo "${c_bld}Domain (optional)${c_off}: with a base domain such as example.com the panel is served at"
+  echo "  sip-admin.example.com with a Let's Encrypt certificate, as soon as that name points at this"
+  echo "  server. Without one the panel uses the server IP and a self-signed certificate for now."
+  for try in 1 2 3; do
+    read -r -p "  Base domain [Enter = set it later]: " d || d=""
+    d="$(printf '%s' "$d" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"; d="${d%.}"
+    [ -n "$d" ] || return 0
+    if [[ "$d" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]; then DOMAIN_FLAG="$d"; break; fi
+    echo "  That is not a DNS name such as example.com."
+  done
+  [ -n "$DOMAIN_FLAG" ] || return 0
+  [ -z "$ACME_EMAIL_FLAG" ] || return 0
+  read -r -p "  Email for Let's Encrypt notices [Enter = the owner's email]: " e || e=""
+  e="$(printf '%s' "$e" | tr -d '[:space:]')"
+  if [ -n "$e" ]; then
+    if [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]]; then ACME_EMAIL_FLAG="$e"; else echo "  Not a valid address: the owner's email is used."; fi
+  fi
+}
+
 PREFLIGHT_FAILS=0
 pf_fail() { fail "$*"; PREFLIGHT_FAILS=$((PREFLIGHT_FAILS + 1)); }
 
@@ -481,6 +886,11 @@ preflight() {
   if [ "$previously_installed" = yes ] && [ "$REPAIR" != 1 ] && stage_done s60_asterisk_build; then info "Asterisk build already done: downloads.asterisk.org not needed"
   elif curl -fsSI -m 15 "$ASTERISK_URL" >/dev/null; then ok "Internet: downloads.asterisk.org reachable"; else pf_fail "cannot reach downloads.asterisk.org over HTTPS"; fi
 
+  if [ -x "$PREFIX/runtime/node-v$NODE_VERSION-linux-x64/bin/node" ]; then info "Node.js $NODE_VERSION already installed: nodejs.org not needed"
+  elif curl -fsSI -m 15 "$NODE_URL" >/dev/null; then ok "Internet: nodejs.org reachable"
+  elif ! getent hosts nodejs.org >/dev/null 2>&1; then pf_fail "nodejs.org does not resolve: DNS on this server is not working (check /etc/resolv.conf)"
+  else pf_fail "cannot reach nodejs.org over HTTPS (outbound port 443 blocked?)"; fi
+
   [ -d /usr/local/cpanel ] && pf_fail "cPanel detected: not supported on a cPanel server (blueprint 8)"
 
   if command -v docker >/dev/null 2>&1 && [ -n "$(docker ps -q 2>/dev/null)" ]; then
@@ -531,6 +941,7 @@ preflight() {
   if [ "$previously_installed" = yes ]; then info "Previous BetaZen installation state found: resuming"; fi
 
   resolve_db_mode
+  [ "$previously_installed" = yes ] || ask_domain
   if [ "$DB_MODE" = local ]; then
     # MongoDB 5.0+ on x86_64 needs AVX.
     if grep -qw avx /proc/cpuinfo; then ok "Database: local MongoDB $MONGODB_SERIES (CPU supports AVX)"; else pf_fail "this CPU lacks AVX, which MongoDB $MONGODB_SERIES requires: use --mongodb=remote"; fi
@@ -568,6 +979,19 @@ ALWAYS_STAGES=(s110_app_release s115_agent s116_asterisk_generated s117_call_run
 
 s10_packages() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
+  # Packages left half-configured (an interrupted upgrade, or unattended-upgrades working right
+  # now on a server that has just booted). dpkg does not wait for the package lock: try for 5 minutes.
+  if [ -n "$(dpkg --audit 2>/dev/null)" ]; then
+    info "Finishing a package configuration that was interrupted earlier"
+    local dp_try dp_ok=0
+    for dp_try in $(seq 1 20); do
+      if dpkg --configure -a --force-confold; then dp_ok=1; break; fi
+      [ -n "$(dpkg --audit 2>/dev/null)" ] || { dp_ok=1; break; }
+      warn "dpkg is busy or could not finish: trying again in 15 s ($dp_try/20)"; sleep 15
+    done
+    [ "$dp_ok" = 1 ] || die "dpkg could not finish configuring packages: run 'dpkg --configure -a' and read its message, then run the installer again"
+    apt-get -y -q -f install || die "apt could not repair the package state: run 'apt-get -f install', then run the installer again"
+  fi
   info "Updating package index and applying security updates"
   apt-get update -q
   if [ "$REPAIR" = 1 ]; then info "Repair: security updates are not applied (missing packages are still installed)"
@@ -663,7 +1087,7 @@ s40_mongodb_local() {
   # ---- official repository, signing key pinned by fingerprint
   if [ ! -s "$MONGODB_KEYRING" ]; then
     local asc; asc="$(mktemp)"
-    curl -fsSL --proto '=https' -o "$asc" "$MONGODB_KEY_URL"
+    curl -fsSL --proto '=https' --retry 5 --retry-delay 3 --retry-connrefused -o "$asc" "$MONGODB_KEY_URL"
     local fpr
     fpr="$(gpg --batch --show-keys --with-colons "$asc" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
     [ "$fpr" = "$MONGODB_KEY_FPR" ] || { rm -f "$asc"; die "MongoDB signing key fingerprint mismatch (got ${fpr:-none}): refusing to add the repository"; }
@@ -800,10 +1224,12 @@ s60_asterisk_build() {
     info "Asterisk $ASTERISK_VERSION already built: skipping"; return 0
   fi
   install -d -m 0755 "$SRC_DIR"
+  ensure_build_swap
+  local jobs; jobs="$(build_jobs)"
   local tarball="$SRC_DIR/asterisk-$ASTERISK_VERSION.tar.gz"
   if [ ! -f "$tarball" ] || ! echo "$ASTERISK_SHA256  $tarball" | sha256sum -c --quiet - 2>/dev/null; then
     info "Downloading Asterisk $ASTERISK_VERSION"
-    curl -fsSL --proto '=https' -o "$tarball.part" "$ASTERISK_URL"
+    curl -fsSL --proto '=https' --retry 5 --retry-delay 3 --retry-connrefused -o "$tarball.part" "$ASTERISK_URL"
     mv -f "$tarball.part" "$tarball"
   fi
   echo "$ASTERISK_SHA256  $tarball" | sha256sum -c --quiet - || { rm -f "$tarball"; die "Asterisk tarball checksum mismatch: refusing to build"; }
@@ -813,16 +1239,16 @@ s60_asterisk_build() {
   cd "$SRC_DIR/asterisk-$ASTERISK_VERSION"
   info "Configuring Asterisk (bundled pjproject). Full output: $BUILD_LOG"
   : > "$BUILD_LOG"; chmod 0600 "$BUILD_LOG"
-  ./configure --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var \
-    --with-pjproject-bundled >>"$BUILD_LOG" 2>&1
+  run_build_step "configuring Asterisk" ./configure --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedir=/var \
+    --with-pjproject-bundled
   make menuselect.makeopts >>"$BUILD_LOG" 2>&1
   menuselect/menuselect \
     --disable BUILD_NATIVE \
     --enable CORE-SOUNDS-EN-ULAW --enable CORE-SOUNDS-EN-ALAW \
     menuselect.makeopts >>"$BUILD_LOG" 2>&1
-  info "Compiling Asterisk with $(nproc) jobs (this takes several minutes)"
-  make -j"$(nproc)" >>"$BUILD_LOG" 2>&1
-  make install >>"$BUILD_LOG" 2>&1
+  info "Compiling Asterisk with $jobs job(s): this is the long step, usually 10 to 30 minutes. Watch it from a second terminal: tail -f $BUILD_LOG"
+  run_build_step "compiling Asterisk" make -j"$jobs"
+  run_build_step "installing Asterisk" make install
   make install-logrotate >>"$BUILD_LOG" 2>&1 || true
   ldconfig
   cd /
@@ -1178,7 +1604,7 @@ s100_node_runtime() {
     local tarball="$SRC_DIR/node-v$NODE_VERSION-linux-x64.tar.xz"
     if [ ! -f "$tarball" ] || ! echo "$NODE_SHA256  $tarball" | sha256sum -c --quiet - 2>/dev/null; then
       info "Downloading Node.js $NODE_VERSION"
-      curl -fsSL --proto '=https' -o "$tarball.part" "$NODE_URL"
+      curl -fsSL --proto '=https' --retry 5 --retry-delay 3 --retry-connrefused -o "$tarball.part" "$NODE_URL"
       mv -f "$tarball.part" "$tarball"
     fi
     echo "$NODE_SHA256  $tarball" | sha256sum -c --quiet - || { rm -f "$tarball"; die "Node.js tarball checksum mismatch: refusing to install"; }
@@ -2369,7 +2795,7 @@ s140_domain_tls() {
 ensure_mongodb_repo() {
   [ -s "$MONGODB_KEYRING" ] && [ -f "/etc/apt/sources.list.d/mongodb-org-$MONGODB_SERIES.list" ] && return 0
   local asc fpr; asc="$(mktemp)"
-  curl -fsSL --proto '=https' -o "$asc" "$MONGODB_KEY_URL" || { rm -f "$asc"; return 1; }
+  curl -fsSL --proto '=https' --retry 3 --retry-delay 3 --retry-connrefused -o "$asc" "$MONGODB_KEY_URL" || { rm -f "$asc"; return 1; }
   fpr="$(gpg --batch --show-keys --with-colons "$asc" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
   [ "$fpr" = "$MONGODB_KEY_FPR" ] || { rm -f "$asc"; warn "MongoDB signing key fingerprint mismatch (got ${fpr:-none}): the repository was not added"; return 1; }
   gpg --batch --yes --dearmor -o "$MONGODB_KEYRING" "$asc"; rm -f "$asc"; chmod 0644 "$MONGODB_KEYRING"
@@ -2746,6 +3172,7 @@ health() {
   printf '  %-22s %s\n' "WireGuard server key" "$(cat /etc/wireguard/betazen-server.pub 2>/dev/null || echo none)"
   printf '  %-22s %s\n' "Secrets" "$ETC/{master.key,api.env,runtime.env,mongodb-*.env} (not displayed)"
   printf '  %-22s %s\n' "Logs" "$LOG, $BUILD_LOG"
+  printf '  %-22s %s\n' "Provider firewall" "if your provider has its own (AWS, GCP, Oracle, Azure security groups): open there what 'ufw status' lists"
   echo
   case "$owner_line" in
     ""|"not enrolled"*) echo "  First login: run 'betazen-sip enroll-token' on this console and open the admin panel." ;;
@@ -2955,22 +3382,32 @@ if [ "$REPAIR" = 1 ] && [ "$ALLOW_CALL_DROP" != 1 ] && command -v asterisk >/dev
 fi
 [ "$REPAIR" != 1 ] || info "Repair: every stage runs again (services are restarted); existing secrets, data and the Asterisk build (when the pinned version is installed) are kept"
 journal "START installer=$INSTALLER_VERSION mode=$MODE${REPAIR:+ repair=$REPAIR}"
+fix_hostname_resolution
+stage_total=$(( ${#STAGES[@]} + ${#ALWAYS_STAGES[@]} )); stage_n=0; run_t0=$SECONDS
+if [ "$PREVIOUSLY_INSTALLED" != yes ]; then
+  info "First installation: about 20 to 45 minutes, most of it the Asterisk build. Full log: $LOG"
+fi
 # On an upgrade s10/s40 are skipped, so the first apt calls (s117, s118) must not trigger needrestart's service restarts either.
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
 for s in "${STAGES[@]}"; do
-  if [ "$REPAIR" != 1 ] && stage_done "$s"; then info "stage $s already done: skipping"; continue; fi
-  CURRENT_STAGE="$s"
-  info "${c_bld}=== stage $s ===${c_off}"
+  stage_n=$((stage_n + 1))
+  if [ "$REPAIR" != 1 ] && stage_done "$s"; then info "stage $s already done: skipping [$stage_n/$stage_total]"; continue; fi
+  CURRENT_STAGE="$s"; stage_t0=$SECONDS
+  info "${c_bld}=== stage $s === [$stage_n/$stage_total]${c_off}"
   journal "BEGIN stage=$s"
   "$s"
   mark_done "$s"
+  info "stage $s finished in $(fmt_dur $((SECONDS - stage_t0)))"
 done
 for s in "${ALWAYS_STAGES[@]}"; do
-  CURRENT_STAGE="$s"
-  info "${c_bld}=== stage $s ===${c_off}"
+  stage_n=$((stage_n + 1))
+  CURRENT_STAGE="$s"; stage_t0=$SECONDS
+  info "${c_bld}=== stage $s === [$stage_n/$stage_total]${c_off}"
   journal "BEGIN stage=$s"
   "$s"
   journal "DONE stage=$s"
+  [ $((SECONDS - stage_t0)) -lt 10 ] || info "stage $s finished in $(fmt_dur $((SECONDS - stage_t0)))"
 done
+info "all stages finished in $(fmt_dur $((SECONDS - run_t0)))"
 health
 journal "END installer=$INSTALLER_VERSION"

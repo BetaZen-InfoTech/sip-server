@@ -2,6 +2,32 @@
 
 All notable changes to this project. Dates are UTC.
 
+## [0.9.1] - 2026-12-16
+
+One-command install and upgrade from GitHub Releases (INS-14, ADR-141) and installer reliability (INS-15). No application change and no database migration (the newest is still `0018_bizenly_integration`). Tested with a fake release and local runs only: **no real server has run the one-command install**, and the first GitHub release (0.9.1) is created by the release workflow only after this commit is green in CI.
+
+### Added
+- One-command install and upgrade: `curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash`. Options go after `bash -s --`. The same online mode starts when `install.sh` runs as a file with no `release/` directory next to it. It takes the newest stable GitHub release of `BetaZen-InfoTech/sip-server` (or `--release=X.Y.Z`), verifies it, unpacks it to `/root/betazen-sip-<version>` and runs the installer from that bundle. Running it again upgrades an installed server (data kept); an older release than the installed one is refused.
+- Online options `--release=`, `--key-sha256=`, `--require-signature` and `--detach` (the systemd unit `betazen-install`, log followed; a second run of the command attaches to a run in progress).
+- Release workflow `.github/workflows/release.yml`: after `ci` is green on `main`, publishes the release for the version in `package.json` if it has none yet. Files: `release-manifest.json`, `betazen-sip-<version>.tar.gz`, `install.sh`, `SHA256SUMS` and, for a signed release, `release-manifest.json.sig` and `release-signing.pub`. `scripts/release-assets.sh` collects and checks them; `scripts/release.env` holds the release metadata that `build-release.sh` reads.
+- Release signing key: the public key is `release-signing.pub` (fingerprint `572c63a5982eccdab1fd3c8c1d4fe33071c9958c484841dc2cf88f1640ab522a`, built into `install.sh`). The workflow signs when the repository secret `RELEASE_SIGNING_KEY` is set; **it is not set yet, so releases are unsigned until the owner adds it**.
+- Installer reliability: every `apt-get` call waits up to 10 minutes for the package lock and `apt-get update` is retried for about three minutes; an interrupted dpkg configuration is finished at the start of the package stage; downloads of Asterisk, Node.js and the MongoDB key are retried; with under 6 GB RAM and no swap a 2 GB `/swapfile` is created before the Asterisk build (an existing swap or `/swapfile` is never replaced, uninstall does not remove it) and the build jobs are capped by memory; the build prints a "still compiling" line every minute and shows the last 40 lines of its log on failure; the hostname is added to `/etc/hosts` when it does not resolve; a stage counter and the time per stage; the preflight checks that `nodejs.org` is reachable; the summary reminds about a provider firewall.
+- Hardening from the review of this release: the release workflow signs in a job of its own that runs no npm (environment `release`), and a manual start is accepted from `main` only; the newest release is refused when it is older than `ONLINE_MIN_RELEASE`; `RELEASE_KEY` in a `--config` file counts as the expected key; the bundle is unpacked and checked in a staging directory and moved into place only when everything matched; one online run at a time; Ctrl+C during the Asterisk build stops the build too.
+- On a first interactive installation without `--domain` the installer asks for the base domain (Enter skips). It is not asked in unattended, `--check`, `--dry-run`, `--upgrade`, `--repair` or `--detach` runs.
+- Tests: `apps/api/test/ops/online-install.spec.ts` (14), `apps/api/test/system/installer-helpers.spec.ts` (11) and `scripts/test-online-install.sh` (Linux, root, systemd; the CI job `installer-online`, result not recorded yet).
+- Documentation: ADR-141, tracker rows INS-14 and INS-15, [docs/INSTALLATION.md](docs/INSTALLATION.md) section 0 and 17, [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) sections 13 and 14, [docs/SECURITY.md](docs/SECURITY.md) section 18, troubleshooting entries.
+
+### Changed
+- The `INSTALLER_DOMAIN` placeholder is gone from the documents: release hosting is GitHub Releases. `scripts/bootstrap.sh` and `scripts/publish-release.sh` stay as the documented way to serve releases from your own HTTPS host and for the Update Center feed.
+- `install.sh` can run from a pipe (it has no file of its own); `--help` then prints a short usage text.
+- CI runs `bash -n` on every script in `scripts/`, runs `scripts/test-installer-flags.sh` as a step, and has the new job `installer-online`.
+
+### Known gaps
+- Trust: a signed release is verified with Ed25519 against the release key and the key is pinned on a first install. An unsigned release is accepted on a server that pins no key, with a warning, and is then checked by SHA-256 only, so the install trusts GitHub over HTTPS (`--require-signature` refuses it). Piping a script into a root shell trusts the transport; download, read and then run it if that matters ([docs/SECURITY.md](docs/SECURITY.md) section 18).
+- The Update Center in the panel reads its own feed layout (`<base>/<channel>/release-manifest.json`, no redirects) and does not read GitHub Releases yet. Upgrade by running the one-command line again, or use a mirror made with `publish-release.sh`.
+- Not run on a real Ubuntu server: the one-command install, the swap file, dpkg recovery, hostname fix, apt lock wait and `--detach` paths. INS-11 and INS-13 stay as they were.
+- Key rotation: servers that pinned the old key need `sudo bash install.sh --release-key=FILE` on the console ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) section 13).
+
 ## [0.9.0] - 2026-12-15
 
 Bizenly deep integration. Built and tested against stubs; **not verified live**: no real Bizenly backend, Meta account, operator trunk or phone was used. Migration `0018_bizenly_integration` (additive, idempotent, **irreversible**: the way back is the pre-upgrade backup, so the release is built with `IRREVERSIBLE_MIGRATIONS=0018_bizenly_integration`). Existing routes, scopes, error codes, token formats and webhook field names are unchanged; the nginx public API snippet gains a `/docs/bizenly` location. See [docs/BIZENLY_UPGRADE_PLAN.md](docs/BIZENLY_UPGRADE_PLAN.md) and [docs/BIZENLY_INTEGRATION.md](docs/BIZENLY_INTEGRATION.md).

@@ -58,6 +58,10 @@ export function OpsGuide({ id }: { id: OpsGuideId }) {
             <li>The controller takes a pre-upgrade backup, drains calls, applies the release, checks health and, if the check fails, switches back by itself.</li>
           </Steps>
           <Note>Rolling back the code alone is allowed only when the newer release applied no database migration that the old code does not know. Otherwise the rollback restores the pre-upgrade backup, and data created after the upgrade is lost.</Note>
+          <H>Upgrade from the server console with one command</H>
+          <p className="text-sm text-slate-700">Releases are also published on GitHub. The command below, run as root on the server, downloads the newest release, checks it (signature when the release is signed, size and SHA-256 always) and runs its installer. Data is kept, and an older release than the installed one is refused. A server with a pinned release key refuses a release that is not signed.</p>
+          <CodeBlock title="VPS SSH (root): install or upgrade" code={'curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash'} />
+          <Note>The Update Center on this page does not read GitHub Releases yet: it needs a release address in its own layout (DEPLOYMENT.md, section 13). Add <code>-s -- --detach</code> after <code>bash</code> to keep the upgrade running when the SSH session drops.</Note>
         </>
       );
     case 'recovery':

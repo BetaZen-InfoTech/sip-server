@@ -5,6 +5,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Release metadata (channel, upgrade floor, irreversible migrations): scripts/release.env supplies
+# what the environment does not set.
+if [ -f scripts/release.env ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      CHANNEL|MIN_UPGRADE_FROM|IRREVERSIBLE_MIGRATIONS|DISRUPTIVE|RESTARTS_ASTERISK|ROLLBACK_NOTES) [ -n "${!k+x}" ] || export "$k=$v" ;;
+    esac
+  done < <(grep -E '^[A-Z_]+=' scripts/release.env | tr -d '\r')
+fi
+
 VERSION="$(node -p "require('./package.json').version")"
 COMMIT="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 DIRTY="$(git status --porcelain 2>/dev/null | head -1)"

@@ -1,14 +1,60 @@
 # Installation
 
-> **Installer** (`INSTALLER_VERSION` 0.9.0 in the file).
+> **Installer** (`INSTALLER_VERSION` 0.9.0 in the file; release 0.9.1 adds the one-command install, INS-14, and the reliability changes, INS-15).
 > It installs the infrastructure layer plus the controller application: Node.js runtime, MongoDB (local) or a connection to your
 > MongoDB (remote), owner admin API, public `/v1` API, the privileged agent and the admin panel, served over HTTPS on the server IP
 > (and on `sip-admin.<your-domain>` once you activate a certificate, see [DNS_SSL_SETUP.md](DNS_SSL_SETUP.md)).
->
-> **The one-command online install is implemented but not published.** `scripts/bootstrap.sh`, `scripts/publish-release.sh` and the
-> installer's signature chain (section 2a) are tested with a throwaway key over `file://`. A real `https://INSTALLER_DOMAIN/...` needs
-> **your** release signing key and **your** HTTPS host; neither exists in this repository, so INS-11 stays BLOCKED until you publish a
-> release. Until then, copy the release bundle to the server yourself and check its SHA-256 (section 3).
+
+## 0. One-command install and upgrade (release 0.9.1, INS-14, ADR-141)
+
+On a fresh Ubuntu 24.04 server, as root (or with `sudo`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash
+```
+
+Options go after `bash -s --`, for example `... | sudo bash -s -- --domain=example.com --detach`. The same online mode starts when you run `install.sh` as a file and there is no `release/` directory next to it (a normal install, `--check`, `--dry-run`, also with `--repair`). Run as a file, `--upgrade`, `--rollback`, `--uninstall`, `--release-key` and `--help` never download anything; piped from `curl`, every option except `--help` and `--version` first fetches the newest release and runs its installer.
+
+What it does, in order:
+
+1. Takes the newest **stable** release of `BetaZen-InfoTech/sip-server` from GitHub Releases (or `--release=X.Y.Z`; a beta release is a GitHub pre-release and is not taken).
+2. Checks it before anything from it runs: the Ed25519 signature of `release-manifest.json` against the release key (if the release is signed), then size and SHA-256 of the archive, of `install.sh` and of `release/MANIFEST` against the manifest. The archive is refused if it has paths outside `betazen-sip-<version>/`, `..`, links or special files.
+3. Unpacks it to `/root/betazen-sip-<version>` and runs the installer from that bundle with the options you gave (the options of the online mode itself are not passed on).
+4. The bundle is unpacked and checked in a directory of its own and moved into place only when everything matched: a failed check leaves nothing behind. One such run at a time (a second one stops with `another one-command install is running`, or follows the log of a running `--detach` installation).
+5. Running the same command again later **upgrades** the installation; data is kept. A release older than the installed one is refused (`this server runs N, which is newer ...`); use `--rollback` to go back.
+
+The command needs `curl`, `openssl`, `tar`, `gzip`, `sha256sum`, `base64` and `sed`; if one is missing and `apt-get` exists, they are installed first.
+
+| Online option | Meaning |
+|---|---|
+| `--release=X.Y.Z` | install that published version instead of the newest one |
+| `--key-sha256=HEX` | accept only a release signed by the key with this fingerprint (SHA-256 of the DER public key, printed on the release page); implies `--require-signature` |
+| `--require-signature` | refuse a release that has no signature |
+| `--detach` | run the installation as the systemd unit `betazen-install` and follow its log; a dropped SSH session does not stop it. Run the same command again to attach to a run that is still going |
+
+**What you are trusting.** A signed release is verified against the release key whose fingerprint is `572c63a5982eccdab1fd3c8c1d4fe33071c9958c484841dc2cf88f1640ab522a` (built into `install.sh`; public key in `release-signing.pub` in the repository root). The key is pinned on a first install, and from then on that server accepts only releases signed by it. **Until the repository secret `RELEASE_SIGNING_KEY` is set, releases are published unsigned**: an unsigned release is accepted on a server that pins no key, after a warning, and is checked by SHA-256 only, which means the install trusts GitHub over HTTPS. Use `--require-signature` to refuse that; a `--config` file with `RELEASE_KEY=` counts like `--key-sha256` with that key's fingerprint. The newest release is refused when it is older than the version this `install.sh` expects (`ONLINE_MIN_RELEASE`). Also, piping a script from the network into a root shell trusts the transport and whoever controls that address. To read the script first:
+
+```bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh
+less install.sh
+sudo bash install.sh
+```
+
+The full trust model is in [SECURITY.md](SECURITY.md) section 18; how releases are published is in [DEPLOYMENT.md](DEPLOYMENT.md) section 13.
+
+**What happens during the run**
+
+- The installer shows a stage counter and the time of each stage. A first installation takes about 20 to 45 minutes, most of it the Asterisk build.
+- On a first **interactive** installation without `--domain` it asks once for the base domain (Enter skips it; the panel or a later `--domain=` run can set it). It never asks in unattended runs, `--check`, `--dry-run`, `--upgrade`, `--repair` or `--detach`.
+- Every `apt-get` call waits up to 10 minutes for the package lock (a new server runs `unattended-upgrades` at first); `apt-get update` is retried for about three minutes. A package configuration that an earlier run left unfinished (`dpkg --audit`) is finished at the start of the package stage.
+- Downloads of Asterisk, Node.js and the MongoDB key are retried.
+- With **less than 6 GB RAM and no swap**, a 2 GB `/swapfile` is created before the Asterisk build (needs 16 GB free disk; an existing swap or `/swapfile` is never replaced; uninstall does not remove it). The number of build jobs is limited by memory (one per 1.5 GB of RAM plus swap, at most one per CPU).
+- The build prints a "still compiling" line every minute. If it fails, the last 40 lines of `/var/log/betazen-sip/asterisk-build.log` are shown. You can watch it from a second terminal: `tail -f /var/log/betazen-sip/asterisk-build.log`.
+- If the hostname does not resolve, `127.0.1.1 <hostname>` is added to `/etc/hosts`.
+- The preflight also checks that `nodejs.org` is reachable (not needed when the pinned Node.js is already installed).
+- The summary reminds you to open the ports in your provider's own firewall (security groups at AWS, GCP, Oracle, Azure) if it has one.
+
+**Not done yet.** No real server has run the one-command install; the tests use a fake release over `file://` and, in CI, a Linux job with a real pipe, root and systemd. The first GitHub release (0.9.1) is created by the workflow only after the commit is green in CI. The swap, dpkg-recovery, hostname and `--detach` paths have not run on a real Ubuntu server. The Update Center in the panel does not read GitHub Releases yet (section 2a).
 
 ## 1. Requirements
 
@@ -36,41 +82,47 @@ and `release/MANIFEST`, which lists the SHA-256 of every file. Preflight refuses
 match the manifest. Production dependencies are installed on the server from the lockfile with
 `npm ci --omit=dev --ignore-scripts`.
 
-## 2a. One-command install from a published release (INS-11, ADR-94)
+## 2a. How releases are hosted (INS-11, ADR-94; INS-14, ADR-141)
 
-The `https://INSTALLER_DOMAIN/...` address is a **placeholder**: you host the files yourself, on any static HTTPS host.
+Two ways to serve a release exist. The first is the one in section 0.
 
-On your workstation, once per release (the private key never leaves your machine; see [DEPLOYMENT.md](DEPLOYMENT.md)):
+**GitHub Releases (the default one-command install).** The workflow `.github/workflows/release.yml` publishes a release after the `ci` workflow is green for a push to `main` whose version in `package.json` has no release yet. Release files: `release-manifest.json`, `betazen-sip-<version>.tar.gz`, `install.sh`, `SHA256SUMS` and, for a signed release, `release-manifest.json.sig` and `release-signing.pub`. `install.sh` (online mode) reads `https://github.com/BetaZen-InfoTech/sip-server/releases/latest/download/release-manifest.json` to find the newest stable version, then `.../releases/download/v<version>/<file>`. Nothing from the download runs before it is verified. How to publish, sign and rotate the key: [DEPLOYMENT.md](DEPLOYMENT.md) section 13.
+
+**Your own HTTPS host (mirror).** `scripts/bootstrap.sh` and `scripts/publish-release.sh` stay as the way to serve releases from a static HTTPS host you control, and that layout is what the Update Center feed reads (below). On your workstation, once per release (the private key never leaves your machine; see [DEPLOYMENT.md](DEPLOYMENT.md)):
 
 ```bash
 bash scripts/build-release.sh
 bash scripts/sign-release.sh dist-release/betazen-sip-<v>/release-manifest.json /secure/release-ed25519.pem
 bash scripts/publish-release.sh --dist dist-release --version <v> --pubkey release-signing.pub --out site/
-# upload site/ unchanged to https://INSTALLER_DOMAIN/PATH ; the command prints the bootstrap SHA-256 and the key fingerprint
+# upload site/ unchanged to https://YOUR-HOST/PATH ; the command prints the bootstrap SHA-256 and the key fingerprint
 ```
 
 On the new Ubuntu 24.04 server (root), the two values you check by hand are the bootstrap SHA-256 and the key fingerprint, both printed by `publish-release.sh` and kept by you outside the host:
 
 ```bash
-curl -fsSLo bootstrap.sh https://INSTALLER_DOMAIN/PATH/bootstrap.sh
+curl -fsSLo bootstrap.sh https://YOUR-HOST/PATH/bootstrap.sh
 echo 'BOOTSTRAP_SHA256  bootstrap.sh' | sha256sum -c -
-sudo bash bootstrap.sh --base https://INSTALLER_DOMAIN/PATH --version <v> --key-sha256 KEY_FINGERPRINT
+sudo bash bootstrap.sh --base https://YOUR-HOST/PATH --version <v> --key-sha256 KEY_FINGERPRINT
 ```
 
 `bootstrap.sh` downloads the public key and refuses it unless its SHA-256 equals the fingerprint you typed, verifies the Ed25519 signature of `<v>/release-manifest.json`, checks the tarball size and SHA-256 against that signed manifest, refuses archives with paths outside `betazen-sip-<v>/` or with links, extracts to `/root/betazen-sip-<v>`, pins the key, and runs `install.sh`. `install.sh` checks the chain again (manifest signature, `installerSha256`, `bundleManifestSha256`, then every file in `release/MANIFEST`). Options after `--` go to `install.sh`: `... --key-sha256 FPR -- --mongodb=remote --mongodb-uri-file=/root/mongo.uri`. A server that already pins a different key refuses the bootstrap. If the run stops, run `sudo bash /root/betazen-sip-<v>/install.sh` again (completed stages are skipped).
+
+**Known gap: the Update Center.** The Update Center in the panel reads its own feed layout (`<base>/<channel>/release-manifest.json`, no redirects) and does **not** read GitHub Releases yet, because GitHub serves its files through redirects. Until that is added, upgrade by running the one-command line again (section 0), or point the Update Center at a mirror made with `publish-release.sh`.
 
 Unattended installs: `sudo bash install.sh --config=/root/install.conf` (see section 11).
 
 ## 3. Run (VPS SSH shell, as root)
 
+This is the manual path: you build or copy the release tarball yourself. For the normal case use the one-command install in section 0.
+
 ```bash
-scp dist-release/betazen-sip-0.9.0.tar.gz root@<server>:/root/
+scp dist-release/betazen-sip-0.9.1.tar.gz root@<server>:/root/
 ssh root@<server>
-sha256sum betazen-sip-0.9.0.tar.gz          # compare with the .sha256 file
-tar xzf betazen-sip-0.9.0.tar.gz
-sudo bash betazen-sip-0.9.0/install.sh --check     # preflight only, changes nothing
-sudo bash betazen-sip-0.9.0/install.sh --dry-run   # preflight + the stages that would run
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.9.0/install.sh
+sha256sum betazen-sip-0.9.1.tar.gz          # compare with the .sha256 file
+tar xzf betazen-sip-0.9.1.tar.gz
+sudo bash betazen-sip-0.9.1/install.sh --check     # preflight only, changes nothing
+sudo bash betazen-sip-0.9.1/install.sh --dry-run   # preflight + the stages that would run
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.9.1/install.sh
 sudo tail -f /var/log/betazen-sip/install.log
 ```
 
@@ -79,7 +131,7 @@ sudo tail -f /var/log/betazen-sip/install.log
 Before the run, create A records for `sip-admin.<domain>` and `sip-api.<domain>` with the server's IPv4 address. If you use Cloudflare, set them to DNS only (grey cloud). Then add the domain to the command:
 
 ```bash
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.9.0/install.sh --domain=example.com
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.9.1/install.sh --domain=example.com
 ```
 
 At the end of the run the installer:
@@ -106,7 +158,7 @@ Give the remote URI without putting it on the command line:
 ```bash
 # 1) from a file (first line); delete the file afterwards
 install -m 600 /dev/null /root/mongo.uri && nano /root/mongo.uri
-sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.9.0/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
+sudo systemd-run --unit=betazen-install --collect bash /root/betazen-sip-0.9.1/install.sh --mongodb=remote --mongodb-uri-file=/root/mongo.uri
 # 2) or interactively: run install.sh in a terminal without flags, choose 2, paste the URI (hidden input)
 ```
 
@@ -207,7 +259,7 @@ Secrets are generated on the server and are never printed or written to the inst
 ## 7. Logs
 
 - `/var/log/betazen-sip/install.log`: installer output (root only)
-- `/var/log/betazen-sip/asterisk-build.log`: full Asterisk configure/compile output
+- `/var/log/betazen-sip/asterisk-build.log`: full Asterisk configure/compile output (when the build fails, the installer prints the last 40 lines of it)
 - `/var/lib/betazen-sip/install-journal.log`: stage and release history
 - `journalctl -u betazen-api`: API service
 - `journalctl -u betazen-agent`: privileged agent; job logs are also in the panel under **Jobs**
@@ -337,3 +389,9 @@ Run the new bundle like a first install or use the Update Center ([DEPLOYMENT.md
 | `s130_admin_site` / the public API nginx snippet | `betazen-public-api.conf` is rewritten (as on every upgrade) and now contains the `location ^~ /docs/bizenly` block for the Bizenly documentation portal (proxied to the API on loopback, HSTS only, no second CSP) | Check `curl -sI https://<api-host>/docs/bizenly` returns 200 with a `Content-Security-Policy` header; nothing else |
 
 No new package, service, port or firewall rule. The API process now also runs one scheduler for the integration's periodic work; it needs no setup. The installer is idempotent: running the upgrade again changes nothing. Live checks are in [TESTING.md](TESTING.md); none has been run on a real server for this release.
+
+## 17. Upgrading an existing 0.9.0 installation to 0.9.1 (what really happens)
+
+Run the one-command line of section 0 again (or the 0.9.1 tarball as in section 3, or the Update Center with a mirror). Release 0.9.1 changes the installer and the release tooling; no new database migration (the newest is still `0018_bizenly_integration`). The installer runs its usual path: the one-time stages are skipped when their markers exist, and the always-stages (`s110_app_release` and the others listed in section 15) run again and are idempotent; `s110_app_release` switches to the new immutable release and restarts the services as every upgrade does. Data, secrets, certificates and the pinned release key stay.
+
+New on the console: the stage counter and per-stage times, the apt lock wait, the hostname fix, and the swap file when the server has under 6 GB RAM and no swap (a server that already built Asterisk skips the build, so the swap file is not created then). Nothing about this upgrade has been run on a real server yet. [DEPLOYMENT.md](DEPLOYMENT.md) section 14 has the short version.

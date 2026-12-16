@@ -1,0 +1,171 @@
+name: release
+# Publishes the GitHub release that the one-command install reads (INS-14, ADR-141):
+#   curl -fsSL https://raw.githubusercontent.com/BetaZen-InfoTech/sip-server/main/install.sh | sudo bash
+#
+# Runs when the ci workflow finished green for a push to main. The version comes from package.json;
+# a version that already has a release is left alone, so only the first green commit of a new
+# version is released. (This workflow never replaces a release. Whether somebody with write access
+# can replace its files by hand depends on the repository's "immutable releases" setting.)
+# Also startable by hand, from main only (workflow_dispatch).
+#
+# Two jobs, so that the signing key never meets code from npm:
+#   build    npm ci + scripts/build-release.sh. No secrets, read-only token. Hands over the
+#            archive and the unsigned manifest as an artifact.
+#   publish  fresh checkout, no npm. Signs the manifest when the secret RELEASE_SIGNING_KEY exists
+#            (the Ed25519 private key, PEM, whose public half is release-signing.pub in the
+#            repository root), checks the files with the installer of this commit, publishes.
+#            Runs in the environment "release": keep the secret there and limit that environment
+#            to the main branch (Settings > Environments). Without the secret the release is
+#            published unsigned and the job summary says so.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      exists: ${{ steps.ver.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="$(sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' package.json | head -1)"
+          [[ "$v" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "no version in package.json"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$v exists already: nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.ver.outputs.exists == 'false'
+        with:
+          node-version: 24
+          cache: npm
+      - name: Build the release bundle
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          npm ci
+          bash scripts/build-release.sh
+      - name: Hand over the archive and the unsigned manifest
+        if: steps.ver.outputs.exists == 'false'
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/handover/betazen-sip-$V"
+          cp "dist-release/betazen-sip-$V.tar.gz" "$RUNNER_TEMP/handover/"
+          cp "dist-release/betazen-sip-$V/release-manifest.json" "$RUNNER_TEMP/handover/betazen-sip-$V/"
+      - uses: actions/upload-artifact@v4
+        if: steps.ver.outputs.exists == 'false'
+        with:
+          name: release-build
+          path: ${{ runner.temp }}/handover
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: needs.build.outputs.exists == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    env:
+      V: ${{ needs.build.outputs.version }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-build
+          path: ${{ runner.temp }}/dist
+      - name: Sign the manifest
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [[ "$V" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "bad version"; exit 1; }
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::warning::RELEASE_SIGNING_KEY is not set: release v$V is published UNSIGNED"
+            echo "**Unsigned release.** Add the secret \`RELEASE_SIGNING_KEY\` (environment \`release\`) to sign the next one." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/release-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          bash scripts/sign-release.sh "$RUNNER_TEMP/dist/betazen-sip-$V/release-manifest.json" "$key"
+      - name: Collect and check the release files
+        run: |
+          site="$RUNNER_TEMP/site"
+          # Checks the signature against release-signing.pub of this commit, and every hash.
+          bash scripts/release-assets.sh --dist "$RUNNER_TEMP/dist" --version "$V" --out "$site/download/v$V" --pubkey release-signing.pub
+          mkdir -p "$site/latest/download"
+          cp "$site/download/v$V/release-manifest.json" "$site/latest/download/"
+          # The installer of the commit being released must accept exactly these files (nothing is installed).
+          flags=()
+          [ ! -f "$site/download/v$V/release-manifest.json.sig" ] || flags+=(--require-signature)
+          BZ_ONLINE_TEST=1 BZ_ONLINE_NO_RUN=1 BZ_ONLINE_BASE="file://$site" BZ_ONLINE_DIR="$RUNNER_TEMP/unpacked" \
+            bash -s -- "${flags[@]}" < install.sh | tee "$RUNNER_TEMP/verify.log"
+          grep -q "^ONLINE-VERIFIED " "$RUNNER_TEMP/verify.log"
+          # The archive carries the installer of this commit.
+          cmp "$site/download/v$V/install.sh" install.sh
+          echo "ASSETS=$site/download/v$V" >> "$GITHUB_ENV"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          signed=no; [ ! -f "$ASSETS/release-manifest.json.sig" ] || signed=yes
+          channel="$(sed -n 's/^  "channel": "\(stable\|beta\)",$/\1/p' "$ASSETS/release-manifest.json" | head -1)"
+          {
+            echo "## Install or upgrade"
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh | sudo bash"
+            echo '```'
+            echo
+            echo "This exact version: add \`-s -- --release=$V\` after \`bash\`. Ubuntu 24.04 LTS, x86_64, a server used for nothing else."
+            echo
+            if [ "$signed" = yes ]; then
+              echo "Signed. Release key fingerprint (SHA-256 of the DER public key): \`$(openssl pkey -pubin -in release-signing.pub -outform DER | sha256sum | cut -d' ' -f1)\`"
+            else
+              echo "**Not signed.** The installer checks the files by SHA-256 only and says so."
+            fi
+            echo
+            echo '```'
+            cat "$ASSETS/SHA256SUMS"
+            echo '```'
+            echo
+            python3 -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8")).get("changelog") or "")' "$ASSETS/release-manifest.json"
+            echo
+          } > "$RUNNER_TEMP/notes.md"
+          pre=(); [ "$channel" != beta ] || pre=(--prerelease)
+          gh release create "v$V" "$ASSETS"/* --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "BetaZen SIP Controller $V" --notes-file "$RUNNER_TEMP/notes.md" "${pre[@]}"
+          echo "Published v$V (signed: $signed, channel: ${channel:-stable}) from $SHA" >> "$GITHUB_STEP_SUMMARY"
